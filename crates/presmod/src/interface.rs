@@ -1,0 +1,798 @@
+//! Contains `read_all_names`, which reads `__all__` from the syntax tree,
+//! `collect_definitions`, which finds the module-level definitions, and
+//! `create_interface_section`, which applies the interface rules to a module.
+//!
+//! The interface rules depend on the definitions in the module and on the names that its
+//! imports bind, so this module also finds the names that the declarations in the
+//! interface use. The import graph uses these names to remove dependencies in cycles.
+
+use std::collections::HashSet;
+
+use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef, StringLiteral};
+use ruff_python_parser::parse_string_annotation;
+use ruff_text_size::Ranged;
+use serde::{Deserialize, Serialize};
+
+use crate::checks::{Rule, ViolationFile, ViolationLocation, ViolationSink};
+use crate::docstrings::{Docstring, read_body_docstring, read_docstring, string_statement};
+use crate::imports::{ImportBinding, ImportSummary};
+use crate::index::{ModuleId, NameTarget, ProjectIndex};
+use crate::posters::{
+    CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
+    Signature, SignatureParameter,
+};
+use crate::sources::SourceFile;
+
+/// A name in `__all__`, with the line on which it is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllName {
+    /// The name.
+    pub name: String,
+    /// The line, counted from 1.
+    pub line: u32,
+}
+
+/// The `__all__` assignment in a module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AllNames {
+    /// The module has no `__all__`.
+    Undeclared,
+    /// The `__all__` value is not a list or tuple with only string literals.
+    NotLiteral { line: u32 },
+    /// The names in `__all__` order.
+    Declared(Vec<AllName>),
+}
+
+impl AllNames {
+    /// Returns the names, which is an empty slice unless `__all__` is a literal.
+    pub fn names(&self) -> &[AllName] {
+        match self {
+            AllNames::Declared(names) => names,
+            _ => &[],
+        }
+    }
+
+    /// Returns whether `__all__` contains `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names().iter().any(|entry| entry.name == name)
+    }
+}
+
+/// Returns the string literals in a list or tuple, or `None` if the value is not such a literal.
+fn read_string_list(source: &SourceFile, value: &Expr) -> Option<Vec<AllName>> {
+    let elements = match value {
+        Expr::List(list) => &list.elts,
+        Expr::Tuple(tuple) => &tuple.elts,
+        _ => return None,
+    };
+    elements
+        .iter()
+        .map(|element| match element {
+            Expr::StringLiteral(string) => Some(AllName {
+                name: string.value.to_str().to_owned(),
+                line: source.line_number(string.range().start()),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Returns whether an expression is the name `__all__`.
+fn is_all_target(target: &Expr) -> bool {
+    matches!(target, Expr::Name(name) if name.id.as_str() == "__all__")
+}
+
+/// Reads `__all__` from the module-level statements.
+///
+/// An assignment or annotated assignment sets the names, and `+=` with a literal adds
+/// names. Any other value, and any other statement that changes `__all__` at module
+/// level, makes the result `AllNames::NotLiteral`.
+pub fn read_all_names(source: &SourceFile) -> AllNames {
+    let mut result = AllNames::Undeclared;
+    for statement in source.statements() {
+        let (value, extends) = match statement {
+            Stmt::Assign(assign) if assign.targets.iter().any(is_all_target) => {
+                (Some(assign.value.as_ref()), false)
+            }
+            Stmt::AnnAssign(assign) if is_all_target(&assign.target) => {
+                (assign.value.as_deref(), false)
+            }
+            Stmt::AugAssign(assign) if is_all_target(&assign.target) => {
+                (Some(assign.value.as_ref()), true)
+            }
+            Stmt::Expr(expression) if is_all_method_call(&expression.value) => (None, true),
+            _ => continue,
+        };
+        let line = source.line_number(statement.range().start());
+        let names = value.and_then(|value| read_string_list(source, value));
+        result = match (result, names, extends) {
+            (AllNames::NotLiteral { line }, _, true) => AllNames::NotLiteral { line },
+            (AllNames::Declared(mut existing), Some(names), true) => {
+                existing.extend(names);
+                AllNames::Declared(existing)
+            }
+            (_, Some(names), false) => AllNames::Declared(names),
+            _ => AllNames::NotLiteral { line },
+        };
+    }
+    result
+}
+
+/// Returns whether an expression is a method call on `__all__`, such as `__all__.extend(...)`.
+fn is_all_method_call(expression: &Expr) -> bool {
+    let Expr::Call(call) = expression else {
+        return false;
+    };
+    matches!(call.func.as_ref(), Expr::Attribute(attribute) if is_all_target(&attribute.value))
+}
+
+/// A statement that defines a name at module level.
+#[derive(Clone, Copy)]
+pub enum DefinitionStatement<'a> {
+    /// A class definition.
+    Class(&'a StmtClassDef),
+    /// A function definition.
+    Function(&'a StmtFunctionDef),
+    /// An assignment, annotated assignment or type alias.
+    Attribute {
+        /// The assignment statement.
+        statement: &'a Stmt,
+        /// The string statement on the line below the assignment, if one follows it.
+        docstring: Option<&'a StringLiteral>,
+    },
+}
+
+/// A name that the module defines, with the statement that defines it.
+#[derive(Clone, Copy)]
+pub struct DefinitionNode<'a> {
+    /// The defined name.
+    pub name: &'a str,
+    /// The statement that defines the name.
+    pub statement: DefinitionStatement<'a>,
+}
+
+impl<'a> DefinitionNode<'a> {
+    /// Returns the docstring for the definition.
+    pub fn docstring(&self, source: &'a SourceFile) -> Option<Docstring<'a>> {
+        match self.statement {
+            DefinitionStatement::Class(class) => read_body_docstring(source, &class.body),
+            DefinitionStatement::Function(function) => read_body_docstring(source, &function.body),
+            DefinitionStatement::Attribute { docstring, .. } => read_docstring(source, docstring?),
+        }
+    }
+
+    /// Returns the range of the statement that defines the name.
+    pub fn range(&self) -> ruff_text_size::TextRange {
+        match self.statement {
+            DefinitionStatement::Class(class) => class.range(),
+            DefinitionStatement::Function(function) => function.range(),
+            DefinitionStatement::Attribute { statement, .. } => statement.range(),
+        }
+    }
+
+    /// Returns the range from the first decorator, or from the statement if it has none.
+    pub fn full_range(&self) -> ruff_text_size::TextRange {
+        let decorators = match self.statement {
+            DefinitionStatement::Class(class) => &class.decorator_list,
+            DefinitionStatement::Function(function) => &function.decorator_list,
+            DefinitionStatement::Attribute { .. } => return self.range(),
+        };
+        let range = self.range();
+        decorators
+            .first()
+            .map_or(range, |decorator| range.cover(decorator.range()))
+    }
+}
+
+/// Returns the names that the module-level statements define, in source order.
+///
+/// The search includes the bodies of `if`, `try` and `with` statements at module level.
+/// For a name with several definitions, the result contains the first one. An `@overload`
+/// definition does not count when a function definition without `@overload` has the
+/// same name, because that definition contains the implementation and its docstring.
+pub fn collect_definitions(statements: &[Stmt]) -> Vec<DefinitionNode<'_>> {
+    let mut definitions = Vec::new();
+    collect_body_definitions(statements, &mut definitions);
+    let implemented: HashSet<&str> = definitions
+        .iter()
+        .filter(|definition| matches!(definition.statement, DefinitionStatement::Function(function) if !is_overload(function)))
+        .map(|definition| definition.name)
+        .collect();
+    definitions.retain(|definition| {
+        !matches!(definition.statement, DefinitionStatement::Function(function) if is_overload(function))
+            || !implemented.contains(definition.name)
+    });
+    let mut seen = HashSet::new();
+    definitions.retain(|definition: &DefinitionNode<'_>| seen.insert(definition.name));
+    definitions
+}
+
+/// Returns whether a function has the decorator `overload` or `typing.overload`.
+fn is_overload(function: &StmtFunctionDef) -> bool {
+    function
+        .decorator_list
+        .iter()
+        .any(|decorator| match &decorator.expression {
+            Expr::Name(name) => name.id.as_str() == "overload",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "overload",
+            _ => false,
+        })
+}
+
+/// Returns the `@overload` definitions for a function name, in source order.
+fn collect_overloads<'a>(statements: &'a [Stmt], name: &str) -> Vec<&'a StmtFunctionDef> {
+    let mut definitions = Vec::new();
+    collect_body_definitions(statements, &mut definitions);
+    definitions
+        .into_iter()
+        .filter_map(|definition| match definition.statement {
+            DefinitionStatement::Function(function)
+                if definition.name == name && is_overload(function) =>
+            {
+                Some(function)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Adds the definitions in one body to `definitions`.
+fn collect_body_definitions<'a>(body: &'a [Stmt], definitions: &mut Vec<DefinitionNode<'a>>) {
+    for (index, statement) in body.iter().enumerate() {
+        let docstring = || body.get(index + 1).and_then(string_statement);
+        match statement {
+            Stmt::ClassDef(class) => definitions.push(DefinitionNode {
+                name: class.name.as_str(),
+                statement: DefinitionStatement::Class(class),
+            }),
+            Stmt::FunctionDef(function) => definitions.push(DefinitionNode {
+                name: function.name.as_str(),
+                statement: DefinitionStatement::Function(function),
+            }),
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    let mut names = Vec::new();
+                    collect_target_names(target, &mut names);
+                    for name in names {
+                        definitions.push(DefinitionNode {
+                            name,
+                            statement: DefinitionStatement::Attribute {
+                                statement,
+                                docstring: docstring(),
+                            },
+                        });
+                    }
+                }
+            }
+            Stmt::AnnAssign(assign) => {
+                if let Expr::Name(name) = assign.target.as_ref() {
+                    definitions.push(DefinitionNode {
+                        name: name.id.as_str(),
+                        statement: DefinitionStatement::Attribute {
+                            statement,
+                            docstring: docstring(),
+                        },
+                    });
+                }
+            }
+            Stmt::TypeAlias(alias) => {
+                if let Expr::Name(name) = alias.name.as_ref() {
+                    definitions.push(DefinitionNode {
+                        name: name.id.as_str(),
+                        statement: DefinitionStatement::Attribute {
+                            statement,
+                            docstring: docstring(),
+                        },
+                    });
+                }
+            }
+            Stmt::If(if_statement) => {
+                collect_body_definitions(&if_statement.body, definitions);
+                for clause in &if_statement.elif_else_clauses {
+                    collect_body_definitions(&clause.body, definitions);
+                }
+            }
+            Stmt::Try(try_statement) => {
+                collect_body_definitions(&try_statement.body, definitions);
+                for handler in &try_statement.handlers {
+                    let ruff_python_ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_body_definitions(&handler.body, definitions);
+                }
+                collect_body_definitions(&try_statement.orelse, definitions);
+                collect_body_definitions(&try_statement.finalbody, definitions);
+            }
+            Stmt::With(with_statement) => {
+                collect_body_definitions(&with_statement.body, definitions)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Adds the names in an assignment target, including the names in a tuple or list target.
+fn collect_target_names<'a>(target: &'a Expr, names: &mut Vec<&'a str>) {
+    match target {
+        Expr::Name(name) if name.id.as_str() != "__all__" => names.push(name.id.as_str()),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|element| collect_target_names(element, names)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|element| collect_target_names(element, names)),
+        Expr::Starred(starred) => collect_target_names(&starred.value, names),
+        _ => {}
+    }
+}
+
+/// A visitor that collects the names in expressions, including string annotations.
+struct NameCollector<'s> {
+    /// The source text, which `parse_string_annotation` needs.
+    source: &'s str,
+    /// The collected names.
+    names: &'s mut HashSet<String>,
+    /// Whether the visitor is inside an annotation, where a string is an annotation.
+    in_annotation: bool,
+}
+
+impl<'a> Visitor<'a> for NameCollector<'_> {
+    fn visit_annotation(&mut self, expression: &'a Expr) {
+        let outer = std::mem::replace(&mut self.in_annotation, true);
+        self.visit_expr(expression);
+        self.in_annotation = outer;
+    }
+
+    fn visit_expr(&mut self, expression: &'a Expr) {
+        match expression {
+            Expr::Name(name) => {
+                self.names.insert(name.id.to_string());
+            }
+            Expr::StringLiteral(string) if self.in_annotation => {
+                for literal in string.value.as_slice() {
+                    if let Ok(parsed) = parse_string_annotation(self.source, literal) {
+                        let mut nested = NameCollector {
+                            source: self.source,
+                            names: self.names,
+                            in_annotation: true,
+                        };
+                        nested.visit_expr(parsed.expr());
+                    }
+                }
+            }
+            _ => walk_expr(self, expression),
+        }
+    }
+}
+
+/// Adds the names in an expression to `names`.
+fn collect_expression_names(
+    source: &str,
+    expression: &Expr,
+    in_annotation: bool,
+    names: &mut HashSet<String>,
+) {
+    let mut collector = NameCollector {
+        source,
+        names,
+        in_annotation,
+    };
+    collector.visit_expr(expression);
+}
+
+/// Adds the names in the decorators, parameters and return annotation of a function.
+fn collect_function_declaration_names(
+    source: &str,
+    function: &StmtFunctionDef,
+    names: &mut HashSet<String>,
+) {
+    let mut collector = NameCollector {
+        source,
+        names,
+        in_annotation: false,
+    };
+    for decorator in &function.decorator_list {
+        collector.visit_expr(&decorator.expression);
+    }
+    collector.visit_parameters(&function.parameters);
+    if let Some(returns) = &function.returns {
+        collector.visit_annotation(returns);
+    }
+    if let Some(type_params) = &function.type_params {
+        collector.visit_type_params(type_params);
+    }
+}
+
+/// Returns whether a member name is public: it has no leading underscore, or it is a
+/// name with two leading and two trailing underscores.
+fn is_public_member(name: &str) -> bool {
+    !name.starts_with('_') || (name.starts_with("__") && name.ends_with("__"))
+}
+
+/// Returns the names that the declarations for the names in `__all__` use.
+///
+/// A declaration contains the annotations, base classes, decorators and default values
+/// for the name and for its public members. Strings in annotations count as well.
+pub fn collect_declaration_names(
+    source: &SourceFile,
+    definitions: &[DefinitionNode<'_>],
+    all_names: &AllNames,
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let text = source.text.as_str();
+    for definition in definitions
+        .iter()
+        .filter(|definition| all_names.contains(definition.name))
+    {
+        match definition.statement {
+            DefinitionStatement::Function(function) => {
+                collect_function_declaration_names(text, function, &mut names);
+            }
+            DefinitionStatement::Class(class) => {
+                let mut collector = NameCollector {
+                    source: text,
+                    names: &mut names,
+                    in_annotation: false,
+                };
+                for decorator in &class.decorator_list {
+                    collector.visit_expr(&decorator.expression);
+                }
+                if let Some(arguments) = &class.arguments {
+                    collector.visit_arguments(arguments);
+                }
+                if let Some(type_params) = &class.type_params {
+                    collector.visit_type_params(type_params);
+                }
+                for member in collect_definitions(&class.body) {
+                    if !is_public_member(member.name) {
+                        continue;
+                    }
+                    collect_member_names(text, member, &mut names);
+                }
+            }
+            DefinitionStatement::Attribute { statement, .. } => {
+                collect_attribute_names(text, statement, &mut names);
+            }
+        }
+    }
+    names
+}
+
+/// Adds the names in the declaration for a class member.
+fn collect_member_names(source: &str, member: DefinitionNode<'_>, names: &mut HashSet<String>) {
+    match member.statement {
+        DefinitionStatement::Function(function) => {
+            collect_function_declaration_names(source, function, names)
+        }
+        DefinitionStatement::Class(class) => {
+            if let Some(arguments) = &class.arguments {
+                for base in arguments.args.iter() {
+                    collect_expression_names(source, base, false, names);
+                }
+            }
+        }
+        DefinitionStatement::Attribute { statement, .. } => {
+            collect_attribute_names(source, statement, names)
+        }
+    }
+}
+
+/// Adds the names in the annotation and the value of an attribute.
+fn collect_attribute_names(source: &str, statement: &Stmt, names: &mut HashSet<String>) {
+    match statement {
+        Stmt::Assign(assign) => collect_expression_names(source, &assign.value, false, names),
+        Stmt::AnnAssign(assign) => {
+            collect_expression_names(source, &assign.annotation, true, names);
+            if let Some(value) = &assign.value {
+                collect_expression_names(source, value, false, names);
+            }
+        }
+        _ => {
+            let alias = statement
+                .as_type_alias_stmt()
+                .expect("An attribute statement is an assignment or a `type` statement.");
+            collect_expression_names(source, &alias.value, true, names);
+        }
+    }
+}
+
+/// Returns the source text inside the brackets or parentheses of a node.
+fn slice_inside<'a>(source: &'a SourceFile, node: &impl Ranged) -> &'a str {
+    let text = source.node_text(node);
+    text.get(1..text.len().saturating_sub(1))
+        .unwrap_or_default()
+        .trim()
+}
+
+/// Creates the signature for a function from its source text.
+pub fn create_signature<'a>(
+    source: &'a SourceFile,
+    function: &'a StmtFunctionDef,
+) -> Signature<'a> {
+    let parameters = &function.parameters;
+    let mut parts = Vec::new();
+    for parameter in &parameters.posonlyargs {
+        parts.push(SignatureParameter::Parameter(source.node_text(parameter)));
+    }
+    if !parameters.posonlyargs.is_empty() {
+        parts.push(SignatureParameter::PositionalOnlyMarker);
+    }
+    for parameter in &parameters.args {
+        parts.push(SignatureParameter::Parameter(source.node_text(parameter)));
+    }
+    match &parameters.vararg {
+        Some(parameter) => parts.push(SignatureParameter::VariadicPositional(
+            source.node_text(parameter.as_ref()),
+        )),
+        None if !parameters.kwonlyargs.is_empty() => {
+            parts.push(SignatureParameter::KeywordOnlyMarker)
+        }
+        None => {}
+    }
+    for parameter in &parameters.kwonlyargs {
+        parts.push(SignatureParameter::Parameter(source.node_text(parameter)));
+    }
+    if let Some(parameter) = &parameters.kwarg {
+        parts.push(SignatureParameter::VariadicKeyword(
+            source.node_text(parameter.as_ref()),
+        ));
+    }
+    Signature {
+        is_async: function.is_async,
+        name: function.name.as_str(),
+        type_parameters: function
+            .type_params
+            .as_deref()
+            .map(|parameters| source.node_text(parameters)),
+        parameters: parts,
+        return_annotation: function
+            .returns
+            .as_deref()
+            .map(|returns| source.node_text(returns)),
+    }
+}
+
+/// Creates the entry content for a definition, without the demonstrations and the coverage.
+fn create_definition<'a>(
+    index: &'a ProjectIndex,
+    module: ModuleId,
+    source: &'a SourceFile,
+    node: &DefinitionNode<'a>,
+) -> Definition<'a> {
+    let (kind, line) = match node.statement {
+        DefinitionStatement::Class(class) => (
+            DefinitionKind::Class {
+                name: class.name.as_str(),
+                type_parameters: class
+                    .type_params
+                    .as_deref()
+                    .map(|parameters| source.node_text(parameters)),
+                bases: class
+                    .arguments
+                    .as_deref()
+                    .map(|arguments| slice_inside(source, arguments))
+                    .filter(|bases| !bases.is_empty()),
+            },
+            source.line_number(class.name.range().start()),
+        ),
+        DefinitionStatement::Function(function) => {
+            let overloads = if is_overload(function) {
+                Vec::new()
+            } else {
+                collect_overloads(source.statements(), node.name)
+                    .into_iter()
+                    .map(|overload| create_signature(source, overload))
+                    .collect()
+            };
+            (
+                DefinitionKind::Function {
+                    signature: create_signature(source, function),
+                    overloads,
+                },
+                source.line_number(function.name.range().start()),
+            )
+        }
+        DefinitionStatement::Attribute { statement, .. } => {
+            let kind = match statement {
+                Stmt::AnnAssign(assign) => DefinitionKind::Attribute {
+                    annotation: Some(source.node_text(assign.annotation.as_ref())),
+                },
+                Stmt::TypeAlias(alias) => DefinitionKind::TypeAlias {
+                    type_parameters: alias
+                        .type_params
+                        .as_deref()
+                        .map(|parameters| source.node_text(parameters)),
+                    value: source.node_text(alias.value.as_ref()),
+                },
+                _ => DefinitionKind::Attribute { annotation: None },
+            };
+            (kind, source.line_number(statement.range().start()))
+        }
+    };
+    Definition {
+        kind,
+        line,
+        docstring: node.docstring(source),
+        reexporting_packages: index.find_reexporting_packages(module, node.name),
+        demonstrations: Vec::new(),
+        coverage: CoverageState::NotMeasured,
+        full_range: node.full_range(),
+    }
+}
+
+/// Returns the origin of an imported name that does not resolve to a definition in the
+/// project, or `None` if no import binds the name.
+fn find_external_import<'a>(
+    imports: &'a [ImportSummary],
+    name: &'a str,
+) -> Option<EntryOrigin<'a>> {
+    for import in imports.iter().rev() {
+        match &import.binding {
+            ImportBinding::Module {
+                bound_name,
+                bound_module,
+                ..
+            } if bound_name == name => {
+                return Some(EntryOrigin::ExternalImport {
+                    module: bound_module,
+                    name: None,
+                });
+            }
+            ImportBinding::Name {
+                module,
+                name: imported,
+                bound_name,
+            } if bound_name == name => {
+                return Some(EntryOrigin::ExternalImport {
+                    module,
+                    name: Some(imported),
+                });
+            }
+            _ => {}
+        }
+    }
+    imports.iter().find_map(|import| match &import.binding {
+        ImportBinding::Star { module } => Some(EntryOrigin::ExternalImport {
+            module,
+            name: Some(name),
+        }),
+        _ => None,
+    })
+}
+
+/// Creates the public interface section for a module and reports `PM002` to `PM004`.
+///
+/// The entries for defined names have no demonstrations and no coverage yet, because
+/// these depend on the demonstrations section.
+pub fn create_interface_section<'a>(
+    index: &'a ProjectIndex,
+    module: ModuleId,
+    source: &'a SourceFile,
+    sink: &mut ViolationSink<'a>,
+) -> InterfaceSection<'a> {
+    let file = ViolationFile::SourceModule { module };
+    let summary = &index.module(module).summary;
+    let names = match &summary.all_names {
+        AllNames::Undeclared => {
+            sink.report(Rule::MissingAll, file, ViolationLocation::File, None);
+            return InterfaceSection::Undeclared;
+        }
+        AllNames::NotLiteral { line } => {
+            sink.report(
+                Rule::NonLiteralAll,
+                file,
+                ViolationLocation::Line(*line),
+                None,
+            );
+            return InterfaceSection::NotLiteral { line: *line };
+        }
+        AllNames::Declared(names) => names,
+    };
+    let definitions = collect_definitions(source.statements());
+    let entries = names
+        .iter()
+        .map(|entry| {
+            let name = entry.name.as_str();
+            let origin = match definitions
+                .iter()
+                .find(|definition| definition.name == name)
+            {
+                Some(node) => {
+                    EntryOrigin::Definition(create_definition(index, module, source, node))
+                }
+                None => match index.resolve_attribute(module, name, 0) {
+                    NameTarget::Definition {
+                        module: defining_module,
+                        name: definition_name,
+                    } if defining_module != module => EntryOrigin::Reexport {
+                        module: defining_module,
+                        definition_name,
+                    },
+                    NameTarget::Module(submodule) => {
+                        EntryOrigin::ModuleReexport { module: submodule }
+                    }
+                    _ => find_external_import(&summary.imports, name)
+                        .unwrap_or(EntryOrigin::Unresolved),
+                },
+            };
+            if origin == EntryOrigin::Unresolved {
+                sink.report(
+                    Rule::UnresolvedAllName,
+                    file,
+                    ViolationLocation::Line(entry.line),
+                    Some(name.into()),
+                );
+            }
+            InterfaceEntry {
+                name,
+                line: entry.line,
+                origin,
+            }
+        })
+        .collect();
+    InterfaceSection::Declared(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::testing::{DEMO_FILES, render_markdown_poster};
+
+    /// Returns `__all__` for the module source `text`.
+    fn read_all(text: &str) -> AllNames {
+        read_all_names(&SourceFile::parse("a.py".to_owned(), text.to_owned()))
+    }
+
+    #[test]
+    fn all_is_a_literal_list_or_tuple_of_strings() {
+        assert_eq!(
+            read_all("__all__ = (\"a\",)\n"),
+            AllNames::Declared(vec![AllName {
+                name: "a".to_owned(),
+                line: 1
+            }])
+        );
+        assert_eq!(
+            read_all("__all__ = [\"a\", 1]\n"),
+            AllNames::NotLiteral { line: 1 }
+        );
+        // An extension does not make a value that is not a literal into a literal.
+        assert_eq!(
+            read_all("__all__ = names()\n__all__ += [\"b\"]\n"),
+            AllNames::NotLiteral { line: 1 }
+        );
+        assert_eq!(
+            read_all("__all__ = [\"a\"]\nprint(1)\n__all__.extend([\"b\"])\n"),
+            AllNames::NotLiteral { line: 3 }
+        );
+    }
+
+    #[test]
+    fn declarations_include_public_members() {
+        let text = "__all__ = [\"Outer\", \"Alias\"]\n\nclass Outer(Base):\n    class Inner:\n        pass\n\n    class Other(Mixin):\n        pass\n\n    type Member = Thing\n\n\ntype Alias = Value\n";
+        let source = SourceFile::parse("a.py".to_owned(), text.to_owned());
+        let definitions = collect_definitions(source.statements());
+        let all_names = read_all_names(&source);
+        let mut names: Vec<String> = collect_declaration_names(&source, &definitions, &all_names)
+            .into_iter()
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Base", "Mixin", "Thing", "Value"]);
+    }
+
+    #[test]
+    fn a_function_with_only_overloads_shows_its_last_overload() {
+        let mut files = DEMO_FILES.to_vec();
+        files.retain(|(path, _)| *path != "src/demo/tokens.py");
+        files.push((
+            "src/demo/tokens.py",
+            "\"\"\"Splits text.\"\"\"\n\nfrom typing import overload\n\n__all__ = [\"tokenize\"]\n\n\n@overload\ndef tokenize(text: str) -> list[str]: ...\n",
+        ));
+        let (markdown, _) = render_markdown_poster(&files, "demo.tokens");
+        assert!(
+            markdown.contains("```python\ndef tokenize(text: str) -> list[str]\n```"),
+            "{markdown}"
+        );
+    }
+}

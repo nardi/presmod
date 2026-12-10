@@ -1,0 +1,78 @@
+<article class="poster">
+<h1 data-file="src/calc/_tokens.py" data-line="1"><code>_tokens</code></h1>
+<p><code>calc._tokens</code><br />
+<code>src/calc/_tokens.py</code></p>
+<p>Splits the text of an expression into tokens.</p>
+<p>A token is a number or an operator. The <a href="/calc.parse" data-poster="calc.parse">parser</a> reads the tokens from left
+to right.</p>
+<h2>Grammar</h2>
+<table><thead><tr><th>Token</th><th>Pattern</th></tr></thead><tbody>
+<tr><td>number</td><td><code>[0-9]+</code></td></tr>
+<tr><td>operator</td><td><code>+</code>, <code>-</code>, <code>*</code> or <code>/</code></td></tr>
+</tbody></table>
+<blockquote class="markdown-alert-note">
+<p>Whitespace separates tokens and does not appear in the output.</p>
+</blockquote>
+<p>For <math display="inline"><mi>n</mi></math> characters, the tokenizer takes <math display="inline"><mi>O</mi><mo symmetric="false" stretchy="false">(</mo><mi>n</mi><mo symmetric="false" stretchy="false">)</mo></math> steps:</p>
+<p><math display="block"><mi>T</mi><mo symmetric="false" stretchy="false">(</mo><mi>n</mi><mo symmetric="false" stretchy="false">)</mo><mo>=</mo><munderover><mo movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi>n</mi></mrow></munderover><msub><mi>c</mi><mi>i</mi></msub></math></p>
+<h2>Public interface</h2>
+<h3 id="tokenize" class="entry" data-file="src/calc/_tokens.py" data-line="49"><code>tokenize</code></h3>
+<pre class="code"><code class="language-python"><span class="k">def</span> <span class="nf">tokenize</span><span class="p">(</span><span class="n">text</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">start</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Token</span><span class="p">]</span>
+</code></pre>
+<p>Splits <code>text</code> into a list of <a href="#Token"><code>Token</code></a> objects.</p>
+<p><code>Token.is_operator</code> tells the operators apart. See <code>missing_name</code> and
+[the grammar][calc.grammar] for details.</p>
+<p>Re-exported as:</p>
+<ul>
+<li><code>calc.tokenize</code></li>
+</ul>
+<p>Demonstrated in: <a href="#TestBasics">1</a>, <a href="#test_start_offset">3.1</a>, <a href="#test_empty_input">3.2</a></p>
+<h3 id="Token" class="entry" data-file="src/calc/_tokens.py" data-line="35"><code>Token</code></h3>
+<pre class="code"><code class="language-python"><span class="k">class</span> <span class="nc">Token</span>
+</code></pre>
+<p>A number or an operator, with its position in the text.</p>
+<p>Re-exported as:</p>
+<ul>
+<li><code>calc.Token</code></li>
+</ul>
+<p>Demonstrated in: <a href="#test_start_offset">3.1</a></p>
+<h3 id="OPERATORS" class="entry" data-file="src/calc/_tokens.py" data-line="30"><code>OPERATORS</code></h3>
+<p>The characters that are operators.</p>
+<p>Demonstrated in: <a href="#TestOperators">2</a></p>
+<h2 id="demonstrations" data-file="tests/test_tokens.py" data-line="1">Demonstrations</h2>
+<p>How <a href="#tokenize"><code>tokenize</code></a> splits an expression into tokens.</p>
+<pre class="code"><code class="language-python"><span class="kn">import</span> <span class="nn">pytest</span>
+
+<span class="kn">from</span> <span class="nn">calc</span><span class="p">.</span><span class="nn">_tokens</span> <span class="kn">import</span> <span class="n">OPERATORS</span><span class="p">,</span> <span class="n">Token</span><span class="p">,</span> <span class="n">tokenize</span>
+
+<span class="n">SAMPLE</span> <span class="o">=</span> <span class="s">&quot;12 + 3&quot;</span>
+
+
+<span class="k">def</span> <span class="nf">_texts</span><span class="p">(</span><span class="n">tokens</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Token</span><span class="p">]</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span><span class="p">:</span>
+    <span class="k">return</span> <span class="p">[</span><span class="n">token</span><span class="p">.</span><span class="n">text</span> <span class="k">for</span> <span class="n">token</span> <span class="ow">in</span> <span class="n">tokens</span><span class="p">]</span>
+</code></pre>
+<h3 id="TestBasics" data-file="tests/test_tokens.py" data-line="14">1. Plain input without surprises</h3>
+<h4 id="TestBasics.test_numbers_and_operators" data-file="tests/test_tokens.py" data-line="17">1.1. Numbers and operators become tokens</h4>
+<p>Whitespace does not appear in the output.</p>
+<pre class="code"><code class="language-python"><span class="k">assert</span> <span class="n">_texts</span><span class="p">(</span><span class="n">tokenize</span><span class="p">(</span><span class="n">SAMPLE</span><span class="p">)</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span><span class="s">&quot;12&quot;</span><span class="p">,</span> <span class="s">&quot;+&quot;</span><span class="p">,</span> <span class="s">&quot;3&quot;</span><span class="p">]</span>
+</code></pre>
+<h4 id="TestBasics.test_positions" data-file="tests/test_tokens.py" data-line="25">1.2. Each token has the offset of its first character</h4>
+<pre class="code"><code class="language-python"><span class="k">assert</span> <span class="p">[</span><span class="n">token</span><span class="p">.</span><span class="n">position</span> <span class="k">for</span> <span class="n">token</span> <span class="ow">in</span> <span class="n">tokenize</span><span class="p">(</span><span class="n">SAMPLE</span><span class="p">)</span><span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">5</span><span class="p">]</span>
+</code></pre>
+<h3 id="TestOperators" data-file="tests/test_tokens.py" data-line="30">2. Operators and their properties</h3>
+<pre class="code"><code class="language-python"><span class="o">@</span><span class="nd">pytest</span><span class="p">.</span><span class="n">fixture</span>
+<span class="k">def</span> <span class="nf">operator_tokens</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Token</span><span class="p">]</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">tokenize</span><span class="p">(</span><span class="n">OPERATORS</span><span class="p">)</span>
+</code></pre>
+<h4 id="TestOperators.test_all_operators" data-file="tests/test_tokens.py" data-line="37">2.1. Each operator character is one token</h4>
+<pre class="code"><code class="language-python"><span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">operator_tokens</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">OPERATORS</span><span class="p">)</span>
+<span class="k">assert</span> <span class="nb">all</span><span class="p">(</span><span class="n">token</span><span class="p">.</span><span class="n">is_operator</span> <span class="k">for</span> <span class="n">token</span> <span class="ow">in</span> <span class="n">operator_tokens</span><span class="p">)</span>
+</code></pre>
+<h3 id="test_start_offset" data-file="tests/test_tokens.py" data-line="43">3.1. The <code>start</code> argument shifts each position</h3>
+<pre class="code"><code class="language-python"><span class="k">assert</span> <span class="n">tokenize</span><span class="p">(</span><span class="s">&quot;1&quot;</span><span class="p">,</span> <span class="n">start</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span><span class="n">Token</span><span class="p">(</span><span class="s">&quot;1&quot;</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span><span class="p">]</span>
+</code></pre>
+<h3 id="test_empty_input" data-file="tests/test_tokens.py" data-line="49">3.2. Does input without tokens return an empty list?</h3>
+<p>It does, so the parser needs no special case.</p>
+<pre class="code"><code class="language-python"><span class="k">assert</span> <span class="n">tokenize</span><span class="p">(</span><span class="n">text</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span><span class="p">]</span>
+</code></pre>
+</article>

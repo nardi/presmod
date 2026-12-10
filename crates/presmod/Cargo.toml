@@ -1,0 +1,36 @@
+[package]
+name = "presmod"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Checks the presentable modules convention and renders module posters"
+license-file = "../../LICENSE.md"
+repository = "https://github.com/nardi/presmod"
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+ruff_python_parser = "=0.0.22"
+ruff_python_ast = "=0.0.22"
+ruff_text_size = "=0.0.22"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+anstream = "1.0.1"
+anstyle = "1.0.15"
+clap = { version = "4.6.10", features = ["derive"] }
+globset = "0.4.22"
+ignore = "0.4.35"
+indicatif = "0.18.6"
+notify = "9.0.0"
+open = "5.4.5"
+pulldown-latex = "0.8.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+futures-util = "0.3.34"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1.54.1", features = ["rt", "net", "macros", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }

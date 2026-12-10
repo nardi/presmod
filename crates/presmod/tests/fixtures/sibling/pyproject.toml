@@ -1,0 +1,6 @@
+[project]
+name = "shapes"
+version = "0.1.0"
+
+[tool.presmod.lint.per-path-rules]
+"src/shapes/cycle_*.py" = { PM005 = "off" }

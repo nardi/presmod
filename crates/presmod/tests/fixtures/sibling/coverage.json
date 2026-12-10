@@ -1,0 +1,14 @@
+{
+  "meta": {"format": 3, "show_contexts": true},
+  "files": {
+    "src/shapes/circle.py": {
+      "executed_lines": [6, 8, 10, 14, 17, 18, 20, 22, 25],
+      "missing_lines": [27, 28],
+      "contexts": {
+        "6": [""], "8": [""], "10": [""], "14": [""], "17": [""], "20": [""], "25": [""],
+        "18": ["src/shapes/test_circle.py::test_area|run", "src/shapes/test_circle.py::test_zero_radius|run"],
+        "22": ["src/shapes/test_circle.py::test_area|run"]
+      }
+    }
+  }
+}

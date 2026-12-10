@@ -1,0 +1,21 @@
+Checks the presentable modules convention and shows a module with its tests as a poster.
+
+Usage: presmod [OPTIONS] [TARGET] [COMMAND]
+
+Commands:
+  show     Shows the poster for a module, as markdown or in the browser
+  check    Prints the rule violations. The exit status is 1 if an error is found
+  explain  Prints a rule as markdown, or a list of all rules without a code
+
+Arguments:
+  [TARGET]  The module for `presmod show`: a dotted module path, a source module, a test file or a package directory
+
+Options:
+      --color <COLOR>          Controls the use of color in the output [default: auto] [possible values: auto, always, never]
+  -q, --quiet                  Turns off the status lines
+      --no-cache               Turns off the cache for this command
+  -h, --help                   Prints the help
+      --agent                  Prints the instructions for agents in place of the help. Use with `--help`
+  -V, --version                Prints the version
+      --add-alias [<NAME>]     Adds a second command name for `presmod`, `pm` by default
+      --remove-alias [<NAME>]  Removes a command name that `--add-alias` added, `pm` by default

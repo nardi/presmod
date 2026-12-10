@@ -1,0 +1,636 @@
+//! Contains `write_poster_html` and `write_page_html`, which render the poster markdown as
+//! an HTML fragment and as a page with the navigation column.
+//!
+//! The renderer parses the poster markdown with pulldown-cmark and changes four kinds of
+//! events. Python code blocks get syntax highlighting, math becomes MathML, links to
+//! other posters become links to their pages, and each heading for an entry or a
+//! demonstration gets the file and the line that it comes from.
+
+use std::collections::HashMap;
+use std::fmt::{self, Write};
+
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
+use pulldown_latex::config::DisplayMode;
+use pulldown_latex::{RenderConfig, Storage, push_mathml};
+
+use crate::highlighting::{write_escaped_html, write_highlighted_python};
+use crate::index::{ModuleId, ProjectIndex};
+use crate::markdown::markdown_options;
+use crate::posters::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
+
+/// The stylesheet for the poster pages.
+const PAGE_STYLESHEET: &str = include_str!("assets/poster.css");
+
+/// The script for the poster pages, which opens the navigation and reloads the page.
+const PAGE_SCRIPT: &str = include_str!("assets/poster.js");
+
+/// The color theme for a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageTheme {
+    /// The theme follows the system setting.
+    Auto,
+    /// The light theme.
+    Light,
+    /// The dark theme.
+    Dark,
+}
+
+impl PageTheme {
+    /// Returns the theme for the value of the `theme` query parameter.
+    ///
+    /// A value that is not `light` or `dark` selects `PageTheme::Auto`.
+    pub fn from_parameter(value: Option<&str>) -> PageTheme {
+        match value {
+            Some("light") => PageTheme::Light,
+            Some("dark") => PageTheme::Dark,
+            _ => PageTheme::Auto,
+        }
+    }
+
+    /// Returns the value of the `data-theme` attribute.
+    fn attribute(self) -> &'static str {
+        match self {
+            PageTheme::Auto => "auto",
+            PageTheme::Light => "light",
+            PageTheme::Dark => "dark",
+        }
+    }
+}
+
+/// The source of a heading on the poster.
+#[derive(Clone, Copy)]
+struct HeadingSource<'a> {
+    /// The file path, relative to the project root.
+    path: &'a str,
+    /// The line in the file, counted from 1.
+    line: u32,
+    /// Whether the heading is an interface entry.
+    is_entry: bool,
+}
+
+/// Returns the source for each heading anchor on the poster.
+fn collect_heading_sources<'a>(
+    index: &'a ProjectIndex,
+    poster: &Poster<'a>,
+) -> HashMap<String, HeadingSource<'a>> {
+    let mut sources = HashMap::new();
+    let module_path = index.module_file(poster.module);
+    if let InterfaceSection::Declared(entries) = &poster.interface {
+        for entry in entries {
+            let line = match &entry.origin {
+                EntryOrigin::Definition(definition) => definition.line,
+                _ => entry.line,
+            };
+            let source = HeadingSource {
+                path: module_path,
+                line,
+                is_entry: true,
+            };
+            sources.insert(entry.name.to_owned(), source);
+        }
+    }
+    let Some(test_file) = poster.test_file else {
+        return sources;
+    };
+    let test_path = test_file.source.path.as_str();
+    let mut insert_test_heading = |anchor: String, line: u32| {
+        let source = HeadingSource {
+            path: test_path,
+            line,
+            is_entry: false,
+        };
+        sources.insert(anchor, source);
+    };
+    insert_test_heading("demonstrations".to_owned(), 1);
+    for chapter in poster.demonstrations.chapters() {
+        if let ChapterHeading::TestClass { name, line, .. } = chapter.heading {
+            insert_test_heading(name.to_owned(), line);
+        }
+        for demonstration in chapter.demonstrations() {
+            let anchor = match demonstration.anchor.class_name {
+                Some(class_name) => format!("{class_name}.{}", demonstration.anchor.function_name),
+                None => demonstration.anchor.function_name.to_owned(),
+            };
+            insert_test_heading(anchor, demonstration.line);
+        }
+    }
+    sources
+}
+
+/// Returns the module path and the anchor for a link to another poster, or `None` for
+/// another link.
+///
+/// A link to a poster has the destination `<module path>.md`, with an optional anchor.
+fn split_poster_link(destination: &str) -> Option<(&str, &str)> {
+    let (file, anchor) = destination.split_once('#').unwrap_or((destination, ""));
+    let module_path = file.strip_suffix(".md")?;
+    let is_module_path = !module_path.is_empty()
+        && module_path
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '_' || character == '.');
+    is_module_path.then_some((module_path, anchor))
+}
+
+/// Converts the poster markdown events into HTML events.
+struct EventConverter<'a, 'm> {
+    /// The source for each heading anchor.
+    heading_sources: HashMap<String, HeadingSource<'a>>,
+    /// The source module path, for the level 1 heading.
+    module_path: &'a str,
+    /// The storage for the LaTeX parser, which is reused for each formula.
+    latex_storage: Storage,
+    /// The text of the open code block and its language.
+    code_block: Option<(CowStr<'m>, String)>,
+}
+
+impl<'m> EventConverter<'_, 'm> {
+    /// Writes a formula as MathML.
+    fn create_math(&self, latex: &str, display_mode: DisplayMode) -> String {
+        let mut output = String::new();
+        let parser = pulldown_latex::Parser::new(latex, &self.latex_storage);
+        let config = RenderConfig {
+            display_mode,
+            ..RenderConfig::default()
+        };
+        // Writing into a `String` never returns an error.
+        let _ = push_mathml(&mut output, parser, config);
+        output
+    }
+
+    /// Returns the start tag for a heading, with the source file and line as data
+    /// attributes when the heading has a source.
+    fn create_heading_start(&self, level: u8, id: Option<&str>) -> String {
+        let mut tag = format!("<h{level}");
+        let source = match id {
+            Some(id) => {
+                tag.push_str(" id=\"");
+                // Writing into a `String` never returns an error.
+                let _ = write_escaped_html(&mut tag, id);
+                tag.push('"');
+                self.heading_sources.get(id).copied()
+            }
+            None if level == 1 => Some(HeadingSource {
+                path: self.module_path,
+                line: 1,
+                is_entry: false,
+            }),
+            None => None,
+        };
+        if let Some(source) = source {
+            if source.is_entry {
+                tag.push_str(" class=\"entry\"");
+            }
+            tag.push_str(" data-file=\"");
+            let _ = write_escaped_html(&mut tag, source.path);
+            let _ = write!(tag, "\" data-line=\"{}\"", source.line);
+        }
+        tag.push('>');
+        tag
+    }
+
+    /// Converts one markdown event, or returns `None` for an event inside a code block.
+    fn convert(&mut self, event: Event<'m>) -> Option<Event<'m>> {
+        if let Some((text, _)) = &mut self.code_block {
+            match event {
+                Event::Text(content) => {
+                    let mut joined = text.to_string();
+                    joined.push_str(&content);
+                    *text = CowStr::from(joined);
+                    return None;
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    let (text, language) = self.code_block.take()?;
+                    let mut html = String::from("<pre class=\"code\"><code");
+                    if !language.is_empty() {
+                        html.push_str(" class=\"language-");
+                        let _ = write_escaped_html(&mut html, &language);
+                        html.push('"');
+                    }
+                    html.push('>');
+                    let _ = if language == "python" {
+                        write_highlighted_python(&mut html, &text)
+                    } else {
+                        write_escaped_html(&mut html, &text)
+                    };
+                    html.push_str("</code></pre>\n");
+                    return Some(Event::Html(html.into()));
+                }
+                // A code block contains only text.
+                _ => return None,
+            }
+        }
+        let converted = match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.code_block = Some((CowStr::from(""), language));
+                return None;
+            }
+            Event::Start(Tag::Heading { level, id, .. }) => {
+                Event::Html(self.create_heading_start(level as u8, id.as_deref()).into())
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                Event::Html(format!("</h{}>\n", level as u8).into())
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => match split_poster_link(&dest_url) {
+                Some((module_path, anchor)) => {
+                    let mut tag = String::from("<a href=\"/");
+                    let _ = write_escaped_html(&mut tag, module_path);
+                    if !anchor.is_empty() {
+                        tag.push('#');
+                        let _ = write_escaped_html(&mut tag, anchor);
+                    }
+                    tag.push_str("\" data-poster=\"");
+                    let _ = write_escaped_html(&mut tag, module_path);
+                    tag.push('"');
+                    if !title.is_empty() {
+                        tag.push_str(" title=\"");
+                        let _ = write_escaped_html(&mut tag, &title);
+                        tag.push('"');
+                    }
+                    tag.push('>');
+                    Event::InlineHtml(tag.into())
+                }
+                None => Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }),
+            },
+            Event::InlineMath(latex) => {
+                Event::InlineHtml(self.create_math(&latex, DisplayMode::Inline).into())
+            }
+            Event::DisplayMath(latex) => {
+                Event::InlineHtml(self.create_math(&latex, DisplayMode::Block).into())
+            }
+            other => other,
+        };
+        Some(converted)
+    }
+}
+
+/// Writes the poster markdown as an HTML fragment, without the navigation column and the
+/// page frame.
+pub fn write_poster_html<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    poster: &Poster<'_>,
+    markdown: &str,
+) -> fmt::Result {
+    let mut converter = EventConverter {
+        heading_sources: collect_heading_sources(index, poster),
+        module_path: index.module_file(poster.module),
+        latex_storage: Storage::new(),
+        code_block: None,
+    };
+    output.write_str("<article class=\"poster\">\n")?;
+    let events =
+        Parser::new_ext(markdown, markdown_options()).filter_map(|event| converter.convert(event));
+    pulldown_cmark::html::write_html_fmt(&mut *output, events)?;
+    output.write_str("</article>\n")
+}
+
+/// Returns whether `ancestor` is `module` or a package that contains it.
+fn contains_module(index: &ProjectIndex, ancestor: ModuleId, module: ModuleId) -> bool {
+    let mut current = Some(module);
+    while let Some(candidate) = current {
+        if candidate == ancestor {
+            return true;
+        }
+        current = index.module(candidate).parent;
+    }
+    false
+}
+
+/// Writes a summary as escaped plain text for an HTML attribute.
+///
+/// The text keeps the content of code spans, math and link labels, and drops the markup.
+/// A reference link that does not resolve is written as its label.
+fn write_plain_summary<W: Write>(output: &mut W, summary: &str) -> fmt::Result {
+    let mut accept_link =
+        |_: pulldown_cmark::BrokenLink<'_>| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
+    let parser =
+        Parser::new_with_broken_link_callback(summary, markdown_options(), Some(&mut accept_link));
+    for event in parser {
+        match event {
+            Event::Text(text)
+            | Event::Code(text)
+            | Event::InlineMath(text)
+            | Event::DisplayMath(text) => {
+                write_escaped_html(output, &text)?;
+            }
+            Event::SoftBreak | Event::HardBreak => output.write_char(' ')?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the link to a poster in the navigation tree.
+fn write_navigation_link<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    module: ModuleId,
+    current: ModuleId,
+) -> fmt::Result {
+    output.write_str("<a href=\"/")?;
+    write_escaped_html(output, index.module_path(module))?;
+    output.write_char('"')?;
+    if module == current {
+        output.write_str(" class=\"current\" aria-current=\"page\"")?;
+    }
+    if let Some(summary) = &index.module(module).summary.docstring_summary {
+        output.write_str(" title=\"")?;
+        write_plain_summary(output, summary)?;
+        output.write_char('"')?;
+    }
+    output.write_char('>')?;
+    write_escaped_html(output, index.module_name(module))?;
+    output.write_str("</a>")
+}
+
+/// Writes a package and its modules along the storyline as a navigation tree item.
+fn write_navigation_package<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    package: ModuleId,
+    current: ModuleId,
+) -> fmt::Result {
+    output.write_str("<li class=\"package\"><details")?;
+    if contains_module(index, package, current) {
+        output.write_str(" open")?;
+    }
+    output.write_str("><summary>")?;
+    write_navigation_link(output, index, package, current)?;
+    output.write_str("</summary><ul>")?;
+    for entry in index.contents(package) {
+        if index.is_package(entry.module) {
+            write_navigation_package(output, index, entry.module, current)?;
+        } else {
+            output.write_str("<li>")?;
+            write_navigation_link(output, index, entry.module, current)?;
+            output.write_str("</li>")?;
+        }
+    }
+    output.write_str("</ul></details></li>")
+}
+
+/// Writes the navigation column, which lists the modules in the package tree along the
+/// storyline.
+fn write_navigation<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    current: ModuleId,
+) -> fmt::Result {
+    let package_name = index.layout.package.as_str();
+    output.write_str("<nav class=\"navigation\" aria-label=\"Modules along the storyline\">\n")?;
+    output.write_str(
+        "<button class=\"nav-toggle\" aria-expanded=\"false\" aria-controls=\"module-tree\"><span>",
+    )?;
+    write_escaped_html(output, package_name)?;
+    output.write_str("</span><span class=\"toggle-current\"><code>")?;
+    write_escaped_html(output, index.module_name(current))?;
+    output.write_str("</code></span></button>\n<p class=\"package-name\">")?;
+    write_escaped_html(output, package_name)?;
+    output.write_str("</p>\n<ul class=\"tree\" id=\"module-tree\">")?;
+    write_navigation_package(output, index, index.top_package(), current)?;
+    output.write_str("</ul>\n</nav>\n")
+}
+
+/// Writes the HTML page for a poster, with the navigation column, the stylesheet and the
+/// scripts.
+pub fn write_page_html<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    poster: &Poster<'_>,
+    markdown: &str,
+    theme: PageTheme,
+) -> fmt::Result {
+    write!(
+        output,
+        "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
+        theme.attribute()
+    )?;
+    write_escaped_html(output, index.module_name(poster.module))?;
+    write!(
+        output,
+        " · presmod</title>\n<style>\n{PAGE_STYLESHEET}</style>\n</head>\n<body>\n<div class=\"layout\">\n"
+    )?;
+    write_navigation(output, index, poster.module)?;
+    output.write_str("<main>\n")?;
+    write_poster_html(output, index, poster, markdown)?;
+    write!(
+        output,
+        "</main>\n</div>\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
+    )
+}
+
+/// Writes an HTML page with an error message in place of a poster.
+///
+/// The page contains the script for the reload, so that the page shows the poster after
+/// a change that fixes the error.
+pub fn write_error_page_html<W: Write>(output: &mut W, message: &str) -> fmt::Result {
+    write!(
+        output,
+        "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"auto\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>Error · presmod</title>\n<style>\n{PAGE_STYLESHEET}</style>\n</head>\n<body>\n\
+         <main>\n<article class=\"poster\">\n<h1>Error</h1>\n<p>"
+    )?;
+    write_escaped_html(output, message)?;
+    write!(
+        output,
+        "</p>\n</article>\n</main>\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checks::Rule;
+    use crate::checks::ViolationSink;
+    use crate::markdown::write_poster_markdown;
+    use crate::posters::{PosterInputs, create_poster};
+    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::settings::RuleLevels;
+    use crate::testing::assert_write_errors_are_returned;
+
+    /// Renders the page for a module in a memory project.
+    fn render_page(files: &[(&str, &str)], module_path: &str, theme: PageTheme) -> String {
+        let project = load_memory_project(files);
+        let module = project.index.find_module(module_path).unwrap();
+        let test_source = project
+            .index
+            .test_file(module)
+            .and_then(|test_file| project.test_source(test_file));
+        let inputs = PosterInputs {
+            index: &project.index,
+            module,
+            source: project.module_source(module).unwrap(),
+            test_source,
+            coverage: None,
+        };
+        let levels = RuleLevels(Rule::ALL.map(Rule::default_level));
+        let mut sink = ViolationSink::new(levels, levels);
+        let poster = create_poster(&inputs, &mut sink);
+        let mut markdown = String::new();
+        write_poster_markdown(&mut markdown, &project.index, &poster, &mut sink).unwrap();
+        let mut page = String::new();
+        write_page_html(&mut page, &project.index, &poster, &markdown, theme).unwrap();
+        assert_write_errors_are_returned(|output| {
+            write_page_html(output, &project.index, &poster, &markdown, theme)
+        });
+        page
+    }
+
+    #[test]
+    fn write_errors_in_the_error_page_are_returned() {
+        assert_write_errors_are_returned(|output| write_error_page_html(output, "No project."));
+    }
+
+    #[test]
+    fn the_theme_comes_from_the_query_parameter() {
+        assert_eq!(PageTheme::from_parameter(Some("light")), PageTheme::Light);
+        assert_eq!(PageTheme::from_parameter(Some("dark")), PageTheme::Dark);
+        assert_eq!(PageTheme::from_parameter(Some("blue")), PageTheme::Auto);
+        assert_eq!(PageTheme::from_parameter(None), PageTheme::Auto);
+        assert_eq!(PageTheme::Light.attribute(), "light");
+    }
+
+    #[test]
+    fn poster_links_become_page_links() {
+        assert_eq!(
+            split_poster_link("demo.tokens.md#tokenize"),
+            Some(("demo.tokens", "tokenize"))
+        );
+        assert_eq!(split_poster_link("demo.md"), Some(("demo", "")));
+        assert_eq!(split_poster_link("https://example.com/a.md"), None);
+        assert_eq!(split_poster_link("#tokenize"), None);
+        assert_eq!(split_poster_link(".md"), None);
+    }
+
+    #[test]
+    fn the_page_contains_navigation_entries_and_highlighted_code() {
+        let page = render_page(DEMO_FILES, "demo.tokens", PageTheme::Dark);
+        assert!(page.contains("<html lang=\"en\" data-theme=\"dark\">"));
+        assert!(page.contains("<title>tokens · presmod</title>"));
+        assert!(page.contains(
+            "<a href=\"/demo.tokens\" class=\"current\" aria-current=\"page\" title=\"Splits text into tokens.\">tokens</a>"
+        ));
+        assert!(page.contains("<li class=\"package\"><details open><summary><a href=\"/demo\""));
+        assert!(page.contains(
+            "<h1 data-file=\"src/demo/tokens.py\" data-line=\"1\"><code>tokens</code></h1>"
+        ));
+        assert!(page.contains(
+            "<h3 id=\"tokenize\" class=\"entry\" data-file=\"src/demo/tokens.py\" data-line=\"8\">"
+        ));
+        assert!(
+            page.contains(
+                "<h3 id=\"test_words\" data-file=\"tests/test_tokens.py\" data-line=\"8\">"
+            )
+        );
+        assert!(page.contains(
+            "<pre class=\"code\"><code class=\"language-python\"><span class=\"k\">def</span>"
+        ));
+        assert!(page.contains("new EventSource('/events')"));
+    }
+
+    #[test]
+    fn package_posters_link_to_module_pages() {
+        let page = render_page(DEMO_FILES, "demo", PageTheme::Auto);
+        assert!(page.contains("<a href=\"/demo.tokens\" data-poster=\"demo.tokens\">"));
+        assert!(page.contains("<a href=\"/demo.tokens#tokenize\" data-poster=\"demo.tokens\">"));
+    }
+
+    #[test]
+    fn math_becomes_mathml_and_other_code_is_escaped() {
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+            (
+                "src/demo/__init__.py",
+                "r\"\"\"Solves $A x = b$.\n\n$$\nx = A^{-1} b\n$$\n\n```text\n<x>\n```\n\n    indented\n\nSee [the site](https://example.com).\n\"\"\"\n\n__all__ = []\n",
+            ),
+        ];
+        let page = render_page(&files, "demo", PageTheme::Auto);
+        assert!(page.contains("<math display=\"inline\">"), "{page}");
+        assert!(page.contains("<math display=\"block\">"), "{page}");
+        assert!(page.contains(
+            "<pre class=\"code\"><code class=\"language-text\">&lt;x&gt;\n</code></pre>"
+        ));
+        assert!(page.contains("<pre class=\"code\"><code>indented\n</code></pre>"));
+        assert!(page.contains("<a href=\"https://example.com\">the site</a>"));
+    }
+
+    #[test]
+    fn plain_summaries_keep_the_text_of_math_and_line_breaks() {
+        let mut output = String::new();
+        write_plain_summary(&mut output, "Solves\n$$x < 1$$ for `x`.").unwrap();
+        assert_eq!(output, "Solves x &lt; 1 for x.");
+        output.clear();
+        write_plain_summary(&mut output, "Uses [the solver].").unwrap();
+        assert_eq!(output, "Uses the solver.");
+    }
+
+    #[test]
+    fn closed_subpackages_are_in_the_navigation() {
+        let mut files = DEMO_FILES.to_vec();
+        files.push(("src/demo/extra/__init__.py", "\"\"\"Extra modules.\"\"\"\n"));
+        let page = render_page(&files, "demo.tokens", PageTheme::Auto);
+        assert!(page.contains("<li class=\"package\"><details><summary><a href=\"/demo.extra\""));
+    }
+
+    #[test]
+    fn poster_links_keep_their_title_and_code_blocks_keep_only_text() {
+        let mut converter = EventConverter {
+            heading_sources: HashMap::new(),
+            module_path: "src/demo/tokens.py",
+            latex_storage: Storage::new(),
+            code_block: None,
+        };
+        let link = Event::Start(Tag::Link {
+            link_type: pulldown_cmark::LinkType::Inline,
+            dest_url: "demo.md".into(),
+            title: "The package".into(),
+            id: "".into(),
+        });
+        assert_eq!(
+            converter.convert(link),
+            Some(Event::InlineHtml(
+                "<a href=\"/demo\" data-poster=\"demo\" title=\"The package\">".into()
+            ))
+        );
+        let start = Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced("text".into())));
+        assert_eq!(converter.convert(start), None);
+        assert_eq!(converter.convert(Event::Text("a".into())), None);
+        assert_eq!(converter.convert(Event::Html("<b>".into())), None);
+        assert_eq!(
+            converter.convert(Event::End(TagEnd::CodeBlock)),
+            Some(Event::Html(
+                "<pre class=\"code\"><code class=\"language-text\">a</code></pre>\n".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn modules_without_a_docstring_or_all_have_a_page() {
+        let mut files = DEMO_FILES.to_vec();
+        files.push(("src/demo/extra.py", "value = 1\n"));
+        let page = render_page(&files, "demo.extra", PageTheme::Auto);
+        assert!(
+            page.contains("<a href=\"/demo.extra\" class=\"current\" aria-current=\"page\">"),
+            "{page}"
+        );
+    }
+}

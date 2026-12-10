@@ -1,0 +1,128 @@
+[
+  {
+    "code": "PM004",
+    "severity": "error",
+    "path": "src/shapes/__init__.py",
+    "line": 9,
+    "message": "`__all__` contains `missing`, which the module does not define or import."
+  },
+  {
+    "code": "PM007",
+    "severity": "error",
+    "path": "src/shapes/_shared.py",
+    "line": 1,
+    "message": "The modules `shapes._shared` and `shapes.shared` map to the same test file name `test_shared.py`."
+  },
+  {
+    "code": "PM013",
+    "severity": "warning",
+    "path": "src/shapes/circle.py",
+    "line": 3,
+    "message": "The reference `shapes.square` does not resolve."
+  },
+  {
+    "code": "PM016",
+    "severity": "error",
+    "path": "src/shapes/circle.py",
+    "line": 3,
+    "message": "The math contains the escape sequence `\\f`, which Python reads as a control character. Use a raw string."
+  },
+  {
+    "code": "PM012",
+    "severity": "warning",
+    "path": "src/shapes/circle.py",
+    "line": 25,
+    "message": "No demonstration refers to `unit_circle`."
+  },
+  {
+    "code": "PM015",
+    "severity": "warning",
+    "path": "src/shapes/circle.py",
+    "line": 25,
+    "message": "No test in the module's own test file executes `unit_circle`."
+  },
+  {
+    "code": "PM014",
+    "severity": "error",
+    "path": "src/shapes/cycle_a.py",
+    "line": 1,
+    "message": "The module is in an import cycle with `shapes.cycle_b`."
+  },
+  {
+    "code": "PM014",
+    "severity": "error",
+    "path": "src/shapes/cycle_b.py",
+    "line": 1,
+    "message": "The module is in an import cycle with `shapes.cycle_a`."
+  },
+  {
+    "code": "PM003",
+    "severity": "error",
+    "path": "src/shapes/dynamic.py",
+    "line": 3,
+    "message": "The value of `__all__` is not a list or tuple with only string literals."
+  },
+  {
+    "code": "PM005",
+    "severity": "error",
+    "path": "src/shapes/lonely.py",
+    "line": 1,
+    "message": "The module has no test file. The expected path is `src/shapes/test_lonely.py`."
+  },
+  {
+    "code": "PM002",
+    "severity": "error",
+    "path": "src/shapes/noall.py",
+    "line": 1,
+    "message": "The module has no `__all__`."
+  },
+  {
+    "code": "PM007",
+    "severity": "error",
+    "path": "src/shapes/shared.py",
+    "line": 1,
+    "message": "The modules `shapes._shared` and `shapes.shared` map to the same test file name `test_shared.py`."
+  },
+  {
+    "code": "PM008",
+    "severity": "warning",
+    "path": "src/shapes/test_circle.py",
+    "line": 1,
+    "message": "The test file has no docstring."
+  },
+  {
+    "code": "PM009",
+    "severity": "warning",
+    "path": "src/shapes/test_circle.py",
+    "line": 6,
+    "message": "The test `test_area` has no docstring."
+  },
+  {
+    "code": "PM010",
+    "severity": "warning",
+    "path": "src/shapes/test_circle.py",
+    "line": 10,
+    "message": "The first docstring paragraph for `test_zero_radius` is not one sentence."
+  },
+  {
+    "code": "PM011",
+    "severity": "error",
+    "path": "src/shapes/test_circle.py",
+    "line": 18,
+    "message": "The test class `TestInner` is nested in another test class."
+  },
+  {
+    "code": "PM006",
+    "severity": "error",
+    "path": "src/shapes/test_ghost.py",
+    "line": 1,
+    "message": "The test file has no source module."
+  },
+  {
+    "code": "PM001",
+    "severity": "error",
+    "path": "src/shapes/undocumented.py",
+    "line": 1,
+    "message": "The module has no docstring."
+  }
+]

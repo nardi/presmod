@@ -1,0 +1,256 @@
+//! Contains `CoverageReport`, the line coverage from a coverage.py JSON report, with
+//! `CoverageReport::measure_lines`, which calculates the share of lines in a definition
+//! that the tests in one test file execute.
+//!
+//! `presmod` does not run tests. The report comes from a test run with pytest-cov and the
+//! option `--cov-context=test`, followed by `coverage json --show-contexts`. Each
+//! executed line then has a list of test contexts in the form `<pytest node ID>|run`.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::Deserialize;
+
+/// The coverage data for one source file.
+#[derive(Debug, Default, Deserialize)]
+pub struct FileCoverage {
+    /// The lines that the test run executed.
+    #[serde(default)]
+    executed_lines: Vec<u32>,
+    /// The lines that coverage.py measures and that the test run did not execute.
+    #[serde(default)]
+    missing_lines: Vec<u32>,
+    /// The test contexts for each executed line, with the line number as the key.
+    #[serde(default)]
+    contexts: HashMap<String, Vec<String>>,
+}
+
+/// The fields in a coverage.py JSON report that `presmod` reads.
+#[derive(Debug, Deserialize)]
+struct ReportFile {
+    /// The coverage data, with the measured file path as the key.
+    files: HashMap<String, FileCoverage>,
+}
+
+/// The line coverage for each measured file, from a coverage.py JSON report.
+#[derive(Debug, Default)]
+pub struct CoverageReport {
+    /// The coverage data, with the file path as the key. The paths use `/` as the separator.
+    files: HashMap<String, FileCoverage>,
+}
+
+/// An error in the content of a coverage report.
+#[derive(Debug)]
+pub struct CoverageError {
+    /// The message from the JSON parser.
+    message: String,
+}
+
+impl fmt::Display for CoverageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "The coverage report is not a coverage.py JSON report: {}.",
+            self.message
+        )
+    }
+}
+
+/// The result of a coverage measurement for the lines in a definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCoverage {
+    /// The report does not contain the source file.
+    FileNotMeasured,
+    /// The definition has no lines that coverage.py measures.
+    NoStatements,
+    /// The number of measured lines, and the number that the tests in the test file execute.
+    Measured { statements: u32, executed: u32 },
+}
+
+impl CoverageReport {
+    /// Reads a coverage.py JSON report.
+    pub fn parse(text: &str) -> Result<CoverageReport, CoverageError> {
+        let report: ReportFile = serde_json::from_str(text).map_err(|error| CoverageError {
+            message: error.to_string(),
+        })?;
+        let files = report
+            .files
+            .into_iter()
+            .map(|(path, coverage)| (path.replace('\\', "/"), coverage))
+            .collect();
+        Ok(CoverageReport { files })
+    }
+
+    /// Returns the coverage data for a file, by its path relative to the project root.
+    ///
+    /// A path in the report matches when it is equal to `project_path` or ends with `/`
+    /// followed by `project_path`. The second case covers a report with absolute paths.
+    fn find_file(&self, project_path: &str) -> Option<&FileCoverage> {
+        self.files.get(project_path).or_else(|| {
+            self.files
+                .iter()
+                .find(|(path, _)| {
+                    path.strip_suffix(project_path)
+                        .is_some_and(|start| start.ends_with('/'))
+                })
+                .map(|(_, coverage)| coverage)
+        })
+    }
+
+    /// Measures the lines from `first_line` to `last_line` in a source file.
+    ///
+    /// A line counts as executed when one of its test contexts has a node ID whose file
+    /// part is the test file path, or ends with `/` followed by it. A line that only the
+    /// import of the module executes, such as a `def` line or a constant, has only the
+    /// empty context. Such a line is not counted, because no test can execute it.
+    pub fn measure_lines(
+        &self,
+        source_path: &str,
+        first_line: u32,
+        last_line: u32,
+        test_path: &str,
+    ) -> LineCoverage {
+        let Some(file) = self.find_file(source_path) else {
+            return LineCoverage::FileNotMeasured;
+        };
+        let in_range = |line: &&u32| (first_line..=last_line).contains(*line);
+        let is_import_line = |line: &&u32| {
+            file.contexts
+                .get(&line.to_string())
+                .is_some_and(|contexts| contexts.iter().all(String::is_empty))
+        };
+        let statements = file
+            .executed_lines
+            .iter()
+            .filter(in_range)
+            .filter(|line| !is_import_line(line))
+            .count()
+            + file.missing_lines.iter().filter(in_range).count();
+        if statements == 0 {
+            return LineCoverage::NoStatements;
+        }
+        let executed = file
+            .executed_lines
+            .iter()
+            .filter(in_range)
+            .filter(|line| {
+                file.contexts
+                    .get(&line.to_string())
+                    .is_some_and(|contexts| {
+                        contexts
+                            .iter()
+                            .any(|context| is_test_file_context(context, test_path))
+                    })
+            })
+            .count();
+        LineCoverage::Measured {
+            statements: u32::try_from(statements).unwrap_or(u32::MAX),
+            executed: u32::try_from(executed).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// Returns whether a test context comes from a test in the test file at `test_path`.
+fn is_test_file_context(context: &str, test_path: &str) -> bool {
+    let Some((node_file, _)) = context.split_once("::") else {
+        return false;
+    };
+    let node_file = node_file.replace('\\', "/");
+    node_file == test_path
+        || node_file
+            .strip_suffix(test_path)
+            .is_some_and(|start| start.ends_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REPORT: &str = r#"{
+        "meta": {"version": "7.18.0"},
+        "files": {
+            "/home/user/demo/src/demo/tokens.py": {
+                "executed_lines": [1, 3, 4, 8],
+                "missing_lines": [5],
+                "excluded_lines": [],
+                "contexts": {
+                    "1": [""],
+                    "3": ["tests/test_tokens.py::test_words|run"],
+                    "4": ["tests/test_parse.py::test_parse|run"],
+                    "8": ["tests\\test_tokens.py::TestEdge::test_empty|run"]
+                }
+            }
+        }
+    }"#;
+
+    #[test]
+    fn only_the_own_test_file_counts() {
+        let report = CoverageReport::parse(REPORT).unwrap();
+        assert_eq!(
+            report.measure_lines("src/demo/tokens.py", 2, 5, "tests/test_tokens.py"),
+            LineCoverage::Measured {
+                statements: 3,
+                executed: 1
+            }
+        );
+        assert_eq!(
+            report.measure_lines("src/demo/tokens.py", 8, 9, "tests/test_tokens.py"),
+            LineCoverage::Measured {
+                statements: 1,
+                executed: 1
+            }
+        );
+    }
+
+    #[test]
+    fn lines_without_statements_and_missing_files_are_distinct() {
+        let report = CoverageReport::parse(REPORT).unwrap();
+        assert_eq!(
+            report.measure_lines("src/demo/tokens.py", 6, 7, "tests/test_tokens.py"),
+            LineCoverage::NoStatements
+        );
+        assert_eq!(
+            report.measure_lines("src/demo/other.py", 1, 9, "tests/test_other.py"),
+            LineCoverage::FileNotMeasured
+        );
+        assert_eq!(
+            report.measure_lines("demo/tokens.py", 1, 9, "test_tokens.py"),
+            LineCoverage::Measured {
+                statements: 4,
+                executed: 2
+            }
+        );
+    }
+
+    #[test]
+    fn lines_that_only_the_import_executes_do_not_count() {
+        let report = CoverageReport::parse(REPORT).unwrap();
+        assert_eq!(
+            report.measure_lines("src/demo/tokens.py", 1, 1, "tests/test_tokens.py"),
+            LineCoverage::NoStatements
+        );
+    }
+
+    #[test]
+    fn a_context_without_a_node_id_does_not_count() {
+        assert!(!is_test_file_context("", "tests/test_tokens.py"));
+        assert!(is_test_file_context(
+            "tests/test_tokens.py::test_words|run",
+            "tests/test_tokens.py"
+        ));
+        assert!(!is_test_file_context(
+            "tests/xtest_tokens.py::test|run",
+            "test_tokens.py"
+        ));
+    }
+
+    #[test]
+    fn invalid_reports_are_errors() {
+        let error = CoverageReport::parse("{}").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("The coverage report is not a coverage.py JSON report: ")
+        );
+    }
+}

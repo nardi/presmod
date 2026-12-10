@@ -1,0 +1,18 @@
+src/shapes/__init__.py:9: error[PM004] `__all__` contains `missing`, which the module does not define or import.
+src/shapes/_shared.py:1: error[PM007] The modules `shapes._shared` and `shapes.shared` map to the same test file name `test_shared.py`.
+src/shapes/circle.py:3: warning[PM013] The reference `shapes.square` does not resolve.
+src/shapes/circle.py:3: error[PM016] The math contains the escape sequence `\f`, which Python reads as a control character. Use a raw string.
+src/shapes/circle.py:25: warning[PM012] No demonstration refers to `unit_circle`.
+src/shapes/circle.py:25: warning[PM015] No test in the module's own test file executes `unit_circle`.
+src/shapes/cycle_a.py:1: error[PM014] The module is in an import cycle with `shapes.cycle_b`.
+src/shapes/cycle_b.py:1: error[PM014] The module is in an import cycle with `shapes.cycle_a`.
+src/shapes/dynamic.py:3: error[PM003] The value of `__all__` is not a list or tuple with only string literals.
+src/shapes/lonely.py:1: error[PM005] The module has no test file. The expected path is `src/shapes/test_lonely.py`.
+src/shapes/noall.py:1: error[PM002] The module has no `__all__`.
+src/shapes/shared.py:1: error[PM007] The modules `shapes._shared` and `shapes.shared` map to the same test file name `test_shared.py`.
+src/shapes/test_circle.py:1: warning[PM008] The test file has no docstring.
+src/shapes/test_circle.py:6: warning[PM009] The test `test_area` has no docstring.
+src/shapes/test_circle.py:10: warning[PM010] The first docstring paragraph for `test_zero_radius` is not one sentence.
+src/shapes/test_circle.py:18: error[PM011] The test class `TestInner` is nested in another test class.
+src/shapes/test_ghost.py:1: error[PM006] The test file has no source module.
+src/shapes/undocumented.py:1: error[PM001] The module has no docstring.

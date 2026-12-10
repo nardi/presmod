@@ -1,0 +1,6 @@
+[project]
+name = "calc"
+version = "0.1.0"
+
+[tool.presmod.lint.per-path-rules]
+"tests/units/*.py" = { PM009 = "off" }

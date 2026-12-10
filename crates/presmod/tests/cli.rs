@@ -1,0 +1,429 @@
+//! Runs the `presmod` binary on the projects in `tests/fixtures` and compares the output
+//! with the files in `tests/snapshots`.
+//!
+//! Each test copies its fixture to a temporary directory, so that the cache files and the
+//! changed files do not appear in the repository. Set `PRESMOD_UPDATE_SNAPSHOTS=1` to
+//! write the current output to the snapshot files in place of the comparison.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
+
+use tempfile::TempDir;
+
+/// The modules in the fixture with the mirrored layout.
+const MIRRORED_MODULES: [&str; 7] = [
+    "calc",
+    "calc._tokens",
+    "calc.parse",
+    "calc.evaluate",
+    "calc.registry",
+    "calc.units",
+    "calc.units._length",
+];
+
+/// The modules in the fixture with the sibling layout.
+const SIBLING_MODULES: [&str; 10] = [
+    "shapes",
+    "shapes._shared",
+    "shapes.circle",
+    "shapes.cycle_a",
+    "shapes.cycle_b",
+    "shapes.dynamic",
+    "shapes.lonely",
+    "shapes.noall",
+    "shapes.shared",
+    "shapes.undocumented",
+];
+
+/// Returns the path of a directory in the crate.
+fn find_crate_path(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+}
+
+/// Copies a directory tree and sets the modification time of each file to the same instant.
+///
+/// The copy order depends on the file system. With equal times, a coverage report in a
+/// fixture is never older than the source files.
+fn copy_directory(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target_path = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target_path);
+        } else {
+            fs::copy(entry.path(), &target_path).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&target_path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+                .unwrap();
+        }
+    }
+}
+
+/// Copies a fixture project to a new temporary directory.
+fn copy_fixture(name: &str) -> TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    copy_directory(
+        &find_crate_path(&format!("tests/fixtures/{name}")),
+        directory.path(),
+    );
+    directory
+}
+
+/// Creates the command for the `presmod` binary in `directory`.
+fn create_command(directory: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_presmod"));
+    command.args(arguments).current_dir(directory);
+    command
+}
+
+/// Runs `presmod` in `directory` and returns its output.
+fn run_presmod(directory: &Path, arguments: &[&str]) -> Output {
+    create_command(directory, arguments).output().unwrap()
+}
+
+/// Runs `presmod` in `directory` with `input` on standard input and returns its output.
+fn run_presmod_with_input(directory: &Path, arguments: &[&str], input: &str) -> Output {
+    let mut child = create_command(directory, arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Returns standard output as a string.
+fn read_stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+/// Returns standard error as a string.
+fn read_stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// Compares `actual` with a snapshot file, or writes the snapshot file when
+/// `PRESMOD_UPDATE_SNAPSHOTS` is set.
+fn assert_snapshot(name: &str, actual: &str) {
+    let path = find_crate_path(&format!("tests/snapshots/{name}"));
+    if std::env::var_os("PRESMOD_UPDATE_SNAPSHOTS").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, actual).unwrap();
+        return;
+    }
+    let expected =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("Cannot read `{name}`: {error}."));
+    // A checkout on Windows can contain line ends with a carriage return.
+    assert_eq!(
+        actual,
+        expected.replace("\r\n", "\n"),
+        "The output differs from `{name}`."
+    );
+}
+
+#[test]
+fn mirrored_posters_match_the_snapshots() {
+    let directory = copy_fixture("mirrored");
+    for module in MIRRORED_MODULES {
+        let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(&format!("mirrored/{module}.md"), &read_stdout(&output));
+    }
+    let output = run_presmod(
+        directory.path(),
+        &["show", "--print", "--format", "html", "calc._tokens"],
+    );
+    assert_snapshot("mirrored/calc._tokens.html", &read_stdout(&output));
+}
+
+#[test]
+fn sibling_posters_match_the_snapshots() {
+    let directory = copy_fixture("sibling");
+    for module in SIBLING_MODULES {
+        let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(&format!("sibling/{module}.md"), &read_stdout(&output));
+    }
+}
+
+#[test]
+fn check_reports_the_rule_violations() {
+    let directory = copy_fixture("mirrored");
+    let output = run_presmod(directory.path(), &["check"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_snapshot("mirrored/check.txt", &read_stdout(&output));
+    assert!(read_stderr(&output).contains("Checked 12 files in "));
+    let directory = copy_fixture("sibling");
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "check", "--coverage", "coverage.json"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("sibling/check.txt", &read_stdout(&output));
+    assert_eq!(read_stderr(&output), "");
+    let output = run_presmod(
+        directory.path(),
+        &[
+            "check",
+            "--output-format",
+            "json",
+            "--coverage",
+            "coverage.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("sibling/check.json", &read_stdout(&output));
+}
+
+#[test]
+fn check_limits_the_output_to_the_given_paths() {
+    let directory = copy_fixture("sibling");
+    let output = run_presmod(
+        directory.path(),
+        &["--no-cache", "check", "src/shapes/test_circle.py"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = read_stdout(&output);
+    assert!(
+        text.lines()
+            .all(|line| line.starts_with("src/shapes/test_circle.py:")),
+        "{text}"
+    );
+    assert!(text.contains("PM011"), "{text}");
+}
+
+#[test]
+fn the_cache_returns_the_same_poster_until_a_file_changes() {
+    let directory = copy_fixture("mirrored");
+    let first = read_stdout(&run_presmod(
+        directory.path(),
+        &["show", "--print", "calc.parse"],
+    ));
+    assert!(directory.path().join(".presmod_cache").is_dir());
+    let second = read_stdout(&run_presmod(
+        directory.path(),
+        &["show", "--print", "calc.parse"],
+    ));
+    assert_eq!(first, second);
+    let path = directory.path().join("src/calc/parse.py");
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        source.replace("Builds a syntax tree", "Creates a syntax tree"),
+    )
+    .unwrap();
+    let third = read_stdout(&run_presmod(
+        directory.path(),
+        &["show", "--print", "calc.parse"],
+    ));
+    assert!(third.contains("Creates a syntax tree"), "{third}");
+}
+
+#[test]
+fn standard_input_replaces_the_file_content() {
+    let directory = copy_fixture("mirrored");
+    let output = run_presmod_with_input(
+        directory.path(),
+        &[
+            "show",
+            "--print",
+            "--stdin-filename",
+            "src/calc/units/_length.py",
+        ],
+        "\"\"\"Changed in the editor.\"\"\"\n\n__all__ = []\n",
+    );
+    assert!(read_stdout(&output).contains("Changed in the editor."));
+    let output = run_presmod_with_input(
+        directory.path(),
+        &["check", "--stdin-filename", "src/calc/units/_length.py"],
+        "__all__ = []\n",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(read_stdout(&output).contains("PM001"));
+    let output = run_presmod_with_input(
+        directory.path(),
+        &["check", "--stdin-filename", "../elsewhere.py"],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("is not in the project."));
+}
+
+#[test]
+fn explain_writes_the_rule_texts() {
+    let directory = copy_fixture("mirrored");
+    let output = run_presmod(directory.path(), &["explain", "pm009"]);
+    assert_snapshot("explain-PM009.md", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["explain"]);
+    assert_snapshot("explain.md", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["explain", "PM999"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("`PM999` is not a rule code."));
+}
+
+#[test]
+fn help_and_version_go_to_standard_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = run_presmod(directory.path(), &["--help"]);
+    assert_snapshot("help.txt", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["check", "-h"]);
+    assert_snapshot("help-check.txt", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["-h", "--agent"]);
+    assert_snapshot("help-agent.md", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["-V"]);
+    assert_eq!(
+        read_stdout(&output),
+        format!("presmod {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn errors_have_exit_status_2() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = run_presmod(directory.path(), &["show", "--print"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).starts_with("error: "));
+    let output = run_presmod(directory.path(), &["--unknown"]);
+    assert_eq!(output.status.code(), Some(2));
+    let output = run_presmod(directory.path(), &["calc", "check"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("A TARGET cannot come before a subcommand."));
+    let fixture = copy_fixture("sibling");
+    let output = run_presmod(
+        fixture.path(),
+        &["show", "--print", "src/shapes/test_ghost.py"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("has no source module, so it has no poster."));
+    let output = run_presmod(fixture.path(), &["check", "--coverage", "missing.json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("Cannot read the coverage report `missing.json`"));
+}
+
+#[test]
+fn aliases_are_added_and_removed() {
+    let directory = tempfile::tempdir().unwrap();
+    // An alias needs an installed `presmod` on the `PATH`, so the test installs a copy.
+    let binary = Path::new(env!("CARGO_BIN_EXE_presmod"));
+    fs::copy(binary, directory.path().join(binary.file_name().unwrap())).unwrap();
+    let mut command = create_command(directory.path(), &["--add-alias", "pmtest"]);
+    let output = command.env("PATH", directory.path()).output().unwrap();
+    assert!(output.status.success(), "{}", read_stderr(&output));
+    assert!(read_stderr(&output).contains("the alias `pmtest`"));
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    let mut command = create_command(directory.path(), &["--remove-alias", "pmtest"]);
+    let output = command.env("PATH", directory.path()).output().unwrap();
+    assert!(output.status.success(), "{}", read_stderr(&output));
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+/// Sends a GET request and returns the status line and the start of the response.
+fn send_request(port: u16, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status_line = response.lines().next().unwrap_or_default().to_owned();
+    (status_line, response)
+}
+
+/// Stops the server with an interrupt, as Ctrl+C does, and returns its exit status.
+#[cfg(unix)]
+fn stop_server(child: &mut Child) -> Option<i32> {
+    Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    child.wait().unwrap().code()
+}
+
+/// Stops the server. Windows has no interrupt signal for another process, so the test
+/// ends the process.
+#[cfg(windows)]
+fn stop_server(child: &mut Child) -> Option<i32> {
+    child.kill().unwrap();
+    child.wait().unwrap();
+    Some(0)
+}
+
+#[test]
+fn the_server_shows_posters_and_reports_changes() {
+    let directory = copy_fixture("mirrored");
+    let mut child = create_command(
+        directory.path(),
+        &[
+            "--no-cache",
+            "show",
+            "--serve",
+            "--no-browser",
+            "calc._tokens",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut url = String::new();
+    stdout.read_line(&mut url).unwrap();
+    let address = url.trim().strip_prefix("http://127.0.0.1:").unwrap();
+    let (port, module) = address.split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    assert_eq!(module, "calc._tokens");
+
+    let (status_line, response) = send_request(port, "/calc._tokens");
+    assert!(status_line.ends_with("200 OK"), "{status_line}");
+    assert!(response.contains("<nav class=\"navigation\""), "{response}");
+    let (status_line, _) = send_request(port, "/calc.missing");
+    assert!(status_line.ends_with("404 Not Found"), "{status_line}");
+
+    let mut events = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    events
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    write!(events, "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    let mut events = BufReader::new(events);
+    let mut line = String::new();
+    while line != "\r\n" {
+        line.clear();
+        events.read_line(&mut line).unwrap();
+    }
+    // The watcher can start after the first event stream, so the test changes the file
+    // until an event arrives.
+    let path = directory.path().join("src/calc/parse.py");
+    let source = fs::read_to_string(&path).unwrap();
+    let writer = std::thread::spawn(move || {
+        for attempt in 0..20 {
+            fs::write(&path, format!("{source}\n# Change {attempt}.\n")).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+    loop {
+        line.clear();
+        events.read_line(&mut line).unwrap();
+        if line.trim() == "data: change" {
+            break;
+        }
+    }
+    writer.join().unwrap();
+    assert_eq!(stop_server(&mut child), Some(0));
+}

@@ -1,0 +1,262 @@
+/* Plain markdown styles with system fonts, as in the VS Code Markdown preview. */
+:root {
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", system-ui, Ubuntu, "Droid Sans", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --background: #ffffff;
+    --foreground: #1f1f1f;
+    --muted: #6e6e6e;
+    --border: #e0e0e0;
+    --link: #005fb8;
+    --code-background: rgba(220, 220, 220, 0.4);
+    --sidebar: #f8f8f8;
+    --current: #e4e6f1;
+    --note: #0969da;
+    --keyword: #0000ff;
+    --control: #af00db;
+    --string: #a31515;
+    --comment: #008000;
+    --number: #098658;
+    --function: #795e26;
+    --type: #267f99;
+    color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+    --background: #1f1f1f;
+    --foreground: #cccccc;
+    --muted: #9d9d9d;
+    --border: #3c3c3c;
+    --link: #4daafc;
+    --code-background: rgba(10, 10, 10, 0.4);
+    --sidebar: #181818;
+    --current: #2c313a;
+    --note: #4493f8;
+    --keyword: #569cd6;
+    --control: #c586c0;
+    --string: #ce9178;
+    --comment: #6a9955;
+    --number: #b5cea8;
+    --function: #dcdcaa;
+    --type: #4ec9b0;
+    color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --background: #1f1f1f;
+        --foreground: #cccccc;
+        --muted: #9d9d9d;
+        --border: #3c3c3c;
+        --link: #4daafc;
+        --code-background: rgba(10, 10, 10, 0.4);
+        --sidebar: #181818;
+        --current: #2c313a;
+        --note: #4493f8;
+        --keyword: #569cd6;
+        --control: #c586c0;
+        --string: #ce9178;
+        --comment: #6a9955;
+        --number: #b5cea8;
+        --function: #dcdcaa;
+        --type: #4ec9b0;
+        color-scheme: dark;
+    }
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.layout {
+    display: grid;
+    grid-template-columns: 250px minmax(0, 1fr);
+    min-height: 100vh;
+}
+
+/* Navigation */
+nav.navigation {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    padding: 16px 12px 32px 12px;
+    font-size: 13px;
+}
+
+nav .package-name {
+    margin: 0 0 8px 8px;
+    font-weight: 600;
+}
+
+nav .nav-toggle { display: none; }
+
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav details { margin: 0; }
+nav ul ul { padding-left: 14px; }
+nav li { line-height: 22px; }
+nav summary { cursor: pointer; list-style: none; }
+nav summary::-webkit-details-marker { display: none; }
+nav summary::before {
+    content: "›";
+    display: inline-block;
+    width: 12px;
+    color: var(--muted);
+    transition: transform 0.1s;
+}
+nav details[open] > summary::before { transform: rotate(90deg); }
+nav li:not(.package) > a { margin-left: 12px; }
+
+nav a {
+    color: var(--foreground);
+    text-decoration: none;
+    padding: 1px 6px;
+    border-radius: 3px;
+}
+
+nav a:hover { background: var(--current); }
+nav a.current { background: var(--current); font-weight: 600; }
+
+/* Markdown body */
+main { padding: 0 26px 64px 26px; min-width: 0; }
+
+article {
+    max-width: 880px;
+    margin: 0 auto;
+    padding-top: 8px;
+}
+
+h1, h2, h3, h4 {
+    font-weight: 600;
+    line-height: 1.25;
+    margin: 24px 0 16px 0;
+}
+
+h1 {
+    font-size: 2em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--border);
+}
+
+h2 {
+    font-size: 1.5em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--border);
+}
+
+h3 { font-size: 1.25em; }
+h4 { font-size: 1em; }
+
+article p, article ul, article ol, article table, article pre, article blockquote, article details { margin: 0 0 16px 0; }
+article ul, article ol { padding-left: 2em; }
+
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+code {
+    font-family: var(--mono);
+    font-size: 1em;
+    padding: 1px 3px;
+    border-radius: 4px;
+    background: var(--code-background);
+}
+
+h1 code, h2 code, h3 code, h4 code { font-size: inherit; padding: 0 3px; }
+
+pre {
+    padding: 16px;
+    border-radius: 3px;
+    background: var(--code-background);
+    overflow-x: auto;
+    line-height: 1.45;
+}
+
+pre code { padding: 0; background: none; font-size: 13px; }
+
+math {
+    font-family: math, "STIX Two Math", "Cambria Math", "Latin Modern Math", serif;
+    font-size: 1.15em;
+}
+
+math[display="block"] { font-size: 1.3em; margin: 12px 0; }
+
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: 5px 10px; border: 1px solid var(--border); }
+th { font-weight: 600; }
+
+blockquote {
+    margin-left: 0;
+    padding: 0 16px;
+    border-left: 4px solid var(--border);
+    color: var(--muted);
+}
+
+blockquote.markdown-alert-note { border-left-color: var(--note); }
+
+/* Syntax colors from the default VS Code themes */
+.code .kc, .code .ow { color: var(--keyword); }
+.code .k, .code .kn { color: var(--control); }
+.code .s { color: var(--string); }
+.code .c1 { color: var(--comment); }
+.code .mi, .code .mf { color: var(--number); }
+.code .nf, .code .nd { color: var(--function); }
+.code .nc, .code .nb, .code .bp { color: var(--type); }
+
+/* On a narrow screen, the navigation is a bar that opens and closes the module tree. */
+@media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    nav.navigation {
+        z-index: 1;
+        height: auto;
+        max-height: 100vh;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 4px 12px;
+    }
+    nav .package-name { display: none; }
+    nav .nav-toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--foreground);
+        font: 600 14px var(--sans);
+        text-align: left;
+        cursor: pointer;
+    }
+    nav .nav-toggle .toggle-current {
+        min-width: 0;
+        padding-left: 12px;
+        margin-left: 4px;
+        border-left: 1px solid var(--border);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    nav .nav-toggle code { font-weight: 400; }
+    nav .nav-toggle::after {
+        content: "▾";
+        margin-left: auto;
+        padding: 0 4px;
+        font-size: 22px;
+        line-height: 1;
+        color: var(--muted);
+    }
+    nav.navigation.open .nav-toggle::after { content: "▴"; }
+    nav ul.tree { display: none; padding: 4px 0 12px 0; }
+    nav.navigation.open { overflow-y: auto; }
+    nav.navigation.open ul.tree { display: block; }
+    main { padding: 0 16px 64px 16px; }
+}

@@ -1,0 +1,16 @@
+Prints the rule violations. The exit status is 1 if an error is found
+
+Usage: presmod check [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...  The files and directories to check. The default is the whole project
+
+Options:
+      --output-format <OUTPUT_FORMAT>  The output format [default: text] [possible values: text, json]
+      --coverage <PATH>                A coverage.py JSON report, which enables `PM015`
+      --stdin-filename <PATH>          Reads the content for the file at PATH from standard input and checks only that file
+      --color <COLOR>                  Controls the use of color in the output [default: auto] [possible values: auto, always, never]
+  -q, --quiet                          Turns off the status lines
+      --no-cache                       Turns off the cache for this command
+  -h, --help                           Prints the help
+      --agent                          Prints the instructions for agents in place of the help. Use with `--help`
