@@ -1,7 +1,7 @@
 /**
  * Contains the entry point for the presmod extension. The extension shows module posters
- * next to the editor and reports rule violations in the Problems panel. It runs the
- * `presmod` binary and contains no analysis code.
+ * and their changes next to the editor and reports rule violations in the Problems panel.
+ * It runs the `presmod` binary and contains no analysis code.
  */
 
 import * as vscode from "vscode";
@@ -27,6 +27,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("presmod.openPoster", () => previews.openPoster(vscode.ViewColumn.Active)),
     vscode.commands.registerCommand("presmod.openPosterToSide", () => previews.openPoster(vscode.ViewColumn.Beside)),
     vscode.commands.registerCommand("presmod.togglePosterLocking", () => previews.togglePosterLocking()),
+    vscode.commands.registerCommand("presmod.togglePosterChanges", () => previews.togglePosterChanges()),
+    vscode.commands.registerCommand("presmod.showPosterChanges", () => previews.showPosterChanges()),
     vscode.commands.registerCommand("presmod.explainRule", (code: string, uri: vscode.Uri) =>
       showRuleExplanation(binaries, code, uri),
     ),

@@ -6,3 +6,4 @@ node_modules/
 /editors/vscode/bin/
 *.vsix
 /editors/vscode/LICENSE.md
+/editors/vscode/media/diff.css

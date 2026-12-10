@@ -8,6 +8,7 @@ body {
     --number: #098658;
     --function: #795e26;
     --type: #267f99;
+    --mono: var(--vscode-editor-font-family);
     padding: 0 26px 64px 26px;
     color: var(--vscode-editor-foreground);
     background: var(--vscode-editor-background);
@@ -24,6 +25,9 @@ body.vscode-dark, body.vscode-high-contrast:not(.vscode-high-contrast-light) {
     --number: #b5cea8;
     --function: #dcdcaa;
     --type: #4ec9b0;
+    --added: #3fb950;
+    --removed: #f85149;
+    --attention: #d29922;
 }
 
 article { max-width: 880px; margin: 0 auto; padding-top: 8px; }
