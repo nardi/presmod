@@ -15,11 +15,13 @@ This project follows the presentable modules convention. `presmod` checks the co
 1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a dotted module path or a file path. The poster contains the interface, the docstrings and the tests, so you do not need to read the full source and test file.
 2. Change the code, the docstrings and the tests together.
 3. Run `presmod check PATH ...` for the changed files, and fix each rule violation. Run `presmod explain CODE` for the details of a rule.
+4. Run `presmod diff --print` and read the poster changes. Check that each changed function has a demonstration that calls it.
 
 ## Commands
 
 - `presmod show TARGET` prints the poster for a module as markdown. Without TARGET, it prints the poster for the top-level package.
 - `presmod check [PATH ...]` prints the rule violations. The exit status is 1 if it prints an error. Add `--output-format json` for a JSON list.
+- `presmod diff [REVISION] [-- PATH ...]` prints the poster changes since REVISION as markdown. Without REVISION, it compares `HEAD` with the working tree. Add `--print` in a terminal.
 - `presmod explain CODE` prints the full rule, its level and a fix.
 
 ## Rules

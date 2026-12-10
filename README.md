@@ -391,6 +391,89 @@ The title for the last demonstration is generated from the test name, because th
 has no docstring. `--format html` prints the poster as an HTML fragment in place of
 markdown.
 
+### Poster changes
+
+`presmod diff` shows how the posters changed between two revisions. A reviewer can then
+read a change at the algorithmic level: which entries and demonstrations changed, and
+which demonstrations call each changed function. The command runs `git`, version 2.36 or
+later. The revision argument has the forms of `git diff`:
+
+| Command | Old revision | New revision |
+| --- | --- | --- |
+| `presmod diff` | `HEAD` | The working tree |
+| `presmod diff REV` | `REV` | The working tree |
+| `presmod diff A..B` | `A` | `B` |
+| `presmod diff A...B` | The merge base of `A` and `B` | `B` |
+
+Paths after `--` limit the output to the modules whose source module or test file is
+below one of the paths. For example, `presmod diff main -- src/demo/tokens.py` shows
+only the changes in `demo.tokens`.
+
+In a terminal, `presmod diff` starts a local server and opens the diff pages in the
+browser. The summary page lists the changed modules, and the page for a module shows its
+poster with the deleted and the inserted blocks marked. When the new revision is the
+working tree, the pages reload when a project file changes. In all other cases, the
+command prints the changes as markdown. If `tokenize` in the example gets a separator
+argument and a new demonstration, the markdown is:
+
+````console
+$ presmod diff --print
+# Poster changes since `HEAD`
+
+1 module changed.
+
+## `tokens`
+
+`demo.tokens`\
+`src/demo/tokens.py`
+
+### Public interface
+
+`tokenize`: the signature and the docstring changed.
+
+```diff
+-def tokenize(text: str) -> list[Token]
++def tokenize(text: str, separator: str | None = None) -> list[Token]
+```
+
+```diff
+-Split `text` at whitespace.
++Split `text` at `separator`, or at whitespace without a separator.
+```
+
+### Demonstrations
+
+1.2. A separator replaces the whitespace: added.
+
+### Code changes
+
+| Location | Lines | Demonstrations |
+| --- | --- | --- |
+| `tokenize` | +3 -3 | 1.1 (unchanged), 1.2 (added), 2.1 (unchanged) |
+````
+
+The table "Code changes" shows the demonstrations that call each changed function. A
+changed function without a demonstration in the table is a place to ask for one. With
+`--coverage`, the table also contains the demonstrations that execute an inserted line,
+as in [Coverage reports](#coverage-reports). `--format json` prints the same changes as
+one JSON object, and `--format html` prints the summary page, or the page for the one
+module that the paths select, as an HTML fragment.
+
+`--check` sets the exit status to 1 when the change introduces a rule violation with the
+severity error. `--exit-code` sets the exit status to 1 when a poster changed. A GitHub
+Actions job can add the poster changes of a pull request to the job summary, and fail
+when the pull request introduces an error. The job needs the history of both branches to
+find the merge base, so the checkout needs `fetch-depth: 0`:
+
+```yaml
+- uses: actions/checkout@v5
+  with:
+    fetch-depth: 0
+- run: >
+    uvx presmod diff --check origin/${{ github.base_ref }}...HEAD
+    >> "$GITHUB_STEP_SUMMARY"
+```
+
 ### Coverage reports
 
 `presmod` does not run tests. For `PM015`, it reads a coverage.py JSON report that
@@ -458,7 +541,10 @@ hidden files and directories.
 The presmod extension for VS Code shows the poster for the active Python file next to
 the editor. The poster updates while you type, and it scrolls to the entry or
 demonstration at the cursor. "presmod: Open Poster to the Side" (Ctrl+K V) opens the
-preview, and "presmod: Toggle Poster Locking" keeps the preview on one module.
+preview, and "presmod: Toggle Poster Locking" keeps the preview on one module. "presmod:
+Toggle Poster Changes" switches the preview to the diff page for the module, and
+"presmod: Show Poster Changes" opens the summary page. The setting `presmod.diffBase`
+selects the old revision.
 
 The extension also shows the rule violations in the Problems panel, with the levels from
 `pyproject.toml`. The extension package for each platform contains the `presmod` binary,

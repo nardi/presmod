@@ -99,6 +99,9 @@ are common:
 - Test code is also measured. A `panic!` in a `let ... else` or in a `match` arm of a
   test is never executed when the test passes. Use `unwrap`, `assert_eq!` or
   `assert!(matches!(...))` in its place.
+- On Windows, the integration tests stop the server process with `Child::kill`, so the
+  server process writes no coverage data. Test the server code with unit tests that call
+  the server functions in the test process, as in the tests in `server.rs`.
 
 ## Performance targets
 
@@ -127,6 +130,10 @@ Run these commands in `editors/vscode/`:
 | `npm run check` | Checks the types with `tsc`. |
 | `npm test` | Runs the unit tests in `test/` with the Node.js test runner. |
 | `npm run build` | Bundles the extension into `out/extension.cjs` with esbuild. |
+
+`npm run build` also copies `crates/presmod/src/assets/diff.css` to `media/diff.css`, so
+the poster changes in the extension use the same style as the diff pages of the server.
+Change the style in the crate, not in `media/`.
 
 The unit tests cover the modules that do not import `vscode`. To try the extension, open
 `editors/vscode/` in VS Code and press F5. The launch configuration builds the extension
