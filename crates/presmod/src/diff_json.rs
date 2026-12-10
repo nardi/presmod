@@ -1,0 +1,291 @@
+//! Contains `create_diff_json`, which converts a `ProjectDiff` to the JSON output of
+//! `presmod diff --format json`.
+//!
+//! The JSON output contains the same information as the markdown output in
+//! `diff_markdown`, for the VS Code extension and for CI scripts. The module paths
+//! replace the module IDs, because a module ID is only valid in the index of one
+//! revision. A list of changes contains only the items that changed.
+
+use serde_json::{Value, json};
+
+use crate::code_changes::{CodeChange, CodeLocation, DemonstrationState};
+use crate::diff::{
+    Change, ChapterContent, DemonstrationChange, DiffLine, EntryContent, ModuleChange, OrderChange,
+    PosterDiff, StorylineMark, ViolationChange, ViolationChangeKind, create_line_diff,
+};
+use crate::diff_markdown::DiffDocument;
+use crate::index::{ModuleId, ProjectIndex};
+
+/// Returns the name of the kind of a change.
+fn name_change<T>(change: &Change<T>) -> &'static str {
+    match change {
+        Change::Unchanged(_) => "unchanged",
+        Change::Added(_) => "added",
+        Change::Removed(_) => "removed",
+        Change::Changed { .. } => "changed",
+    }
+}
+
+/// Returns the line diff for two texts as a list of lines with the prefix `+`, `-` or a
+/// space, or `null` when the texts are equal.
+fn create_line_diff_json(old: &str, new: &str) -> Value {
+    if old == new {
+        return Value::Null;
+    }
+    let lines: Vec<String> = create_line_diff(old, new)
+        .into_iter()
+        .map(|line| match line {
+            DiffLine::Equal(text) => format!(" {text}"),
+            DiffLine::Deleted(text) => format!("-{text}"),
+            DiffLine::Inserted(text) => format!("+{text}"),
+        })
+        .collect();
+    json!(lines)
+}
+
+/// Returns the line diff for a text change, or `null` when the text did not change.
+fn create_text_change_json(change: &Change<String>) -> Value {
+    match change {
+        Change::Changed { old, new } => create_line_diff_json(old, new),
+        _ => Value::Null,
+    }
+}
+
+/// Returns the new order for an order change, or `null` when the order did not change.
+fn create_order_json(order: &OrderChange) -> Value {
+    match order {
+        OrderChange::Unchanged => Value::Null,
+        OrderChange::Changed(names) => json!(names),
+    }
+}
+
+/// Returns the old and the new value for a change, with the latest value for both when
+/// only one revision contains the item.
+fn select_values<T>(change: &Change<T>) -> (&T, &T) {
+    match change {
+        Change::Changed { old, new } => (old, new),
+        _ => (change.latest(), change.latest()),
+    }
+}
+
+/// Returns the JSON for a changed entry in the public interface.
+fn create_entry_json(change: &Change<EntryContent>) -> Value {
+    let (old, new) = select_values(change);
+    json!({
+        "name": new.name,
+        "change": name_change(change),
+        "declaration": create_line_diff_json(&old.declaration, &new.declaration),
+        "docstring": create_line_diff_json(&old.docstring, &new.docstring),
+    })
+}
+
+/// Returns the JSON for a changed chapter.
+///
+/// The number is the old number for a removed chapter and the new number otherwise.
+fn create_chapter_json(change: &Change<ChapterContent>) -> Value {
+    let (old, new) = select_values(change);
+    json!({
+        "number": new.number,
+        "title": new.title,
+        "change": name_change(change),
+        "title_diff": create_line_diff_json(&old.title, &new.title),
+        "introduction": create_line_diff_json(&old.introduction, &new.introduction),
+    })
+}
+
+/// Returns the JSON for a changed or renamed demonstration.
+///
+/// The number is the old number for a removed demonstration and the new number
+/// otherwise.
+fn create_demonstration_json(item: &DemonstrationChange) -> Value {
+    let (old, new) = select_values(&item.change);
+    json!({
+        "name": new.name,
+        "renamed_from": item.renamed_from,
+        "number": new.number,
+        "title": new.title,
+        "change": name_change(&item.change),
+        "title_diff": create_line_diff_json(&old.title, &new.title),
+        "description": create_line_diff_json(&old.description, &new.description),
+        "body": create_line_diff_json(&old.body, &new.body),
+    })
+}
+
+/// Returns the JSON for the changes in the poster for a module in both revisions.
+fn create_poster_json(poster: &PosterDiff) -> Value {
+    let entries: Vec<Value> = poster
+        .entries
+        .iter()
+        .filter(|change| !change.is_unchanged())
+        .map(create_entry_json)
+        .collect();
+    let chapters: Vec<Value> = poster
+        .chapters
+        .iter()
+        .filter(|change| !change.is_unchanged())
+        .map(create_chapter_json)
+        .collect();
+    let demonstrations: Vec<Value> = poster
+        .demonstrations
+        .iter()
+        .filter(|item| item.renamed_from.is_some() || !item.change.is_unchanged())
+        .map(create_demonstration_json)
+        .collect();
+    json!({
+        "overview": create_text_change_json(&poster.overview),
+        "entries": entries,
+        "entry_order": create_order_json(&poster.entry_order),
+        "introduction": create_text_change_json(&poster.introduction),
+        "chapters": chapters,
+        "demonstrations": demonstrations,
+        "demonstration_order": create_order_json(&poster.demonstration_order),
+        "helper_code": create_text_change_json(&poster.helper_code),
+    })
+}
+
+/// Returns the JSON for the code changes in a source module.
+fn create_code_json(changes: &[CodeChange]) -> Value {
+    let rows: Vec<Value> = changes
+        .iter()
+        .map(|change| {
+            let location = match &change.location {
+                CodeLocation::Definition { name } => Some(name.as_str()),
+                CodeLocation::ModuleLevel => None,
+            };
+            let demonstrations: Vec<Value> = change
+                .demonstrations
+                .iter()
+                .map(|demonstration| {
+                    let state = match demonstration.state {
+                        DemonstrationState::Unchanged => "unchanged",
+                        DemonstrationState::Changed => "changed",
+                        DemonstrationState::Added => "added",
+                    };
+                    json!({"number": demonstration.number, "state": state})
+                })
+                .collect();
+            json!({
+                "location": location,
+                "inserted_lines": change.inserted_lines,
+                "deleted_lines": change.deleted_lines,
+                "demonstrations": demonstrations,
+            })
+        })
+        .collect();
+    json!(rows)
+}
+
+/// Returns the name, the module path and the file path for a module.
+fn create_module_identity(index: &ProjectIndex, module: ModuleId) -> Value {
+    json!({
+        "name": index.module_name(module),
+        "path": index.module_path(module),
+        "file": index.module_file(module),
+    })
+}
+
+/// Returns the JSON for a changed module.
+///
+/// An added module has its full poster markdown. A removed module has the paths in the
+/// old revision.
+fn create_module_json(document: &DiffDocument<'_>, change: &ModuleChange) -> Value {
+    match change {
+        ModuleChange::Added { new } => json!({
+            "change": "added",
+            "new": create_module_identity(document.new, new.0),
+            "poster": document.added_posters.get(new),
+        }),
+        ModuleChange::Removed { old } => json!({
+            "change": "removed",
+            "old": create_module_identity(document.old, old.0),
+        }),
+        ModuleChange::Matched {
+            old,
+            new,
+            poster,
+            code,
+        } => {
+            let is_moved = document.old.module_path(old.0) != document.new.module_path(new.0);
+            json!({
+                "change": if is_moved { "moved" } else { "changed" },
+                "old": create_module_identity(document.old, old.0),
+                "new": create_module_identity(document.new, new.0),
+                "poster": create_poster_json(poster),
+                "code": create_code_json(code),
+            })
+        }
+    }
+}
+
+/// Returns the JSON for an introduced or resolved rule violation.
+fn create_violation_json(violation: &ViolationChange) -> Value {
+    let change = match violation.kind {
+        ViolationChangeKind::Introduced => "introduced",
+        ViolationChangeKind::Resolved => "resolved",
+    };
+    json!({
+        "change": change,
+        "code": violation.rule.code(),
+        "severity": violation.severity.name(),
+        "module": violation.module,
+        "subject": violation.subject,
+    })
+}
+
+/// Returns the JSON for a `ProjectDiff`.
+///
+/// `old` is the commit ID for the old revision. `new` is the commit ID for the new
+/// revision, or `null` for the working tree.
+pub fn create_diff_json(document: &DiffDocument<'_>) -> Value {
+    let storylines: Vec<Value> = document
+        .diff
+        .storylines
+        .iter()
+        .map(|storyline| {
+            let modules: Vec<Value> = storyline
+                .entries
+                .iter()
+                .map(|entry| {
+                    let mark = match entry.mark {
+                        StorylineMark::Unchanged => "unchanged",
+                        StorylineMark::Added => "added",
+                        StorylineMark::Moved => "moved",
+                    };
+                    let mut module = create_module_identity(document.new, entry.module.0);
+                    module["mark"] = json!(mark);
+                    module
+                })
+                .collect();
+            let removed: Vec<Value> = storyline
+                .removed
+                .iter()
+                .map(|module| create_module_identity(document.old, module.0))
+                .collect();
+            json!({
+                "package": document.new.module_path(storyline.package.0),
+                "modules": modules,
+                "removed": removed,
+            })
+        })
+        .collect();
+    let modules: Vec<Value> = document
+        .diff
+        .modules
+        .iter()
+        .map(|change| create_module_json(document, change))
+        .collect();
+    let violations: Vec<Value> = document
+        .diff
+        .violations
+        .iter()
+        .map(create_violation_json)
+        .collect();
+    json!({
+        "old": document.old_commit,
+        "new": document.new_commit,
+        "lint_changed": document.diff.lint_changed,
+        "storylines": storylines,
+        "modules": modules,
+        "violations": violations,
+    })
+}

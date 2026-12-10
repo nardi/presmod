@@ -105,6 +105,10 @@ pub struct LoadedRevisions {
     /// The renamed files as pairs of the old and the new path, relative to the project
     /// root.
     pub renames: Vec<(String, String)>,
+    /// The commit ID for the old revision.
+    pub old_commit: String,
+    /// The commit ID for the new revision, or `None` for the working tree.
+    pub new_commit: Option<String>,
     /// Whether the `[tool.presmod.lint]` table differs between the revisions.
     pub lint_changed: bool,
 }
@@ -167,6 +171,10 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
     } else {
         Cache::disabled()
     };
+    let new_commit = match &new_revision {
+        Revision::Commit { id } => Some(id.clone()),
+        Revision::WorkingTree => None,
+    };
     let (new, new_text) = match new_revision {
         Revision::Commit { id } => load_commit(&repository, &id, None, &mut cache)?,
         Revision::WorkingTree => {
@@ -186,6 +194,8 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         new,
         cache,
         renames,
+        old_commit,
+        new_commit,
         lint_changed: read_lint_table(&old_text) != read_lint_table(&new_text),
     })
 }
@@ -1267,7 +1277,7 @@ pub fn create_line_diff<'t>(old: &'t str, new: &'t str) -> Vec<DiffLine<'t>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::{DiffOptions, print_diff};
+    use crate::commands::{DiffFormat, DiffOptions, print_diff};
     use crate::git::testing::{commit_all, create_repository, write_files};
     use crate::project::testing::DEMO_FILES;
 
@@ -1336,6 +1346,7 @@ mod tests {
             },
             paths: &[],
             coverage_path: None,
+            format: DiffFormat::Markdown,
         };
         let mut output = Vec::new();
         print_diff(&mut output, options).unwrap();

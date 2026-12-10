@@ -11,6 +11,7 @@ pub mod commands;
 pub mod coverage;
 pub mod demonstrations;
 pub mod diff;
+pub mod diff_json;
 pub mod diff_markdown;
 pub mod docstrings;
 pub mod git;

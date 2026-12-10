@@ -24,6 +24,7 @@ use crate::checks::{
 };
 use crate::coverage::{CoverageError, CoverageReport};
 use crate::diff::{ModuleChange, RevisionOptions, create_project_diff, load_revisions};
+use crate::diff_json::create_diff_json;
 use crate::diff_markdown::{DiffDocument, write_diff_markdown};
 use crate::git::GitError;
 use crate::html::{PageTheme, write_page_html, write_poster_html};
@@ -518,6 +519,17 @@ pub struct DiffOptions<'o> {
     pub paths: &'o [PathBuf],
     /// The path to a coverage.py JSON report for the new revision.
     pub coverage_path: Option<&'o Path>,
+    /// The output format.
+    pub format: DiffFormat,
+}
+
+/// The output formats for `presmod diff --print`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffFormat {
+    /// The markdown, with color codes for a terminal.
+    Markdown,
+    /// One JSON object.
+    Json,
 }
 
 /// The facts about the poster changes that set the exit status of `presmod diff`.
@@ -561,17 +573,27 @@ pub fn print_diff<W: Write>(
     }
     let document = DiffDocument {
         range,
+        old_commit: &loaded.old_commit,
+        new_commit: loaded.new_commit.as_deref(),
         old: &loaded.old.project.index,
         new: &loaded.new.project.index,
         diff: &diff,
         added_posters: &added_posters,
     };
-    let mut markdown = String::new();
-    // Writing into a `String` never returns an error.
-    let _ = write_diff_markdown(&mut markdown, &document);
+    match options.format {
+        DiffFormat::Markdown => {
+            let mut markdown = String::new();
+            // Writing into a `String` never returns an error.
+            let _ = write_diff_markdown(&mut markdown, &document);
+            write_styled_markdown(output, markdown.trim_end()).map_err(CommandError::Output)?;
+        }
+        DiffFormat::Json => {
+            let json = create_diff_json(&document);
+            writeln!(output, "{json:#}").map_err(CommandError::Output)?;
+        }
+    }
     // A cache that cannot be written is no error, as `Cache` describes.
     let _ = loaded.cache.save();
-    write_styled_markdown(output, markdown.trim_end()).map_err(CommandError::Output)?;
     Ok(DiffOutcome {
         has_poster_change: diff
             .has_poster_change(&loaded.old.project.index, &loaded.new.project.index),
