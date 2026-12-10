@@ -215,12 +215,17 @@ impl LevelName {
 /// Finds the project root from `start` upward and reads the settings.
 pub fn load_settings(start: &Path) -> Result<Settings, SettingsError> {
     let project_root = find_project_root(start)?;
+    let text = read_project_file(&project_root)?;
+    parse_settings(project_root, &text)
+}
+
+/// Returns the text of `pyproject.toml` in `project_root`.
+pub fn read_project_file(project_root: &Path) -> Result<String, SettingsError> {
     let path = project_root.join(PROJECT_FILE_NAME);
-    let text = std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
+    std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
         path: path.clone(),
         message: error.to_string(),
-    })?;
-    parse_settings(project_root, &text)
+    })
 }
 
 /// Returns the first directory from `start` upward that contains `pyproject.toml`.

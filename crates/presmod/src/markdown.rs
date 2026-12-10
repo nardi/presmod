@@ -425,12 +425,79 @@ pub fn write_code_block<W: Write>(output: &mut W, code: IndentedCode<'_>) -> fmt
         .unwrap_or(0);
     let fence = "`".repeat(longest_run.max(2) + 1);
     writeln!(output, "{fence}python")?;
+    write_dedented_code(output, code)?;
+    writeln!(output, "{fence}")
+}
+
+/// Writes the lines of source code without the indentation and the trailing whitespace.
+pub fn write_dedented_code<W: Write>(output: &mut W, code: IndentedCode<'_>) -> fmt::Result {
     for line in code.text.lines() {
         let width = line.len() - line.trim_start().len();
         let removed = width.min(usize::from(code.indentation));
         writeln!(output, "{}", line[removed..].trim_end())?;
     }
-    writeln!(output, "{fence}")
+    Ok(())
+}
+
+/// Writes the declaration of a defined name as Python code, with a line break after each
+/// line. An attribute without an annotation has no declaration.
+pub fn write_declaration<W: Write>(
+    output: &mut W,
+    name: &str,
+    kind: &DefinitionKind<'_>,
+    scratch: &mut String,
+) -> fmt::Result {
+    match kind {
+        DefinitionKind::Class {
+            name,
+            type_parameters,
+            bases,
+        } => {
+            write!(output, "class {name}")?;
+            if let Some(type_parameters) = type_parameters {
+                write_collapsed(output, type_parameters, scratch)?;
+            }
+            if let Some(bases) = bases {
+                output.write_char('(')?;
+                write_collapsed(output, bases, scratch)?;
+                output.write_char(')')?;
+            }
+            output.write_char('\n')
+        }
+        DefinitionKind::Function {
+            signature,
+            overloads,
+        } => {
+            if overloads.is_empty() {
+                write_signature(output, signature, scratch)?;
+            }
+            for overload in overloads {
+                output.write_str("@overload\n")?;
+                write_signature(output, overload, scratch)?;
+            }
+            Ok(())
+        }
+        DefinitionKind::Attribute {
+            annotation: Some(annotation),
+        } => {
+            write!(output, "{name}: ")?;
+            write_collapsed(output, annotation, scratch)?;
+            output.write_char('\n')
+        }
+        DefinitionKind::Attribute { annotation: None } => Ok(()),
+        DefinitionKind::TypeAlias {
+            type_parameters,
+            value,
+        } => {
+            write!(output, "type {name}")?;
+            if let Some(type_parameters) = type_parameters {
+                write_collapsed(output, type_parameters, scratch)?;
+            }
+            output.write_str(" = ")?;
+            write_collapsed(output, value, scratch)?;
+            output.write_char('\n')
+        }
+    }
 }
 
 /// Writes a note that explains a missing section or entry.
@@ -538,13 +605,13 @@ fn write_signature_line<W: Write>(
 
 /// The number of a demonstration or chapter, written in the form that the numbering sets.
 #[derive(Clone, Copy)]
-struct DemonstrationNumber {
+pub struct DemonstrationNumber {
     /// The chapter number, counted from 1.
-    chapter: usize,
+    pub chapter: usize,
     /// The demonstration number in the chapter, counted from 1, or `None` for a chapter.
-    demonstration: Option<usize>,
+    pub demonstration: Option<usize>,
     /// The numbering on the poster.
-    numbering: Numbering,
+    pub numbering: Numbering,
 }
 
 impl fmt::Display for DemonstrationNumber {
@@ -802,57 +869,16 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
 
     /// Writes the content of an entry for a defined name.
     fn write_definition(&mut self, name: &str, definition: &Definition<'_>) -> fmt::Result {
-        match &definition.kind {
-            DefinitionKind::Class {
-                name,
-                type_parameters,
-                bases,
-            } => {
-                write!(self.output, "```python\nclass {name}")?;
-                if let Some(type_parameters) = type_parameters {
-                    write_collapsed(self.output, type_parameters, &mut self.text_scratch)?;
-                }
-                if let Some(bases) = bases {
-                    self.output.write_char('(')?;
-                    write_collapsed(self.output, bases, &mut self.text_scratch)?;
-                    self.output.write_char(')')?;
-                }
-                self.output.write_str("\n```\n\n")?;
-            }
-            DefinitionKind::Function {
-                signature,
-                overloads,
-            } => {
-                self.output.write_str("```python\n")?;
-                if overloads.is_empty() {
-                    write_signature(self.output, signature, &mut self.text_scratch)?;
-                }
-                for overload in overloads {
-                    self.output.write_str("@overload\n")?;
-                    write_signature(self.output, overload, &mut self.text_scratch)?;
-                }
-                self.output.write_str("```\n\n")?;
-            }
-            DefinitionKind::Attribute {
-                annotation: Some(annotation),
-            } => {
-                write!(self.output, "```python\n{name}: ")?;
-                write_collapsed(self.output, annotation, &mut self.text_scratch)?;
-                self.output.write_str("\n```\n\n")?;
-            }
-            DefinitionKind::Attribute { annotation: None } => {}
-            DefinitionKind::TypeAlias {
-                type_parameters,
-                value,
-            } => {
-                write!(self.output, "```python\ntype {name}")?;
-                if let Some(type_parameters) = type_parameters {
-                    write_collapsed(self.output, type_parameters, &mut self.text_scratch)?;
-                }
-                self.output.write_str(" = ")?;
-                write_collapsed(self.output, value, &mut self.text_scratch)?;
-                self.output.write_str("\n```\n\n")?;
-            }
+        let mut declaration = String::new();
+        // Writing into a `String` never returns an error.
+        let _ = write_declaration(
+            &mut declaration,
+            name,
+            &definition.kind,
+            &mut self.text_scratch,
+        );
+        if !declaration.is_empty() {
+            write!(self.output, "```python\n{declaration}```\n\n")?;
         }
         if let Some(docstring) = &definition.docstring {
             self.write_module_docstring(docstring, 3)?;
