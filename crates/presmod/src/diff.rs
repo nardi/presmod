@@ -780,7 +780,12 @@ pub enum ModuleChange {
     /// The module is only in the new revision.
     Added { new: NewModuleId },
     /// The module is only in the old revision.
-    Removed { old: OldModuleId },
+    Removed {
+        old: OldModuleId,
+        /// The nearest module before the removed module in the old storyline that is also
+        /// in the new revision, or `None` if no such module comes before it.
+        after: Option<NewModuleId>,
+    },
     /// The module is in both revisions. The paths differ for a moved module.
     Matched {
         old: OldModuleId,
@@ -891,15 +896,15 @@ impl ProjectDiff {
 }
 
 /// The modules that are in both revisions, in both directions.
-struct ModuleMatching {
+pub struct ModuleMatching {
     /// The new module for each old module.
-    old_to_new: Vec<Option<NewModuleId>>,
+    pub old_to_new: Vec<Option<NewModuleId>>,
     /// The old module for each new module.
-    new_to_old: Vec<Option<OldModuleId>>,
+    pub new_to_old: Vec<Option<OldModuleId>>,
 }
 
 /// Matches the modules of two revisions by file path, with the renames from git.
-fn match_modules(
+pub fn match_modules(
     old: &ProjectIndex,
     new: &ProjectIndex,
     renames: &[(String, String)],
@@ -944,7 +949,7 @@ fn walk_storyline(index: &ProjectIndex) -> Vec<ModuleId> {
 }
 
 /// Returns whether the source module or the test file of a module is selected.
-fn is_selected(index: &ProjectIndex, module: ModuleId, selection: &CheckSelection) -> bool {
+pub fn is_selected(index: &ProjectIndex, module: ModuleId, selection: &CheckSelection) -> bool {
     let test_file = index.test_file(module);
     selection.contains(index.module_file(module))
         || test_file
@@ -1190,7 +1195,10 @@ pub fn create_project_diff(
             .get(&anchor)
             .into_iter()
             .flatten()
-            .map(|old| ModuleChange::Removed { old: *old })
+            .map(move |old| ModuleChange::Removed {
+                old: *old,
+                after: anchor,
+            })
     };
     diff.modules.extend(removed_modules(None));
     for &module in &new_walk {

@@ -605,3 +605,118 @@ fn diff_limits_the_output_to_the_given_paths() {
     let summary = "\n1 module removed. 1 rule violation resolved. The `[tool.presmod.lint]`";
     assert!(markdown.contains(summary), "{markdown}");
 }
+
+#[test]
+fn diff_writes_the_diff_pages_as_html() {
+    let directory = create_diff_repository();
+    let read_fragment = |path: Option<&str>| {
+        let mut arguments = vec!["diff", "--format", "html"];
+        arguments.extend(path.map(|path| ["--", path]).into_iter().flatten());
+        let output = run_presmod(directory.path(), &arguments);
+        assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+        read_stdout(&output)
+    };
+    let summary = read_fragment(None);
+    assert!(
+        summary.starts_with("<article class=\"poster\">"),
+        "{summary}"
+    );
+    assert!(summary.contains("The module was removed."), "{summary}");
+    // A path that selects more than one module also returns the summary.
+    let package = read_fragment(Some("src/demo/sub"));
+    assert!(package.contains("Poster changes since"), "{package}");
+    let tokens = read_fragment(Some("src/demo/tokens.py"));
+    assert!(
+        tokens.starts_with("<article class=\"poster diff\">"),
+        "{tokens}"
+    );
+    assert!(tokens.contains("<pre class=\"code diff\">"), "{tokens}");
+    assert!(
+        tokens.contains("<div class=\"diff-block inserted\">"),
+        "{tokens}"
+    );
+    let removed = read_fragment(Some("src/demo/removed.py"));
+    assert!(
+        removed.contains("<div class=\"diff-block deleted\">"),
+        "{removed}"
+    );
+    assert!(!removed.contains("diff-block inserted"), "{removed}");
+    let added = read_fragment(Some("src/demo/added.py"));
+    assert!(
+        added.contains("<div class=\"diff-block inserted\">"),
+        "{added}"
+    );
+    assert!(!added.contains("diff-block deleted"), "{added}");
+}
+
+/// Starts `presmod diff` in server mode and returns the process and the port from the
+/// URL that it prints.
+fn start_diff_server(directory: &Path, arguments: &[&str]) -> (Child, u16) {
+    let mut all_arguments = vec!["diff", "--no-browser"];
+    all_arguments.extend_from_slice(arguments);
+    let mut child = create_command(directory, &all_arguments)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut url = String::new();
+    stdout.read_line(&mut url).unwrap();
+    let address = url.trim().strip_prefix("http://127.0.0.1:").unwrap();
+    let port = address.strip_suffix('/').unwrap().parse().unwrap();
+    (child, port)
+}
+
+#[test]
+fn the_server_shows_the_diff_pages() {
+    let directory = create_diff_repository();
+    // The modules in a removed package appear in the nearest package that remains.
+    fs::remove_dir_all(directory.path().join("src/demo/sub")).unwrap();
+    let (mut child, port) = start_diff_server(directory.path(), &["--serve"]);
+    let (status_line, summary) = send_request(port, "/");
+    assert!(status_line.ends_with("200 OK"), "{status_line}");
+    assert!(
+        summary.contains("<title>Poster changes · presmod</title>"),
+        "{summary}"
+    );
+    assert!(summary.contains("<li class=\"removed\">"), "{summary}");
+    assert!(summary.contains("title=\"Added\">A</span>"), "{summary}");
+    let removed_first = "<li class=\"removed\"><a href=\"/demo.sub.first\"><del>first</del>";
+    assert!(summary.contains(removed_first), "{summary}");
+    let (_, tokens) = send_request(port, "/demo.tokens?theme=dark");
+    assert!(
+        tokens.contains("<title>tokens · presmod</title>"),
+        "{tokens}"
+    );
+    assert!(
+        tokens.contains("class=\"current\" aria-current=\"page\" title="),
+        "{tokens}"
+    );
+    let (_, removed) = send_request(port, "/demo.removed");
+    assert!(
+        removed.contains("<title>removed · presmod</title>"),
+        "{removed}"
+    );
+    assert!(removed.contains("aria-current=\"page\"><del>"), "{removed}");
+    let (status_line, _) = send_request(port, "/demo.missing");
+    assert!(status_line.ends_with("404 Not Found"), "{status_line}");
+    assert_eq!(stop_server(&mut child), Some(0));
+
+    // A range that ends in a commit has no watcher. A port selects server mode.
+    run_git(
+        directory.path(),
+        &["commit", "-q", "-m", "Change the project"],
+    );
+    let free_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let port_argument = free_port.to_string();
+    let arguments = ["--port", &port_argument, "HEAD~1..HEAD"];
+    let (mut child, port) = start_diff_server(directory.path(), &arguments);
+    assert_eq!(port, free_port);
+    let (_, summary) = send_request(port, "/");
+    assert!(summary.contains("<code>HEAD~1..HEAD</code>"), "{summary}");
+    assert_eq!(stop_server(&mut child), Some(0));
+}

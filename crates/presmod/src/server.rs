@@ -1,8 +1,11 @@
-//! Contains `serve_posters`, the HTTP server for `presmod show --serve`, and its routes.
+//! Contains `serve_pages`, the HTTP server for `presmod show --serve` and
+//! `presmod diff --serve`, and its routes.
 //!
 //! The server loads the project again for each request, with the cache, so that a page
 //! always shows the files on disk. A file watcher sends a server-sent event to each open
-//! page when a Python file or `pyproject.toml` changes, and the page then reloads.
+//! page when a Python file or `pyproject.toml` changes, and the page then reloads. The
+//! diff pages for a range that ends in a commit do not depend on the files on disk, so
+//! the server then starts no watcher.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -25,7 +28,12 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::cache::RenderedKind;
-use crate::commands::{CommandError, LoadOptions, load_project, render_poster, resolve_module};
+use crate::commands::{
+    CommandError, LoadOptions, load_diff, load_project, render_poster, resolve_module,
+};
+use crate::diff::RevisionOptions;
+use crate::diff_pages::write_diff_page;
+use crate::git::RevisionRange;
 use crate::html::{PageTheme, write_error_page_html};
 use crate::project::ProjectError;
 use crate::settings::PROJECT_FILE_NAME;
@@ -47,6 +55,44 @@ pub struct ServerState {
     pub render_lock: Arc<Mutex<()>>,
     /// The channel that sends a message when a project file changes.
     pub change_sender: broadcast::Sender<()>,
+    /// The revisions for the diff pages, or `None` for the posters.
+    pub diff: Option<Arc<DiffSource>>,
+}
+
+/// The inputs for the diff pages that do not change between requests.
+#[derive(Clone, Debug)]
+pub struct DiffSource {
+    /// The revisions.
+    pub range: RevisionRange,
+    /// The files and directories whose modules the pages contain, relative to the
+    /// current directory.
+    pub paths: Vec<PathBuf>,
+    /// The path to a coverage.py JSON report for the new revision.
+    pub coverage_path: Option<PathBuf>,
+}
+
+impl DiffSource {
+    /// Writes the full diff page for the summary or for a module path.
+    fn write_page(
+        &self,
+        current_directory: &Path,
+        uses_cache: bool,
+        module_path: Option<&str>,
+        theme: PageTheme,
+    ) -> Result<String, CommandError> {
+        let revisions = RevisionOptions {
+            current_directory,
+            uses_cache,
+            range: &self.range,
+            override_file: None,
+        };
+        let mut loaded = load_diff(revisions, &self.paths, self.coverage_path.as_deref())?;
+        let mut page = String::new();
+        write_diff_page(&mut page, &mut loaded, &self.range, module_path, theme)?;
+        // A cache that cannot be written is no error, as `Cache` describes.
+        let _ = loaded.revisions.cache.save();
+        Ok(page)
+    }
 }
 
 /// The query parameters of a poster page.
@@ -66,7 +112,7 @@ pub fn create_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
-/// Returns the page for the top-level package.
+/// Returns the page for the top-level package, or the summary page for the diff pages.
 async fn show_top_package(
     State(state): State<ServerState>,
     Query(query): Query<PageQuery>,
@@ -75,6 +121,9 @@ async fn show_top_package(
 }
 
 /// Returns the page for a module path, such as `/demo.tokens`.
+///
+/// For the diff pages, the module path of a removed module is its path in the old
+/// revision.
 async fn show_module(
     State(state): State<ServerState>,
     RoutePath(module): RoutePath<String>,
@@ -117,6 +166,11 @@ async fn render_page(state: ServerState, target: Option<String>, query: PageQuer
             .render_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let Some(diff) = &state.diff {
+            let directory = &state.current_directory;
+            let page = diff.write_page(directory, state.uses_cache, target.as_deref(), theme)?;
+            return Ok(Html(page).into_response());
+        }
         let mut loaded = load_project(LoadOptions {
             current_directory: &state.current_directory,
             uses_cache: state.uses_cache,
@@ -230,14 +284,22 @@ fn keep_watcher<T, S: RawStream + AsLockedWrite>(
 /// A function that opens a URL in the default browser, such as `open::that_detached`.
 pub type BrowserOpener = fn(String) -> io::Result<()>;
 
-/// The options for `presmod show --serve`.
+/// The pages that the server returns.
+pub enum ServedPages {
+    /// The posters, with the target for the first page.
+    Posters { target: Option<String> },
+    /// The diff pages. The first page is the summary page.
+    Diff(DiffSource),
+}
+
+/// The options for `presmod show --serve` and `presmod diff --serve`.
 pub struct ServeOptions {
     /// The current directory.
     pub current_directory: PathBuf,
     /// Whether the server uses the cache.
     pub uses_cache: bool,
-    /// The target for the first page.
-    pub target: Option<String>,
+    /// The pages.
+    pub pages: ServedPages,
     /// The port, or `None` for a port that the operating system selects.
     pub port: Option<u16>,
     /// The function that opens the first page in the default browser, or `None` for no
@@ -247,30 +309,48 @@ pub struct ServeOptions {
 
 /// Runs the server until `shutdown` completes.
 ///
-/// The function checks the project and the target before it starts the server. It
-/// writes the address of the first page as one line to `output` and a status line to
-/// `status`. A file watcher that cannot start causes a warning, and the pages then do
-/// not reload.
-pub fn serve_posters<W: Write, S: RawStream + AsLockedWrite>(
+/// The function checks the project and the target, or the revisions, before it starts
+/// the server. It writes the address of the first page as one line to `output` and a
+/// status line to `status`. A file watcher that cannot start causes a warning, and the
+/// pages then do not reload.
+pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
     output: &mut W,
     status: &mut StatusWriter<S>,
     options: ServeOptions,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), CommandError> {
-    let loaded = load_project(LoadOptions {
-        current_directory: &options.current_directory,
-        uses_cache: options.uses_cache,
-        override_file: None,
-    })?;
-    let module = resolve_module(
-        &loaded,
-        options.target.as_deref(),
-        &options.current_directory,
-    )?;
-    let module_path = loaded.project.index.module_path(module).to_owned();
-    let project_root = loaded.project.settings.project_root.clone();
-    let cache_directory = loaded.project.settings.cache_dir.clone();
-    drop(loaded);
+    let current_directory = &options.current_directory;
+    let (first_path, project_settings, watches, diff) = match options.pages {
+        ServedPages::Posters { target } => {
+            let loaded = load_project(LoadOptions {
+                current_directory,
+                uses_cache: options.uses_cache,
+                override_file: None,
+            })?;
+            let module = resolve_module(&loaded, target.as_deref(), current_directory)?;
+            let module_path = loaded.project.index.module_path(module).to_owned();
+            (module_path, loaded.project.settings, true, None)
+        }
+        ServedPages::Diff(source) => {
+            let revisions = RevisionOptions {
+                current_directory,
+                uses_cache: options.uses_cache,
+                range: &source.range,
+                override_file: None,
+            };
+            let loaded = load_diff(revisions, &source.paths, source.coverage_path.as_deref())?;
+            let settings = loaded.revisions.new.project.settings;
+            let watches = source.range.ends_in_working_tree();
+            (String::new(), settings, watches, Some(Arc::new(source)))
+        }
+    };
+    let project_root = project_settings.project_root;
+    let cache_directory = project_settings.cache_dir;
+    let pages_name = if diff.is_some() {
+        "diff pages"
+    } else {
+        "posters"
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -281,23 +361,23 @@ pub fn serve_posters<W: Write, S: RawStream + AsLockedWrite>(
             .await
             .map_err(CommandError::Server)?;
         let port = listener.local_addr().map_err(CommandError::Server)?.port();
-        let url = format!("http://127.0.0.1:{port}/{module_path}");
+        let url = format!("http://127.0.0.1:{port}/{first_path}");
         writeln!(output, "{url}")
             .and_then(|()| output.flush())
             .map_err(CommandError::Output)?;
-        let _ = status.write_status("Serving", format_args!("posters at {url}. Press Ctrl+C to stop."));
+        let message = format_args!("{pages_name} at {url}. Press Ctrl+C to stop.");
+        let _ = status.write_status("Serving", message);
         let (change_sender, _) = broadcast::channel(16);
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        let _watcher = keep_watcher(
-            start_watcher(&project_root, cache_directory, event_sender),
-            status,
-        );
+        let watcher = watches.then(|| start_watcher(&project_root, cache_directory, event_sender));
+        let _watcher = watcher.and_then(|result| keep_watcher(result, status));
         tokio::spawn(forward_changes(event_receiver, change_sender.clone()));
         let router = create_router(ServerState {
             current_directory: options.current_directory,
             uses_cache: options.uses_cache,
             render_lock: Arc::new(Mutex::new(())),
             change_sender,
+            diff,
         });
         if let Some(Err(error)) = options.browser_opener.map(|opener| opener(url.clone())) {
             let _ = status.write_warning(format_args!("Cannot open the browser: {error}."));
@@ -312,6 +392,7 @@ pub fn serve_posters<W: Write, S: RawStream + AsLockedWrite>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::testing::{create_repository, run_git, write_files};
     use crate::project::testing::{DEMO_FILES, write_project_directory};
     use anstream::{AutoStream, ColorChoice};
     use axum::body::{Body, to_bytes};
@@ -325,6 +406,7 @@ mod tests {
             uses_cache: true,
             render_lock: Arc::new(Mutex::new(())),
             change_sender: broadcast::channel(16).0,
+            diff: None,
         }
     }
 
@@ -476,13 +558,107 @@ mod tests {
         let options = ServeOptions {
             current_directory: directory.to_path_buf(),
             uses_cache: false,
-            target: target.map(str::to_owned),
+            pages: ServedPages::Posters {
+                target: target.map(str::to_owned),
+            },
             port,
             browser_opener: Some(|_| Err(io::Error::other("No browser is available"))),
         };
-        let result = serve_posters(&mut output, &mut status, options, std::future::ready(()));
+        let result = serve_pages(&mut output, &mut status, options, std::future::ready(()));
         let status = String::from_utf8(status.stream.into_inner()).unwrap();
         (result, String::from_utf8(output).unwrap(), status)
+    }
+
+    /// Creates a git repository with `DEMO_FILES` and a package in a commit, and with an
+    /// added, a moved, a changed and three removed modules staged in the working tree.
+    fn create_diff_directory() -> tempfile::TempDir {
+        let mut files = DEMO_FILES.to_vec();
+        files.push(("src/demo/sub/__init__.py", "\"\"\"A package.\"\"\"\n"));
+        files.push(("src/demo/sub/old.py", "\"\"\"An old module.\"\"\"\n"));
+        files.push(("src/demo/gone.py", "\"\"\"A removed module.\"\"\"\n"));
+        files.push(("src/demo/kept/__init__.py", "\"\"\"A kept package.\"\"\"\n"));
+        files.push((
+            "src/demo/kept/dropped.py",
+            "\"\"\"A removed module.\"\"\"\n",
+        ));
+        let directory = create_repository(&files);
+        let root = directory.path();
+        std::fs::remove_dir_all(root.join("src/demo/sub")).unwrap();
+        std::fs::remove_file(root.join("src/demo/gone.py")).unwrap();
+        std::fs::remove_file(root.join("src/demo/kept/dropped.py")).unwrap();
+        std::fs::rename(
+            root.join("src/demo/parse.py"),
+            root.join("src/demo/parser.py"),
+        )
+        .unwrap();
+        let tokens = DEMO_FILES[2]
+            .1
+            .replace("at whitespace", "at each whitespace run");
+        write_files(
+            root,
+            &[
+                ("src/demo/tokens.py", &tokens),
+                ("src/demo/added.py", "\"\"\"An added module.\"\"\"\n"),
+            ],
+        );
+        // A rename is detected only when the new file is staged.
+        run_git(root, &["add", "-A"]);
+        directory
+    }
+
+    #[tokio::test]
+    async fn diff_routes_return_the_diff_pages() {
+        let directory = create_diff_directory();
+        let mut state = create_state(directory.path());
+        state.diff = Some(Arc::new(DiffSource {
+            range: RevisionRange::parse(None),
+            paths: Vec::new(),
+            coverage_path: None,
+        }));
+        let (status, summary, _) = request(&state, "/").await;
+        assert_eq!(status, StatusCode::OK);
+        for letter in ["Added\">A", "Moved\">R", "Modified\">M", "Deleted\">D"] {
+            assert!(summary.contains(letter), "{summary}");
+        }
+        // A module in a removed package appears in the nearest package that remains.
+        assert!(summary.contains("<del>old</del>"), "{summary}");
+        assert!(summary.contains("<del>dropped</del>"), "{summary}");
+        let (_, tokens, _) = request(&state, "/demo.tokens?theme=dark").await;
+        assert!(tokens.contains("<ins>each</ins>"), "{tokens}");
+        let (_, gone, _) = request(&state, "/demo.gone").await;
+        assert!(
+            gone.contains("aria-current=\"page\"><del>gone</del>"),
+            "{gone}"
+        );
+        assert!(gone.contains("<title>gone · presmod</title>"), "{gone}");
+        let (status, _, _) = request(&state, "/demo.missing").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn the_diff_server_writes_the_summary_address() {
+        let directory = create_diff_directory();
+        for range in [None, Some("HEAD..HEAD")] {
+            let mut output = Vec::new();
+            let mut status = status_writer();
+            let options = ServeOptions {
+                current_directory: directory.path().to_path_buf(),
+                uses_cache: false,
+                pages: ServedPages::Diff(DiffSource {
+                    range: RevisionRange::parse(range),
+                    paths: Vec::new(),
+                    coverage_path: None,
+                }),
+                port: None,
+                browser_opener: None,
+            };
+            let result = serve_pages(&mut output, &mut status, options, std::future::ready(()));
+            assert!(result.is_ok());
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.ends_with("/\n"), "{output}");
+            let status = String::from_utf8(status.stream.into_inner()).unwrap();
+            assert!(status.contains("diff pages at"), "{status}");
+        }
     }
 
     #[test]

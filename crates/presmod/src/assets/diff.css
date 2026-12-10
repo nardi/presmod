@@ -1,0 +1,126 @@
+
+/* Diff colors. The VS Code variables are present in the webview of the extension. */
+:root {
+    --added: #2da44e;
+    --removed: #cf222e;
+    --attention: #9a6700;
+    --inserted-text: var(--vscode-diffEditor-insertedTextBackground, rgba(103, 160, 20, 0.35));
+    --removed-text: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.25));
+    --inserted-line: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2));
+    --removed-line: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.12));
+}
+
+:root[data-theme="dark"] {
+    --added: #3fb950;
+    --removed: #f85149;
+    --attention: #d29922;
+    --inserted-text: var(--vscode-diffEditor-insertedTextBackground, rgba(156, 204, 44, 0.4));
+    --removed-text: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.42));
+    --inserted-line: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.16));
+    --removed-line: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.16));
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --added: #3fb950;
+        --removed: #f85149;
+        --attention: #d29922;
+        --inserted-text: var(--vscode-diffEditor-insertedTextBackground, rgba(156, 204, 44, 0.4));
+        --removed-text: var(--vscode-diffEditor-removedTextBackground, rgba(255, 0, 0, 0.42));
+        --inserted-line: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.16));
+        --removed-line: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.16));
+    }
+}
+
+/* Mobile browsers must not enlarge the text in wide blocks, such as long code lines. */
+html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
+/* A text for a screen reader only. */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* A deleted or inserted block, with the sign in the left margin. */
+.diff-block {
+    position: relative;
+    display: flow-root;
+    margin: 0 0 16px -28px;
+    padding: 6px 12px 6px 28px;
+    border-radius: 3px;
+}
+.diff-block > :last-child { margin-bottom: 0; }
+.diff-block.deleted { background: var(--removed-line); }
+.diff-block.inserted { background: var(--inserted-line); }
+.diff-block .diff-sign {
+    position: absolute;
+    left: 0;
+    top: 6px;
+    width: 28px;
+    text-align: center;
+    font: 600 13px/1.6 var(--mono);
+}
+.diff-block.deleted .diff-sign { color: var(--removed); }
+.diff-block.inserted .diff-sign { color: var(--added); }
+.diff-block pre { background: rgba(127, 127, 127, 0.08); }
+.diff-block h1, .diff-block h2, .diff-block h3, .diff-block h4 { margin-top: 0; }
+
+/* Changed words in a changed paragraph, as in the VS Code diff editor. */
+.diff-block del, .diff-block ins { text-decoration: none; border-radius: 2px; }
+.diff-block del { background: var(--removed-text); }
+.diff-block ins { background: var(--inserted-text); }
+.diff-block del code, .diff-block ins code { background: none; }
+
+/* A line diff in a code block, with a gutter for the signs. */
+pre.diff { padding: 16px 0; }
+pre.diff code { display: block; min-width: max-content; }
+pre.diff .line {
+    display: block;
+    padding: 0 16px 0 0;
+    min-height: 1.45em;
+}
+pre.diff .gutter {
+    display: inline-block;
+    width: 28px;
+    text-align: center;
+    color: var(--muted);
+    user-select: none;
+}
+pre.diff .line.inserted { background: var(--inserted-line); }
+pre.diff .line.deleted { background: var(--removed-line); }
+pre.diff .line.inserted .gutter { color: var(--added); }
+pre.diff .line.deleted .gutter { color: var(--removed); }
+
+/* Change letters in the navigation, as in the source control view of VS Code. */
+nav .scm {
+    margin-left: 4px;
+    font: 600 11px var(--mono);
+    color: var(--attention);
+}
+nav li.removed .scm { color: var(--removed); }
+nav li.removed del { text-decoration-color: var(--removed); }
+nav .revision-range {
+    margin: -6px 0 10px 8px;
+    font-size: 12px;
+}
+nav .revision-range code { font-size: 12px; }
+
+@media (max-width: 900px) {
+    nav .revision-range { display: none; }
+    /* The blocks reach the screen edges, so the signs stay on the screen. */
+    .diff-block {
+        margin-left: -16px;
+        margin-right: -16px;
+        padding: 6px 16px 6px 24px;
+        border-radius: 0;
+    }
+    .diff-block .diff-sign { width: 24px; }
+    pre.diff .gutter { width: 22px; }
+}

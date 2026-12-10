@@ -58,10 +58,10 @@ impl PageTheme {
 }
 
 /// The source of a heading on the poster.
-#[derive(Clone, Copy)]
-struct HeadingSource<'a> {
+#[derive(Clone)]
+struct HeadingSource {
     /// The file path, relative to the project root.
-    path: &'a str,
+    path: String,
     /// The line in the file, counted from 1.
     line: u32,
     /// Whether the heading is an interface entry.
@@ -69,10 +69,10 @@ struct HeadingSource<'a> {
 }
 
 /// Returns the source for each heading anchor on the poster.
-fn collect_heading_sources<'a>(
-    index: &'a ProjectIndex,
-    poster: &Poster<'a>,
-) -> HashMap<String, HeadingSource<'a>> {
+fn collect_heading_sources(
+    index: &ProjectIndex,
+    poster: &Poster<'_>,
+) -> HashMap<String, HeadingSource> {
     let mut sources = HashMap::new();
     let module_path = index.module_file(poster.module);
     if let InterfaceSection::Declared(entries) = &poster.interface {
@@ -82,7 +82,7 @@ fn collect_heading_sources<'a>(
                 _ => entry.line,
             };
             let source = HeadingSource {
-                path: module_path,
+                path: module_path.to_owned(),
                 line,
                 is_entry: true,
             };
@@ -95,7 +95,7 @@ fn collect_heading_sources<'a>(
     let test_path = test_file.source.path.as_str();
     let mut insert_test_heading = |anchor: String, line: u32| {
         let source = HeadingSource {
-            path: test_path,
+            path: test_path.to_owned(),
             line,
             is_entry: false,
         };
@@ -134,9 +134,10 @@ fn split_poster_link(destination: &str) -> Option<(&str, &str)> {
 /// Converts the poster markdown events into HTML events.
 struct EventConverter<'a, 'm> {
     /// The source for each heading anchor.
-    heading_sources: HashMap<String, HeadingSource<'a>>,
-    /// The source module path, for the level 1 heading.
-    module_path: &'a str,
+    heading_sources: &'a HashMap<String, HeadingSource>,
+    /// The source module path, for the level 1 heading, or `None` for markdown that is
+    /// not a poster.
+    module_file: Option<&'a str>,
     /// The storage for the LaTeX parser, which is reused for each formula.
     latex_storage: Storage,
     /// The text of the open code block and its language.
@@ -167,10 +168,10 @@ impl<'m> EventConverter<'_, 'm> {
                 // Writing into a `String` never returns an error.
                 let _ = write_escaped_html(&mut tag, id);
                 tag.push('"');
-                self.heading_sources.get(id).copied()
+                self.heading_sources.get(id).cloned()
             }
-            None if level == 1 => Some(HeadingSource {
-                path: self.module_path,
+            None if level == 1 => self.module_file.map(|path| HeadingSource {
+                path: path.to_owned(),
                 line: 1,
                 is_entry: false,
             }),
@@ -181,7 +182,7 @@ impl<'m> EventConverter<'_, 'm> {
                 tag.push_str(" class=\"entry\"");
             }
             tag.push_str(" data-file=\"");
-            let _ = write_escaped_html(&mut tag, source.path);
+            let _ = write_escaped_html(&mut tag, &source.path);
             let _ = write!(tag, "\" data-line=\"{}\"", source.line);
         }
         tag.push('>');
@@ -281,6 +282,51 @@ impl<'m> EventConverter<'_, 'm> {
     }
 }
 
+/// Contains the heading sources for one poster, and renders the poster markdown or a part
+/// of it as HTML.
+///
+/// A part of the poster markdown, such as one block, renders as it does in the whole
+/// poster, because the posters contain no link reference definitions.
+pub struct PosterRenderer {
+    /// The source for each heading anchor.
+    heading_sources: HashMap<String, HeadingSource>,
+    /// The source module path, for the level 1 heading, or `None` for markdown that is
+    /// not a poster.
+    module_file: Option<String>,
+}
+
+impl PosterRenderer {
+    /// Creates the renderer for a poster.
+    pub fn new(index: &ProjectIndex, poster: &Poster<'_>) -> PosterRenderer {
+        PosterRenderer {
+            heading_sources: collect_heading_sources(index, poster),
+            module_file: Some(index.module_file(poster.module).to_owned()),
+        }
+    }
+
+    /// Creates the renderer for markdown that is not a poster, whose headings have no
+    /// source.
+    pub fn without_sources() -> PosterRenderer {
+        PosterRenderer {
+            heading_sources: HashMap::new(),
+            module_file: None,
+        }
+    }
+
+    /// Writes markdown as HTML, with the conversions that `EventConverter` describes.
+    pub fn write_html<W: Write>(&self, output: &mut W, markdown: &str) -> fmt::Result {
+        let mut converter = EventConverter {
+            heading_sources: &self.heading_sources,
+            module_file: self.module_file.as_deref(),
+            latex_storage: Storage::new(),
+            code_block: None,
+        };
+        let events = Parser::new_ext(markdown, markdown_options())
+            .filter_map(|event| converter.convert(event));
+        pulldown_cmark::html::write_html_fmt(output, events)
+    }
+}
+
 /// Writes the poster markdown as an HTML fragment, without the navigation column and the
 /// page frame.
 pub fn write_poster_html<W: Write>(
@@ -289,16 +335,8 @@ pub fn write_poster_html<W: Write>(
     poster: &Poster<'_>,
     markdown: &str,
 ) -> fmt::Result {
-    let mut converter = EventConverter {
-        heading_sources: collect_heading_sources(index, poster),
-        module_path: index.module_file(poster.module),
-        latex_storage: Storage::new(),
-        code_block: None,
-    };
     output.write_str("<article class=\"poster\">\n")?;
-    let events =
-        Parser::new_ext(markdown, markdown_options()).filter_map(|event| converter.convert(event));
-    pulldown_cmark::html::write_html_fmt(&mut *output, events)?;
+    PosterRenderer::new(index, poster).write_html(output, markdown)?;
     output.write_str("</article>\n")
 }
 
@@ -338,17 +376,62 @@ fn write_plain_summary<W: Write>(output: &mut W, summary: &str) -> fmt::Result {
     Ok(())
 }
 
-/// Writes the link to a poster in the navigation tree.
+/// The change marks for the navigation column on a diff page.
+pub struct NavigationChanges<'d> {
+    /// The revisions as the user typed them, such as `main...feature`.
+    pub range: String,
+    /// The letter for each changed module in the new revision: `A`, `M` or `R`.
+    pub letters: HashMap<ModuleId, char>,
+    /// The removed modules, which have the letter `D`.
+    pub removed: Vec<RemovedNavigationEntry<'d>>,
+    /// The module path in the old revision for the page of a removed module.
+    pub current_removed: Option<&'d str>,
+}
+
+/// A removed module in the navigation column.
+pub struct RemovedNavigationEntry<'d> {
+    /// The package in the new revision that contained the module in the old revision.
+    pub package: ModuleId,
+    /// The nearest module before the removed module in the old storyline that is also
+    /// in the new revision, or `None` if no module comes before it.
+    pub anchor: Option<ModuleId>,
+    /// The module name.
+    pub name: &'d str,
+    /// The module path in the old revision.
+    pub path: &'d str,
+}
+
+/// Returns the title for a change letter.
+fn name_change_letter(letter: char) -> &'static str {
+    match letter {
+        'A' => "Added",
+        'R' => "Moved",
+        'D' => "Deleted",
+        _ => "Modified",
+    }
+}
+
+/// Writes a change letter in the navigation tree.
+fn write_change_letter<W: Write>(output: &mut W, letter: char) -> fmt::Result {
+    let title = name_change_letter(letter);
+    write!(
+        output,
+        "<span class=\"scm\" title=\"{title}\">{letter}</span>"
+    )
+}
+
+/// Writes the link to a poster in the navigation tree, with its change letter.
 fn write_navigation_link<W: Write>(
     output: &mut W,
     index: &ProjectIndex,
     module: ModuleId,
-    current: ModuleId,
+    current: Option<ModuleId>,
+    changes: Option<&NavigationChanges<'_>>,
 ) -> fmt::Result {
     output.write_str("<a href=\"/")?;
     write_escaped_html(output, index.module_path(module))?;
     output.write_char('"')?;
-    if module == current {
+    if current == Some(module) {
         output.write_str(" class=\"current\" aria-current=\"page\"")?;
     }
     if let Some(summary) = &index.module(module).summary.docstring_summary {
@@ -358,7 +441,62 @@ fn write_navigation_link<W: Write>(
     }
     output.write_char('>')?;
     write_escaped_html(output, index.module_name(module))?;
-    output.write_str("</a>")
+    output.write_str("</a>")?;
+    let letter = changes.and_then(|changes| changes.letters.get(&module));
+    if let Some(letter) = letter {
+        write_change_letter(output, *letter)?;
+    }
+    Ok(())
+}
+
+/// Writes the removed modules in `package` that follow `anchor` as navigation tree
+/// items.
+///
+/// With `anchor` set to `None`, the function writes the removed modules that precede all
+/// modules in the package.
+fn write_removed_modules<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    package: ModuleId,
+    anchor: Option<ModuleId>,
+    changes: Option<&NavigationChanges<'_>>,
+) -> fmt::Result {
+    let Some(changes) = changes else {
+        return Ok(());
+    };
+    let contents = index.contents(package);
+    for removed in &changes.removed {
+        if removed.package != package {
+            continue;
+        }
+        // The anchor of a removed module is in the subtree of the package entry before
+        // it, or it is the package or a module before the package.
+        let follows = match anchor {
+            Some(entry) => removed
+                .anchor
+                .is_some_and(|module| contains_module(index, entry, module)),
+            None => !contents.iter().any(|entry| {
+                removed
+                    .anchor
+                    .is_some_and(|module| contains_module(index, entry.module, module))
+            }),
+        };
+        if !follows {
+            continue;
+        }
+        output.write_str("<li class=\"removed\"><a href=\"/")?;
+        write_escaped_html(output, removed.path)?;
+        output.write_char('"')?;
+        if changes.current_removed == Some(removed.path) {
+            output.write_str(" class=\"current\" aria-current=\"page\"")?;
+        }
+        output.write_str("><del>")?;
+        write_escaped_html(output, removed.name)?;
+        output.write_str("</del></a>")?;
+        write_change_letter(output, 'D')?;
+        output.write_str("</li>")?;
+    }
+    Ok(())
 }
 
 /// Writes a package and its modules along the storyline as a navigation tree item.
@@ -366,33 +504,41 @@ fn write_navigation_package<W: Write>(
     output: &mut W,
     index: &ProjectIndex,
     package: ModuleId,
-    current: ModuleId,
+    current: Option<ModuleId>,
+    changes: Option<&NavigationChanges<'_>>,
 ) -> fmt::Result {
     output.write_str("<li class=\"package\"><details")?;
-    if contains_module(index, package, current) {
+    let is_open = current.is_none_or(|current| contains_module(index, package, current));
+    if is_open {
         output.write_str(" open")?;
     }
     output.write_str("><summary>")?;
-    write_navigation_link(output, index, package, current)?;
+    write_navigation_link(output, index, package, current, changes)?;
     output.write_str("</summary><ul>")?;
+    write_removed_modules(output, index, package, None, changes)?;
     for entry in index.contents(package) {
         if index.is_package(entry.module) {
-            write_navigation_package(output, index, entry.module, current)?;
+            write_navigation_package(output, index, entry.module, current, changes)?;
         } else {
             output.write_str("<li>")?;
-            write_navigation_link(output, index, entry.module, current)?;
+            write_navigation_link(output, index, entry.module, current, changes)?;
             output.write_str("</li>")?;
         }
+        write_removed_modules(output, index, package, Some(entry.module), changes)?;
     }
     output.write_str("</ul></details></li>")
 }
 
 /// Writes the navigation column, which lists the modules in the package tree along the
 /// storyline.
-fn write_navigation<W: Write>(
+///
+/// `current` is the module for the page, or `None` for a page without a module in the
+/// new revision. On a page without a module, all packages are open.
+pub fn write_navigation<W: Write>(
     output: &mut W,
     index: &ProjectIndex,
-    current: ModuleId,
+    current: Option<ModuleId>,
+    changes: Option<&NavigationChanges<'_>>,
 ) -> fmt::Result {
     let package_name = index.layout.package.as_str();
     output.write_str("<nav class=\"navigation\" aria-label=\"Modules along the storyline\">\n")?;
@@ -401,12 +547,59 @@ fn write_navigation<W: Write>(
     )?;
     write_escaped_html(output, package_name)?;
     output.write_str("</span><span class=\"toggle-current\"><code>")?;
-    write_escaped_html(output, index.module_name(current))?;
+    let current_name = match (current, changes) {
+        (Some(current), _) => index.module_name(current),
+        (
+            None,
+            Some(NavigationChanges {
+                current_removed: Some(path),
+                ..
+            }),
+        ) => path.rsplit('.').next().unwrap_or(path),
+        (None, _) => "Changes",
+    };
+    write_escaped_html(output, current_name)?;
     output.write_str("</code></span></button>\n<p class=\"package-name\">")?;
     write_escaped_html(output, package_name)?;
-    output.write_str("</p>\n<ul class=\"tree\" id=\"module-tree\">")?;
-    write_navigation_package(output, index, index.top_package(), current)?;
+    output.write_str("</p>\n")?;
+    if let Some(changes) = changes {
+        output.write_str("<p class=\"revision-range\"><a href=\"/\"><code>")?;
+        write_escaped_html(output, &changes.range)?;
+        output.write_str("</code></a></p>\n")?;
+    }
+    output.write_str("<ul class=\"tree\" id=\"module-tree\">")?;
+    write_navigation_package(output, index, index.top_package(), current, changes)?;
     output.write_str("</ul>\n</nav>\n")
+}
+
+/// Writes the start of an HTML page, up to and with the start of the layout.
+///
+/// `stylesheet` follows the poster stylesheet.
+pub fn write_page_start<W: Write>(
+    output: &mut W,
+    title: &str,
+    theme: PageTheme,
+    stylesheet: &str,
+) -> fmt::Result {
+    write!(
+        output,
+        "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
+        theme.attribute()
+    )?;
+    write_escaped_html(output, title)?;
+    write!(
+        output,
+        " · presmod</title>\n<style>\n{PAGE_STYLESHEET}{stylesheet}</style>\n</head>\n<body>\n<div class=\"layout\">\n"
+    )
+}
+
+/// Writes the end of an HTML page, after the content in `main`.
+pub fn write_page_end<W: Write>(output: &mut W) -> fmt::Result {
+    write!(
+        output,
+        "</main>\n</div>\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
+    )
 }
 
 /// Writes the HTML page for a poster, with the navigation column, the stylesheet and the
@@ -418,24 +611,11 @@ pub fn write_page_html<W: Write>(
     markdown: &str,
     theme: PageTheme,
 ) -> fmt::Result {
-    write!(
-        output,
-        "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>",
-        theme.attribute()
-    )?;
-    write_escaped_html(output, index.module_name(poster.module))?;
-    write!(
-        output,
-        " · presmod</title>\n<style>\n{PAGE_STYLESHEET}</style>\n</head>\n<body>\n<div class=\"layout\">\n"
-    )?;
-    write_navigation(output, index, poster.module)?;
+    write_page_start(output, index.module_name(poster.module), theme, "")?;
+    write_navigation(output, index, Some(poster.module), None)?;
     output.write_str("<main>\n")?;
     write_poster_html(output, index, poster, markdown)?;
-    write!(
-        output,
-        "</main>\n</div>\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
-    )
+    write_page_end(output)
 }
 
 /// Writes an HTML page with an error message in place of a poster.
@@ -593,9 +773,10 @@ mod tests {
 
     #[test]
     fn poster_links_keep_their_title_and_code_blocks_keep_only_text() {
+        let heading_sources = HashMap::new();
         let mut converter = EventConverter {
-            heading_sources: HashMap::new(),
-            module_path: "src/demo/tokens.py",
+            heading_sources: &heading_sources,
+            module_file: Some("src/demo/tokens.py"),
             latex_storage: Storage::new(),
             code_block: None,
         };

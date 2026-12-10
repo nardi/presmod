@@ -22,7 +22,7 @@ use crate::commands::{
 use crate::diff::RevisionOptions;
 use crate::git::RevisionRange;
 use crate::rules::write_agent_instructions;
-use crate::server::{BrowserOpener, ServeOptions, serve_posters};
+use crate::server::{BrowserOpener, DiffSource, ServeOptions, ServedPages, serve_pages};
 use crate::terminal::StatusWriter;
 
 /// The exit status for a command that found a rule violation with the severity error.
@@ -118,7 +118,7 @@ enum Command {
     /// Prints the rule violations. The exit status is 1 if an error is found.
     #[command(disable_help_flag = true)]
     Check(CheckArguments),
-    /// Prints the poster changes between two revisions, as `git diff` selects them.
+    /// Shows the poster changes between two revisions as markdown or in the browser.
     #[command(disable_help_flag = true)]
     Diff(DiffArguments),
     /// Prints a rule as markdown, or a list of all rules without a code.
@@ -194,11 +194,14 @@ struct DiffArguments {
     #[arg(last = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
     /// Writes the poster changes to standard output.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "serve")]
     print: bool,
+    /// Starts a server and opens the diff pages in the browser.
+    #[arg(long)]
+    serve: bool,
     /// Reads the content for the file at PATH from standard input. The new revision must
     /// be the working tree.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "serve")]
     stdin_filename: Option<PathBuf>,
     /// A coverage.py JSON report for the new revision, which relates the demonstrations
     /// that execute an inserted line to the code change.
@@ -206,14 +209,20 @@ struct DiffArguments {
     coverage: Option<PathBuf>,
     /// Sets the exit status to 1 if the change introduces a rule violation with the
     /// severity error.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "serve")]
     check: bool,
     /// Sets the exit status to 1 if a poster changed.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "serve")]
     exit_code: bool,
-    /// The output format for `--print`.
-    #[arg(long, value_enum, default_value_t = DiffFormatArgument::Markdown)]
-    format: DiffFormatArgument,
+    /// The output format for `--print`. The default is markdown.
+    #[arg(long, value_enum, conflicts_with = "serve")]
+    format: Option<DiffFormatArgument>,
+    /// The server port. The default is a port that the operating system selects.
+    #[arg(long, conflicts_with = "print")]
+    port: Option<u16>,
+    /// Does not open the browser in server mode.
+    #[arg(long, conflicts_with = "print")]
+    no_browser: bool,
 }
 
 /// The values of `presmod diff --format`.
@@ -223,6 +232,9 @@ enum DiffFormatArgument {
     Markdown,
     /// One JSON object.
     Json,
+    /// The HTML fragment for the summary page, or for the diff page of the one module
+    /// that the paths select.
+    Html,
 }
 
 /// The values of `--output-format`.
@@ -370,7 +382,9 @@ where
                         let shows_spinner = error_is_terminal && !command_line.global.quiet;
                         runner.run_check(arguments, shows_spinner)
                     }
-                    Command::Diff(arguments) => runner.run_diff(arguments),
+                    Command::Diff(arguments) => {
+                        runner.run_diff(arguments, output_is_terminal, shutdown)
+                    }
                     Command::Explain { code } => {
                         run_explain(runner.output, code.as_deref(), &runner.current_directory)
                             .map(|()| 0)
@@ -486,10 +500,41 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
         Ok(if has_errors { VIOLATION_EXIT_STATUS } else { 0 })
     }
 
-    /// Runs `presmod diff` in print mode and returns the exit status.
-    fn run_diff(&mut self, arguments: DiffArguments) -> Result<u8, CommandError> {
-        let override_file = read_override_file(self.input, arguments.stdin_filename.as_ref())?;
+    /// Runs `presmod diff` in print mode or in server mode and returns the exit status.
+    ///
+    /// The mode follows the options as in `run_show`. `--check` and `--exit-code` also
+    /// select print mode.
+    fn run_diff(
+        &mut self,
+        arguments: DiffArguments,
+        output_is_terminal: bool,
+        shutdown: impl Future<Output = ()>,
+    ) -> Result<u8, CommandError> {
         let range = RevisionRange::parse(arguments.revisions.as_deref());
+        let has_print_option = arguments.format.is_some()
+            || arguments.stdin_filename.is_some()
+            || arguments.check
+            || arguments.exit_code;
+        let has_serve_option = arguments.port.is_some() || arguments.no_browser;
+        let serves = arguments.serve
+            || has_serve_option
+            || (!arguments.print && !has_print_option && output_is_terminal);
+        if serves {
+            let options = ServeOptions {
+                current_directory: self.current_directory.clone(),
+                uses_cache: self.uses_cache,
+                pages: ServedPages::Diff(DiffSource {
+                    range,
+                    paths: arguments.paths,
+                    coverage_path: arguments.coverage,
+                }),
+                port: arguments.port,
+                browser_opener: (!arguments.no_browser)
+                    .then_some(open::that_detached as BrowserOpener),
+            };
+            return serve_pages(self.output, self.status, options, shutdown).map(|()| 0);
+        }
+        let override_file = read_override_file(self.input, arguments.stdin_filename.as_ref())?;
         let options = DiffOptions {
             revisions: RevisionOptions {
                 current_directory: &self.current_directory,
@@ -500,8 +545,9 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
             paths: &arguments.paths,
             coverage_path: arguments.coverage.as_deref(),
             format: match arguments.format {
-                DiffFormatArgument::Markdown => DiffFormat::Markdown,
-                DiffFormatArgument::Json => DiffFormat::Json,
+                Some(DiffFormatArgument::Markdown) | None => DiffFormat::Markdown,
+                Some(DiffFormatArgument::Json) => DiffFormat::Json,
+                Some(DiffFormatArgument::Html) => DiffFormat::Html,
             },
         };
         let outcome = print_diff(self.output, options)?;
@@ -529,12 +575,14 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
             let options = ServeOptions {
                 current_directory: self.current_directory.clone(),
                 uses_cache: self.uses_cache,
-                target: arguments.target,
+                pages: ServedPages::Posters {
+                    target: arguments.target,
+                },
                 port: arguments.port,
                 browser_opener: (!arguments.no_browser)
                     .then_some(open::that_detached as BrowserOpener),
             };
-            return serve_posters(self.output, self.status, options, shutdown);
+            return serve_pages(self.output, self.status, options, shutdown);
         }
         let override_file = read_override_file(self.input, arguments.stdin_filename.as_ref())?;
         // With `--stdin-filename` alone, the target is the file from standard input.
@@ -717,6 +765,22 @@ mod tests {
         let port = listener.local_addr().unwrap().port().to_string();
         let (exit_status, _, error_output) = run_command(
             &["--color", "never", "show", "--serve", "--port", &port],
+            directory.path(),
+        );
+        assert_eq!(exit_status, ERROR_EXIT_STATUS);
+        assert!(
+            error_output.starts_with("error: Cannot start the server:"),
+            "{error_output}"
+        );
+    }
+
+    #[test]
+    fn diff_options_for_the_server_select_server_mode() {
+        let directory = crate::git::testing::create_repository(DEMO_FILES);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let (exit_status, _, error_output) = run_command(
+            &["--color", "never", "diff", "--port", &port],
             directory.path(),
         );
         assert_eq!(exit_status, ERROR_EXIT_STATUS);
