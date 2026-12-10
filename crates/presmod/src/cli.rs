@@ -200,6 +200,17 @@ struct DiffArguments {
     /// be the working tree.
     #[arg(long, value_name = "PATH")]
     stdin_filename: Option<PathBuf>,
+    /// A coverage.py JSON report for the new revision, which relates the demonstrations
+    /// that execute an inserted line to the code change.
+    #[arg(long, value_name = "PATH")]
+    coverage: Option<PathBuf>,
+    /// Sets the exit status to 1 if the change introduces a rule violation with the
+    /// severity error.
+    #[arg(long)]
+    check: bool,
+    /// Sets the exit status to 1 if a poster changed.
+    #[arg(long)]
+    exit_code: bool,
 }
 
 /// The values of `--output-format`.
@@ -347,7 +358,7 @@ where
                         let shows_spinner = error_is_terminal && !command_line.global.quiet;
                         runner.run_check(arguments, shows_spinner)
                     }
-                    Command::Diff(arguments) => runner.run_diff(arguments).map(|()| 0),
+                    Command::Diff(arguments) => runner.run_diff(arguments),
                     Command::Explain { code } => {
                         run_explain(runner.output, code.as_deref(), &runner.current_directory)
                             .map(|()| 0)
@@ -463,8 +474,8 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
         Ok(if has_errors { VIOLATION_EXIT_STATUS } else { 0 })
     }
 
-    /// Runs `presmod diff` in print mode.
-    fn run_diff(&mut self, arguments: DiffArguments) -> Result<(), CommandError> {
+    /// Runs `presmod diff` in print mode and returns the exit status.
+    fn run_diff(&mut self, arguments: DiffArguments) -> Result<u8, CommandError> {
         let override_file = read_override_file(self.input, arguments.stdin_filename.as_ref())?;
         let range = RevisionRange::parse(arguments.revisions.as_deref());
         let options = DiffOptions {
@@ -475,8 +486,12 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
                 override_file,
             },
             paths: &arguments.paths,
+            coverage_path: arguments.coverage.as_deref(),
         };
-        print_diff(self.output, options)
+        let outcome = print_diff(self.output, options)?;
+        let fails = (arguments.check && outcome.has_introduced_error)
+            || (arguments.exit_code && outcome.has_poster_change);
+        Ok(if fails { VIOLATION_EXIT_STATUS } else { 0 })
     }
 
     /// Runs `presmod show` in print mode or in server mode.

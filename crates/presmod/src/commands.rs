@@ -35,8 +35,8 @@ use crate::project::{DiskReader, Project, ProjectError};
 use crate::rules::{write_rule_explanation, write_rule_list};
 use crate::settings::{SettingsError, load_settings};
 use crate::terminal::{
-    PathDisplay, Spinner, StatusWriter, format_duration, write_violations_json,
-    write_violations_text,
+    PathDisplay, Spinner, StatusWriter, format_duration, write_styled_markdown,
+    write_violations_json, write_violations_text,
 };
 
 /// An error that stops a command.
@@ -516,18 +516,40 @@ pub struct DiffOptions<'o> {
     /// The files and directories whose modules the output contains, relative to the
     /// current directory. An empty list selects the whole project.
     pub paths: &'o [PathBuf],
+    /// The path to a coverage.py JSON report for the new revision.
+    pub coverage_path: Option<&'o Path>,
+}
+
+/// The facts about the poster changes that set the exit status of `presmod diff`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffOutcome {
+    /// Whether a poster or a storyline changed.
+    pub has_poster_change: bool,
+    /// Whether the new revision has a rule violation with the severity error that the
+    /// old revision does not have.
+    pub has_introduced_error: bool,
 }
 
 /// Writes the poster changes between two revisions to `output`, for
 /// `presmod diff --print`.
-pub fn print_diff<W: Write>(output: &mut W, options: DiffOptions<'_>) -> Result<(), CommandError> {
+///
+/// The markdown contains color codes for the line diffs and the headings. An `output`
+/// that is an `AutoStream` removes them when the stream is not a terminal.
+pub fn print_diff<W: Write>(
+    output: &mut W,
+    options: DiffOptions<'_>,
+) -> Result<DiffOutcome, CommandError> {
     let current_directory = options.revisions.current_directory;
     let range = options.revisions.range;
+    let coverage = options
+        .coverage_path
+        .map(|path| read_coverage(path, current_directory))
+        .transpose()?;
     let mut loaded = load_revisions(options.revisions)?;
     let project_root = loaded.new.project.settings.project_root.clone();
     let selection = select_paths(&project_root, current_directory, options.paths)?;
-    let (old, new) = (&mut loaded.old, &mut loaded.new);
-    let diff = create_project_diff(old, new, &loaded.renames, &selection)?;
+    let diff = create_project_diff(&mut loaded, &selection, coverage.as_ref())?;
+    let new = &mut loaded.new;
     let mut added_posters = HashMap::new();
     let kind = RenderedKind::Markdown;
     for change in &diff.modules {
@@ -549,10 +571,12 @@ pub fn print_diff<W: Write>(output: &mut W, options: DiffOptions<'_>) -> Result<
     let _ = write_diff_markdown(&mut markdown, &document);
     // A cache that cannot be written is no error, as `Cache` describes.
     let _ = loaded.cache.save();
-    output
-        .write_all(markdown.trim_end().as_bytes())
-        .and_then(|()| output.write_all(b"\n"))
-        .map_err(CommandError::Output)
+    write_styled_markdown(output, markdown.trim_end()).map_err(CommandError::Output)?;
+    Ok(DiffOutcome {
+        has_poster_change: diff
+            .has_poster_change(&loaded.old.project.index, &loaded.new.project.index),
+        has_introduced_error: diff.has_introduced_error(),
+    })
 }
 
 /// Writes the explanation for a rule, or the list of all rules without a code, for

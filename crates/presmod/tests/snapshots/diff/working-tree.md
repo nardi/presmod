@@ -1,6 +1,6 @@
 # Poster changes since `HEAD`
 
-3 modules changed, 1 module moved, 1 module added, 1 module removed and 2 storylines changed.
+5 modules changed, 1 module moved, 1 module added, 1 module removed and 2 storylines changed. 6 rule violations introduced and 3 resolved. The `[tool.presmod.lint]` table changed. Both revisions are checked with the new table.
 
 ## Storyline of `demo`
 
@@ -37,6 +37,12 @@
 `renamed`: removed.
 
 The order in `__all__` changed. The new order is `parse`, `tokenize`, `run_parse` and `moved`.
+
+### Code changes
+
+| Location | Lines | Demonstrations |
+| --- | --- | --- |
+| Module level | +5 -3 | none |
 
 ## `removed`
 
@@ -82,6 +88,28 @@ A value.
 `src/demo/moved.py`
 
 The module was moved from `demo.renamed` in `src/demo/renamed.py`.
+
+## `second`
+
+`demo.sub.second`\
+`src/demo/sub/second.py`
+
+### Code changes
+
+| Location | Lines | Demonstrations |
+| --- | --- | --- |
+| Module level | +1 -1 | none |
+
+## `first`
+
+`demo.sub.first`\
+`src/demo/sub/first.py`
+
+### Code changes
+
+| Location | Lines | Demonstrations |
+| --- | --- | --- |
+| Module level | +1 -1 | none |
 
 ## `tokens`
 
@@ -209,6 +237,17 @@ The code between the demonstrations changed.
  CASE = ""
 ```
 
+### Code changes
+
+| Location | Lines | Demonstrations |
+| --- | --- | --- |
+| `LIMIT` | +2 -2 | none |
+| `Token` | +1 -1 | none |
+| `tokenize` | +1 -1 | 1.1 (changed), 1.2 (changed), 1.3 (changed), 1.4 (added), 1.6 (changed), 2.1 (unchanged) |
+| `old_name` | +0 -2 | none |
+| `new_name` | +2 -0 | none |
+| Module level | +5 -2 | none |
+
 ## `parse`
 
 `demo.parse`\
@@ -228,3 +267,17 @@ The code between the demonstrations changed.
 ### Demonstrations
 
 1.1. Empty: added.
+
+## Rule violations
+
+| Change | Code | Severity | Module | Subject |
+| --- | --- | --- | --- | --- |
+| Introduced | `PM005` | error | `demo.added` | none |
+| Introduced | `PM012` | warning | `demo.tokens` | `new_name` |
+| Introduced | `PM006` | error | `tests/test_orphan.py` | none |
+| Introduced | `PM009` | warning | `demo.parse` | `test_empty` |
+| Introduced | `PM009` | warning | `demo.tokens` | `test_renamed` |
+| Introduced | `PM009` | warning | `demo.tokens` | `TestAdded` |
+| Resolved | `PM002` | error | `demo.removed` | none |
+| Resolved | `PM012` | warning | `demo.tokens` | `old_name` |
+| Resolved | `PM009` | warning | `demo.tokens` | `test_unnamed` |

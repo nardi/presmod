@@ -1,2 +1,5 @@
 [project]
 name = "demo"
+
+[tool.presmod.lint]
+exclude = ["scripts/**"]

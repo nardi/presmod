@@ -1,5 +1,6 @@
-//! Contains `StatusWriter`, which writes the status lines, and the functions that write
-//! the rule violations as text or JSON, and `Spinner`.
+//! Contains `StatusWriter`, which writes the status lines, the functions that write the
+//! rule violations as text or JSON and the markdown for `presmod diff` with colors, and
+//! `Spinner`.
 //!
 //! Status lines go to standard error and results go to standard output. All color goes
 //! through `anstream`, which removes the color codes when the stream is not a terminal,
@@ -191,6 +192,45 @@ pub fn write_violations_text<S: RawStream + AsLockedWrite>(
             violation.severity.name(),
             violation.rule.code(),
         )?;
+    }
+    Ok(())
+}
+
+/// The style for an inserted line in a line diff.
+const INSERTED_STYLE: Style = Style::new().fg_color(Some(anstyle::Color::Ansi(AnsiColor::Green)));
+
+/// The style for a deleted line in a line diff.
+const DELETED_STYLE: Style = Style::new().fg_color(Some(anstyle::Color::Ansi(AnsiColor::Red)));
+
+/// The style for a markdown heading.
+const HEADING_STYLE: Style = Style::new().bold();
+
+/// Writes markdown with colors, followed by a line break.
+///
+/// In a code block with the language `diff`, a line that starts with `+` is green and a
+/// line that starts with `-` is red. A heading outside a code block is bold.
+pub fn write_styled_markdown<W: Write>(output: &mut W, markdown: &str) -> io::Result<()> {
+    // The fence of the open code block, and whether the block has the language `diff`.
+    let mut open_block: Option<(&str, bool)> = None;
+    for line in markdown.lines() {
+        let style = match open_block {
+            Some((fence, _)) if line == fence => {
+                open_block = None;
+                Style::new()
+            }
+            Some((_, true)) if line.starts_with('+') => INSERTED_STYLE,
+            Some((_, true)) if line.starts_with('-') => DELETED_STYLE,
+            Some(_) => Style::new(),
+            None if line.starts_with("```") => {
+                let fence_length = line.len() - line.trim_start_matches('`').len();
+                let (fence, language) = line.split_at(fence_length);
+                open_block = Some((fence, language == "diff"));
+                Style::new()
+            }
+            None if line.starts_with('#') => HEADING_STYLE,
+            None => Style::new(),
+        };
+        writeln!(output, "{style}{line}{style:#}")?;
     }
     Ok(())
 }

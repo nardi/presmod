@@ -228,6 +228,13 @@ pub fn read_project_file(project_root: &Path) -> Result<String, SettingsError> {
     })
 }
 
+/// Returns the `[tool.presmod.lint]` table in the text of `pyproject.toml`, or `None`
+/// if the text has no such table or is not valid TOML.
+pub fn read_lint_table(text: &str) -> Option<toml::Value> {
+    let table: toml::Table = text.parse().ok()?;
+    table.get("tool")?.get("presmod")?.get("lint").cloned()
+}
+
 /// Returns the first directory from `start` upward that contains `pyproject.toml`.
 pub fn find_project_root(start: &Path) -> Result<PathBuf, SettingsError> {
     let mut directory = Some(start);

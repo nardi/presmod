@@ -5,7 +5,7 @@
 //! strings. The two revisions then need no shared lifetime, and the markdown output in
 //! `diff_markdown.rs` needs only the text and the two project indexes.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::hash::Hash;
 use std::path::Path;
@@ -13,8 +13,13 @@ use std::path::Path;
 use similar::{Algorithm, DiffTag};
 
 use crate::cache::Cache;
-use crate::checks::{CheckSelection, Rule, ViolationSink};
+use crate::checks::{
+    CheckSelection, Rule, RuleViolation, Severity, ViolationFile, ViolationSink, check_project,
+    select_checked_modules,
+};
+use crate::code_changes::{CodeChange, DemonstrationSources, SourceRevision, create_code_changes};
 use crate::commands::{CommandError, resolve_override_file};
+use crate::coverage::CoverageReport;
 use crate::docstrings::{Docstring, write_cleaned_docstring};
 use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_python_files};
 use crate::index::{ModuleId, ProjectIndex, to_module_id};
@@ -27,7 +32,7 @@ use crate::posters::{
 use crate::project::{DiskReader, FileReader, Project, ProjectError};
 use crate::settings::{
     PROJECT_FILE_NAME, RuleLevels, SettingsError, find_project_root, parse_settings,
-    read_project_file,
+    read_lint_table, read_project_file,
 };
 use crate::titles::{TitleSource, write_title};
 
@@ -100,6 +105,8 @@ pub struct LoadedRevisions {
     /// The renamed files as pairs of the old and the new path, relative to the project
     /// root.
     pub renames: Vec<(String, String)>,
+    /// Whether the `[tool.presmod.lint]` table differs between the revisions.
+    pub lint_changed: bool,
 }
 
 /// Returns the error for a `pyproject.toml` file that cannot be read in a commit.
@@ -173,12 +180,13 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
             (RevisionProject { project, source }, disk_text)
         }
     };
-    let (old, _) = load_commit(&repository, &old_commit, Some(&new_text), &mut cache)?;
+    let (old, old_text) = load_commit(&repository, &old_commit, Some(&new_text), &mut cache)?;
     Ok(LoadedRevisions {
         old,
         new,
         cache,
         renames,
+        lint_changed: read_lint_table(&old_text) != read_lint_table(&new_text),
     })
 }
 
@@ -298,6 +306,9 @@ pub struct PosterContent {
     pub demonstrations: Vec<DemonstrationContent>,
     /// The code in the test file outside the demonstrations, as one text.
     pub helper_code: String,
+    /// The indexes in the demonstration order of the demonstrations that refer to each
+    /// defined name in `__all__`.
+    pub references: HashMap<String, Vec<u16>>,
 }
 
 /// Returns the cleaned text of an optional docstring, or an empty text.
@@ -428,6 +439,14 @@ pub fn create_poster_content(project: &Project, module: ModuleId) -> PosterConte
             .iter()
             .map(|entry| create_entry_content(index, entry.name, &entry.origin))
             .collect();
+        for entry in entries {
+            if let EntryOrigin::Definition(definition) = &entry.origin {
+                // A name that occurs twice in `__all__` has its demonstrations only in the
+                // first entry.
+                let references = content.references.entry(entry.name.to_owned());
+                references.or_default().extend(&definition.demonstrations);
+            }
+        }
     }
     let numbering = poster.demonstrations.numbering();
     let mut chapter_number = 0;
@@ -757,6 +776,8 @@ pub enum ModuleChange {
         old: OldModuleId,
         new: NewModuleId,
         poster: Box<PosterDiff>,
+        /// The code changes in the source module.
+        code: Vec<CodeChange>,
     },
 }
 
@@ -791,6 +812,31 @@ pub struct StorylineChange {
     pub removed: Vec<OldModuleId>,
 }
 
+/// Whether a rule violation exists only in the new or only in the old revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViolationChangeKind {
+    /// The rule violation exists only in the new revision.
+    Introduced,
+    /// The rule violation exists only in the old revision.
+    Resolved,
+}
+
+/// A rule violation that exists in only one of the two revisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViolationChange {
+    /// The revision that contains the rule violation.
+    pub kind: ViolationChangeKind,
+    /// The rule.
+    pub rule: Rule,
+    /// The severity in the revision that contains the rule violation.
+    pub severity: Severity,
+    /// The module path in the new revision, or in the old revision for a removed module.
+    /// For a test file without a source module, this is the path of the test file.
+    pub module: String,
+    /// The name or text that the rule violation is about, if it is about one.
+    pub subject: Option<String>,
+}
+
 /// The poster changes between two revisions of a project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectDiff {
@@ -799,6 +845,39 @@ pub struct ProjectDiff {
     /// The changed modules along the new storyline. A removed module is at its position
     /// in the old storyline.
     pub modules: Vec<ModuleChange>,
+    /// The introduced rule violations in the order of `presmod check`, followed by the
+    /// resolved rule violations.
+    pub violations: Vec<ViolationChange>,
+    /// Whether the `[tool.presmod.lint]` table differs between the revisions.
+    pub lint_changed: bool,
+}
+
+impl ProjectDiff {
+    /// Returns whether a poster or a storyline changed, with the indexes of the old and
+    /// the new revision. A module with only code changes has no poster change.
+    pub fn has_poster_change(&self, old: &ProjectIndex, new: &ProjectIndex) -> bool {
+        !self.storylines.is_empty()
+            || self.modules.iter().any(|change| match change {
+                ModuleChange::Matched {
+                    old: old_module,
+                    new: new_module,
+                    poster,
+                    ..
+                } => {
+                    !poster.is_empty()
+                        || old.module_path(old_module.0) != new.module_path(new_module.0)
+                }
+                ModuleChange::Added { .. } | ModuleChange::Removed { .. } => true,
+            })
+    }
+
+    /// Returns whether an introduced rule violation has the severity error.
+    pub fn has_introduced_error(&self) -> bool {
+        self.violations.iter().any(|violation| {
+            violation.kind == ViolationChangeKind::Introduced
+                && violation.severity == Severity::Error
+        })
+    }
 }
 
 /// The modules that are in both revisions, in both directions.
@@ -909,17 +988,169 @@ fn compare_storyline(
     })
 }
 
-/// Compares the posters and the storylines of two revisions.
+/// The comparison key for a rule violation: the rule, the module and the subject.
+type ViolationKey = (Rule, String, Option<String>);
+
+/// Returns the comparison key for a rule violation in `index`.
 ///
-/// The output contains only the modules whose source module or test file is in
-/// `selection`, in either revision.
-pub fn create_project_diff(
+/// With `new_modules`, `index` is the old index, and a matched module has the module
+/// path from the new index.
+fn create_violation_key(
+    index: &ProjectIndex,
+    new_modules: Option<(&ProjectIndex, &[Option<NewModuleId>])>,
+    violation: &RuleViolation<'_>,
+) -> ViolationKey {
+    // A test file without a source module is the error value.
+    let module = match violation.file {
+        ViolationFile::SourceModule { module } => Ok(module),
+        ViolationFile::TestFile { test_file } => {
+            index.test_file_modules(test_file).next().ok_or(test_file)
+        }
+    };
+    let module = match module {
+        Ok(module) => {
+            let new_module = new_modules.and_then(|(new_index, old_to_new)| {
+                old_to_new[module.index()].map(|new_module| (new_index, new_module.0))
+            });
+            let (index, module) = new_module.unwrap_or((index, module));
+            index.module_path(module).to_owned()
+        }
+        Err(test_file) => index.layout.test_files[test_file].path.clone(),
+    };
+    let subject = violation.subject.as_deref().map(str::to_owned);
+    (violation.rule, module, subject)
+}
+
+/// Returns the rule violations in `violations` whose keys are not in `other_keys`.
+///
+/// Equal keys match in order, so a key that occurs twice in `keys` and once in
+/// `other_keys` gives one result.
+fn select_unmatched_violations(
+    violations: &[RuleViolation<'_>],
+    keys: Vec<ViolationKey>,
+    other_keys: &[ViolationKey],
+    kind: ViolationChangeKind,
+) -> Vec<ViolationChange> {
+    let mut remaining: HashMap<&ViolationKey, usize> = HashMap::new();
+    for key in other_keys {
+        *remaining.entry(key).or_default() += 1;
+    }
+    let mut changes = Vec::new();
+    for (violation, key) in violations.iter().zip(keys) {
+        match remaining.get_mut(&key) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => changes.push(ViolationChange {
+                kind,
+                rule: key.0,
+                severity: violation.severity,
+                module: key.1,
+                subject: key.2,
+            }),
+        }
+    }
+    changes
+}
+
+/// Returns the rule violations that exist in only one revision.
+///
+/// The rule violations are compared without a coverage report, because a report exists
+/// only for the new revision. `PM015` is therefore not compared.
+fn compare_violations(
     old: &mut RevisionProject,
     new: &mut RevisionProject,
-    renames: &[(String, String)],
+    matching: &ModuleMatching,
     selection: &CheckSelection,
-) -> Result<ProjectDiff, ProjectError> {
-    let matching = match_modules(&old.project.index, &new.project.index, renames);
+) -> Result<Vec<ViolationChange>, CommandError> {
+    let old_modules = select_checked_modules(&old.project, selection);
+    for &module in &old_modules {
+        old.parse_module(module)?;
+    }
+    let new_modules = select_checked_modules(&new.project, selection);
+    for &module in &new_modules {
+        new.parse_module(module)?;
+    }
+    let old_violations = check_project(&old.project, &old_modules, selection, None)?;
+    let new_violations = check_project(&new.project, &new_modules, selection, None)?;
+    let new_index = &new.project.index;
+    let old_keys: Vec<ViolationKey> = old_violations
+        .iter()
+        .map(|violation| {
+            let new_modules = Some((new_index, matching.old_to_new.as_slice()));
+            create_violation_key(&old.project.index, new_modules, violation)
+        })
+        .collect();
+    let new_keys: Vec<ViolationKey> = new_violations
+        .iter()
+        .map(|violation| create_violation_key(new_index, None, violation))
+        .collect();
+    let mut changes = select_unmatched_violations(
+        &new_violations,
+        new_keys.clone(),
+        &old_keys,
+        ViolationChangeKind::Introduced,
+    );
+    changes.extend(select_unmatched_violations(
+        &old_violations,
+        old_keys,
+        &new_keys,
+        ViolationChangeKind::Resolved,
+    ));
+    Ok(changes)
+}
+
+/// Returns the code changes in the source module of a matched module, with the
+/// demonstrations in the new poster that relate to them.
+fn compare_module_code(
+    old: (&RevisionProject, OldModuleId, &PosterContent),
+    new: (&RevisionProject, NewModuleId, &PosterContent),
+    poster: &PosterDiff,
+    coverage: Option<&CoverageReport>,
+) -> Vec<CodeChange> {
+    let names = |content: &PosterContent| -> HashSet<String> {
+        content
+            .entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    };
+    let (old_names, new_names) = (names(old.2), names(new.2));
+    let old_names: HashSet<&str> = old_names.iter().map(String::as_str).collect();
+    let new_names: HashSet<&str> = new_names.iter().map(String::as_str).collect();
+    let new_index = &new.0.project.index;
+    let test_path = new_index
+        .test_file(new.1.0)
+        .map(|test_file| new_index.layout.test_files[test_file].path.as_str());
+    let sources = DemonstrationSources {
+        references: &new.2.references,
+        demonstrations: &poster.demonstrations,
+        coverage: coverage.zip(test_path),
+    };
+    let message = "The source module is parsed.";
+    create_code_changes(
+        &SourceRevision {
+            source: old.0.project.module_source(old.1.0).expect(message),
+            exported_names: &old_names,
+        },
+        &SourceRevision {
+            source: new.0.project.module_source(new.1.0).expect(message),
+            exported_names: &new_names,
+        },
+        &sources,
+    )
+}
+
+/// Compares the posters, the storylines, the source modules and the rule violations of
+/// two revisions.
+///
+/// The output contains only the modules whose source module or test file is in
+/// `selection`, in either revision. The coverage report applies to the new revision.
+pub fn create_project_diff(
+    loaded: &mut LoadedRevisions,
+    selection: &CheckSelection,
+    coverage: Option<&CoverageReport>,
+) -> Result<ProjectDiff, CommandError> {
+    let (old, new) = (&mut loaded.old, &mut loaded.new);
+    let matching = match_modules(&old.project.index, &new.project.index, &loaded.renames);
     let old_walk = walk_storyline(&old.project.index);
     let new_walk = walk_storyline(&new.project.index);
     // Each removed module follows the nearest matched module before it in the old
@@ -941,6 +1172,8 @@ pub fn create_project_diff(
     let mut diff = ProjectDiff {
         storylines: Vec::new(),
         modules: Vec::new(),
+        violations: Vec::new(),
+        lint_changed: loaded.lint_changed,
     };
     let removed_modules = |anchor| {
         removed_after
@@ -962,17 +1195,23 @@ pub fn create_project_diff(
                 Some(old_module) => {
                     old.parse_module(old_module.0)?;
                     new.parse_module(module)?;
-                    let poster = PosterDiff::new(
-                        create_poster_content(&old.project, old_module.0),
-                        create_poster_content(&new.project, module),
+                    let old_content = create_poster_content(&old.project, old_module.0);
+                    let new_content = create_poster_content(&new.project, module);
+                    let poster = PosterDiff::new(old_content.clone(), new_content.clone());
+                    let code = compare_module_code(
+                        (old, old_module, &old_content),
+                        (new, new_module, &new_content),
+                        &poster,
+                        coverage,
                     );
                     let is_moved = old.project.index.module_path(old_module.0)
                         != new.project.index.module_path(module);
-                    if is_moved || !poster.is_empty() {
+                    if is_moved || !poster.is_empty() || !code.is_empty() {
                         diff.modules.push(ModuleChange::Matched {
                             old: old_module,
                             new: new_module,
                             poster: Box::new(poster),
+                            code,
                         });
                     }
                     let storyline = compare_storyline(
@@ -987,6 +1226,7 @@ pub fn create_project_diff(
         }
         diff.modules.extend(removed_modules(Some(new_module)));
     }
+    diff.violations = compare_violations(old, new, &matching, selection)?;
     Ok(diff)
 }
 
@@ -1095,14 +1335,14 @@ mod tests {
                 override_file: Some((Path::new("src/demo/tokens.py"), text.to_owned())),
             },
             paths: &[],
+            coverage_path: None,
         };
         let mut output = Vec::new();
         print_diff(&mut output, options).unwrap();
         let markdown = String::from_utf8(output).unwrap();
-        assert!(
-            markdown.contains("\n+Splits text into words.\n"),
-            "{markdown}"
-        );
+        // The output is not an `AutoStream`, so it contains the color codes.
+        let line = "\x1b[32m+Splits text into words.\x1b[0m\n";
+        assert!(markdown.contains(line), "{markdown}");
     }
 
     #[test]

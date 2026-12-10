@@ -493,10 +493,92 @@ fn diff_prints_the_poster_changes() {
 }
 
 #[test]
+fn diff_sets_the_exit_status_for_check_and_exit_code() {
+    let directory = create_diff_repository();
+    let status = |arguments: &[&str]| run_presmod(directory.path(), arguments).status.code();
+    // The added module has no test file, which is a rule violation with the severity
+    // error.
+    assert_eq!(status(&["diff", "--check"]), Some(1));
+    assert_eq!(
+        status(&["diff", "--check", "--", "src/demo/tokens.py"]),
+        Some(0)
+    );
+    assert_eq!(
+        status(&["diff", "--exit-code", "--", "src/demo/added.py"]),
+        Some(1)
+    );
+    assert_eq!(
+        status(&["diff", "--exit-code", "--", "src/demo/moved.py"]),
+        Some(1)
+    );
+    assert_eq!(
+        status(&["diff", "--exit-code", "--", "src/demo/tokens.py"]),
+        Some(1)
+    );
+    // A change to the code alone is no poster change.
+    let paths = ["src/demo/sub/second.py"];
+    assert_eq!(
+        status(&[&["diff", "--exit-code", "--"][..], &paths].concat()),
+        Some(0)
+    );
+    assert_eq!(status(&["diff", "--exit-code", "HEAD..HEAD"]), Some(0));
+}
+
+#[test]
+fn diff_colors_the_line_diffs_and_the_headings() {
+    let directory = create_diff_repository();
+    let output = run_presmod(
+        directory.path(),
+        &["--color", "always", "diff", "--", "src/demo/tokens.py"],
+    );
+    let markdown = read_stdout(&output);
+    assert!(markdown.contains("\x1b[1m# Poster changes"), "{markdown}");
+    assert!(markdown.contains("\x1b[32m+"), "{markdown}");
+    assert!(markdown.contains("\x1b[31m-"), "{markdown}");
+}
+
+#[test]
+fn diff_relates_the_demonstrations_that_execute_an_inserted_line() {
+    let directory = create_diff_repository();
+    // Line 6 of the new `tokens.py` contains `__all__`, which is at the module level.
+    let report = r#"{
+        "meta": {"version": "7.18.0"},
+        "files": {
+            "src/demo/tokens.py": {
+                "executed_lines": [6],
+                "missing_lines": [],
+                "excluded_lines": [],
+                "contexts": {"6": ["tests/test_tokens.py::test_last|run"]}
+            }
+        }
+    }"#;
+    fs::write(directory.path().join("coverage.json"), report).unwrap();
+    let arguments = [
+        "diff",
+        "--coverage",
+        "coverage.json",
+        "--",
+        "src/demo/tokens.py",
+    ];
+    let markdown = read_stdout(&run_presmod(directory.path(), &arguments));
+    assert!(
+        markdown.contains("| Module level | +5 -2 | 1.1 (changed) |"),
+        "{markdown}"
+    );
+}
+
+#[test]
 fn diff_limits_the_output_to_the_given_paths() {
     let directory = create_diff_repository();
     let output = run_presmod(directory.path(), &["diff", "--", "tests/test_parse.py"]);
     let markdown = read_stdout(&output);
-    assert!(markdown.contains("\n1 module changed.\n"), "{markdown}");
+    assert!(
+        markdown.contains("\n1 module changed. 1 rule violation introduced. "),
+        "{markdown}"
+    );
     assert!(markdown.contains("\n## `parse`\n"), "{markdown}");
+    let output = run_presmod(directory.path(), &["diff", "--", "src/demo/removed.py"]);
+    let markdown = read_stdout(&output);
+    let summary = "\n1 module removed. 1 rule violation resolved. The `[tool.presmod.lint]`";
+    assert!(markdown.contains(summary), "{markdown}");
 }

@@ -41,7 +41,7 @@ def test_new_name():
 
 def test_added():
     """Added."""
-    assert True
+    assert tokenize("c") == ["c"]
 
 
 def test_only_docstring():
