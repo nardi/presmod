@@ -9,6 +9,8 @@ pub mod cli;
 pub mod commands;
 pub mod coverage;
 pub mod demonstrations;
+pub mod diff;
+pub mod diff_markdown;
 pub mod docstrings;
 pub mod git;
 pub mod highlighting;

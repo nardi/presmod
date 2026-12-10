@@ -16,9 +16,11 @@ use futures_util::{FutureExt, TryFutureExt};
 
 use crate::aliases::{add_alias, remove_alias};
 use crate::commands::{
-    CheckOptions, CommandError, LoadOptions, PosterFormat, ViolationFormat, print_poster,
-    run_check, run_explain,
+    CheckOptions, CommandError, DiffOptions, LoadOptions, PosterFormat, ViolationFormat,
+    print_diff, print_poster, run_check, run_explain,
 };
+use crate::diff::RevisionOptions;
+use crate::git::RevisionRange;
 use crate::rules::write_agent_instructions;
 use crate::server::{BrowserOpener, ServeOptions, serve_posters};
 use crate::terminal::StatusWriter;
@@ -116,6 +118,9 @@ enum Command {
     /// Prints the rule violations. The exit status is 1 if an error is found.
     #[command(disable_help_flag = true)]
     Check(CheckArguments),
+    /// Prints the poster changes between two revisions, as `git diff` selects them.
+    #[command(disable_help_flag = true)]
+    Diff(DiffArguments),
     /// Prints a rule as markdown, or a list of all rules without a code.
     #[command(disable_help_flag = true)]
     Explain {
@@ -173,6 +178,27 @@ struct CheckArguments {
     coverage: Option<PathBuf>,
     /// Reads the content for the file at PATH from standard input and checks only that file.
     #[arg(long, value_name = "PATH", conflicts_with = "paths")]
+    stdin_filename: Option<PathBuf>,
+}
+
+/// The arguments for `presmod diff`.
+#[derive(Args)]
+struct DiffArguments {
+    /// The revisions: `REV` compares `REV` with the working tree, `A..B` compares `A`
+    /// with `B`, and `A...B` compares the merge base of `A` and `B` with `B`. The
+    /// default is `HEAD`.
+    #[arg(value_name = "REVISIONS")]
+    revisions: Option<String>,
+    /// Limits the output to the modules whose source module or test file is below one of
+    /// the paths.
+    #[arg(last = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+    /// Writes the poster changes to standard output.
+    #[arg(long)]
+    print: bool,
+    /// Reads the content for the file at PATH from standard input. The new revision must
+    /// be the working tree.
+    #[arg(long, value_name = "PATH")]
     stdin_filename: Option<PathBuf>,
 }
 
@@ -321,6 +347,7 @@ where
                         let shows_spinner = error_is_terminal && !command_line.global.quiet;
                         runner.run_check(arguments, shows_spinner)
                     }
+                    Command::Diff(arguments) => runner.run_diff(arguments).map(|()| 0),
                     Command::Explain { code } => {
                         run_explain(runner.output, code.as_deref(), &runner.current_directory)
                             .map(|()| 0)
@@ -361,6 +388,7 @@ fn write_help<O: RawStream + AsLockedWrite>(
         let subcommand_name = match &command_line.command {
             Some(Command::Show(_)) => Some("show"),
             Some(Command::Check(_)) => Some("check"),
+            Some(Command::Diff(_)) => Some("diff"),
             Some(Command::Explain { .. }) => Some("explain"),
             None => None,
         };
@@ -433,6 +461,22 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
             shows_spinner,
         )?;
         Ok(if has_errors { VIOLATION_EXIT_STATUS } else { 0 })
+    }
+
+    /// Runs `presmod diff` in print mode.
+    fn run_diff(&mut self, arguments: DiffArguments) -> Result<(), CommandError> {
+        let override_file = read_override_file(self.input, arguments.stdin_filename.as_ref())?;
+        let range = RevisionRange::parse(arguments.revisions.as_deref());
+        let options = DiffOptions {
+            revisions: RevisionOptions {
+                current_directory: &self.current_directory,
+                uses_cache: self.uses_cache,
+                range: &range,
+                override_file,
+            },
+            paths: &arguments.paths,
+        };
+        print_diff(self.output, options)
     }
 
     /// Runs `presmod show` in print mode or in server mode.
@@ -560,6 +604,8 @@ mod tests {
         assert!(show_help.contains("presmod show"), "{show_help}");
         let (_, explain_help, _) = run_command(&["explain", "-h"], directory.path());
         assert!(explain_help.contains("presmod explain"), "{explain_help}");
+        let (_, diff_help, _) = run_command(&["diff", "-h"], directory.path());
+        assert!(diff_help.contains("presmod diff"), "{diff_help}");
     }
 
     #[test]

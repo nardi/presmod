@@ -427,3 +427,76 @@ fn the_server_shows_posters_and_reports_changes() {
     writer.join().unwrap();
     assert_eq!(stop_server(&mut child), Some(0));
 }
+
+/// Runs `git` in `directory` and panics if it fails.
+fn run_git(directory: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", read_stderr(&output));
+}
+
+/// Creates a repository with the project in `tests/fixtures/diff/old` in a commit, and
+/// the project in `tests/fixtures/diff/new` in the working tree with all changes staged.
+fn create_diff_repository() -> TempDir {
+    let directory = copy_fixture("diff/old");
+    run_git(directory.path(), &["init", "-q", "-b", "main"]);
+    run_git(directory.path(), &["add", "-A"]);
+    run_git(
+        directory.path(),
+        &["commit", "-q", "-m", "Add the old project"],
+    );
+    for name in ["pyproject.toml", "src", "tests"] {
+        let path = directory.path().join(name);
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    copy_directory(
+        &find_crate_path("tests/fixtures/diff/new"),
+        directory.path(),
+    );
+    run_git(directory.path(), &["add", "-A"]);
+    directory
+}
+
+#[test]
+fn diff_prints_the_poster_changes() {
+    let directory = create_diff_repository();
+    let output = run_presmod(directory.path(), &["diff"]);
+    assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+    let working_tree = read_stdout(&output);
+    assert_snapshot("diff/working-tree.md", &working_tree);
+    // The same changes in a commit range differ only in the title.
+    run_git(
+        directory.path(),
+        &["commit", "-q", "-m", "Change the project"],
+    );
+    let output = run_presmod(directory.path(), &["diff", "HEAD~1..HEAD"]);
+    let expected = working_tree.replace("since `HEAD`", "for `HEAD~1..HEAD`");
+    assert_eq!(read_stdout(&output), expected);
+    let output = run_presmod(directory.path(), &["diff", "HEAD..HEAD"]);
+    let expected = "# Poster changes for `HEAD..HEAD`\n\nNo poster changed.\n";
+    assert_eq!(read_stdout(&output), expected);
+}
+
+#[test]
+fn diff_limits_the_output_to_the_given_paths() {
+    let directory = create_diff_repository();
+    let output = run_presmod(directory.path(), &["diff", "--", "tests/test_parse.py"]);
+    let markdown = read_stdout(&output);
+    assert!(markdown.contains("\n1 module changed.\n"), "{markdown}");
+    assert!(markdown.contains("\n## `parse`\n"), "{markdown}");
+}
