@@ -150,6 +150,35 @@ impl CoverageReport {
     }
 }
 
+impl CoverageReport {
+    /// Returns the qualified names of the tests in the test file at `test_path` that
+    /// execute a line of a source file, such as `TestEdges.test_empty`.
+    ///
+    /// The names do not contain the parameters of a parametrized test, so such a test
+    /// can occur more than once.
+    pub fn find_executing_tests(
+        &self,
+        source_path: &str,
+        line: u32,
+        test_path: &str,
+    ) -> Vec<String> {
+        let contexts = self
+            .find_file(source_path)
+            .and_then(|file| file.contexts.get(&line.to_string()));
+        contexts
+            .into_iter()
+            .flatten()
+            .filter(|context| is_test_file_context(context, test_path))
+            .filter_map(|context| context.split_once("::"))
+            .map(|(_, test)| {
+                let test = test.split_once('|').map_or(test, |(test, _)| test);
+                let test = test.split_once('[').map_or(test, |(test, _)| test);
+                test.replace("::", ".")
+            })
+            .collect()
+    }
+}
+
 /// Returns whether a test context comes from a test in the test file at `test_path`.
 fn is_test_file_context(context: &str, test_path: &str) -> bool {
     let Some((node_file, _)) = context.split_once("::") else {
@@ -175,13 +204,24 @@ mod tests {
                 "excluded_lines": [],
                 "contexts": {
                     "1": [""],
-                    "3": ["tests/test_tokens.py::test_words|run"],
+                    "3": ["tests/test_tokens.py::test_words|run", "tests/test_tokens.py::test_split[a]|run"],
                     "4": ["tests/test_parse.py::test_parse|run"],
                     "8": ["tests\\test_tokens.py::TestEdge::test_empty|run"]
                 }
             }
         }
     }"#;
+
+    #[test]
+    fn executing_tests_have_qualified_names() {
+        let report = CoverageReport::parse(REPORT).unwrap();
+        let tests =
+            |line| report.find_executing_tests("src/demo/tokens.py", line, "tests/test_tokens.py");
+        assert_eq!(tests(3), ["test_words", "test_split"]);
+        assert_eq!(tests(4), Vec::<String>::new());
+        assert_eq!(tests(8), ["TestEdge.test_empty"]);
+        assert_eq!(tests(9), Vec::<String>::new());
+    }
 
     #[test]
     fn only_the_own_test_file_counts() {

@@ -6,6 +6,7 @@ pub mod aliases;
 pub mod cache;
 pub mod checks;
 pub mod cli;
+pub mod code_changes;
 pub mod commands;
 pub mod coverage;
 pub mod demonstrations;

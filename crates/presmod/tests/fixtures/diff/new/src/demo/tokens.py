@@ -20,3 +20,8 @@ def tokenize(text: str, limit: int = 3) -> list[str]:
 
 def new_name():
     """New."""
+
+
+type Alias = int
+FIRST = SECOND = 1
+LEFT, RIGHT = 1, 2

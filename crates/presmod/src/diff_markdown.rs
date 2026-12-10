@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
+use crate::code_changes::{CodeChange, CodeLocation, DemonstrationState};
 use crate::diff::{
     Change, ChapterContent, ChapterIdentity, DeclarationKind, DemonstrationChange,
     DemonstrationContent, DiffLine, EntryContent, ModuleChange, NewModuleId, OrderChange,
-    PosterDiff, ProjectDiff, StorylineMark, create_line_diff,
+    PosterDiff, ProjectDiff, StorylineMark, ViolationChange, ViolationChangeKind, create_line_diff,
 };
 use crate::git::RevisionRange;
 use crate::index::{ModuleId, ProjectIndex};
@@ -52,7 +53,8 @@ fn format_count(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {noun}")
 }
 
-/// Writes the summary line, which counts the module and storyline changes.
+/// Writes the summary line, which counts the module, storyline and rule violation
+/// changes.
 fn write_summary<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
     let mut counts = [0; 4];
     for change in &document.diff.modules {
@@ -81,10 +83,39 @@ fn write_summary<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::
         phrases.push(format!("{storylines} changed"));
     }
     if phrases.is_empty() {
-        return output.write_str("No poster changed.\n\n");
+        output.write_str("No poster changed.")?;
+    } else {
+        write_phrase_list(output, &phrases)?;
+        output.write_char('.')?;
     }
-    write_phrase_list(output, &phrases)?;
-    output.write_str(".\n\n")
+    let violations = &document.diff.violations;
+    let introduced = violations
+        .iter()
+        .filter(|violation| violation.kind == ViolationChangeKind::Introduced)
+        .count();
+    let resolved = violations.len() - introduced;
+    let mut phrases = Vec::new();
+    if introduced > 0 {
+        let count = format_count(introduced, "rule violation", "rule violations");
+        phrases.push(format!("{count} introduced"));
+    }
+    if resolved > 0 && introduced > 0 {
+        phrases.push(format!("{resolved} resolved"));
+    } else if resolved > 0 {
+        let count = format_count(resolved, "rule violation", "rule violations");
+        phrases.push(format!("{count} resolved"));
+    }
+    if !phrases.is_empty() {
+        output.write_char(' ')?;
+        write_phrase_list(output, &phrases)?;
+        output.write_char('.')?;
+    }
+    if document.diff.lint_changed {
+        let note = "The `[tool.presmod.lint]` table changed. Both revisions are checked with \
+                    the new table.";
+        write!(output, " {note}")?;
+    }
+    output.write_str("\n\n")
 }
 
 /// Writes the fence for a code block that does not occur in `texts`.
@@ -393,7 +424,12 @@ fn write_module_change<W: Write>(
             write_module_header(output, document.old, old.0)?;
             output.write_str("The module was removed.\n\n")
         }
-        ModuleChange::Matched { old, new, poster } => {
+        ModuleChange::Matched {
+            old,
+            new,
+            poster,
+            code,
+        } => {
             write_module_header(output, document.new, new.0)?;
             let old_path = document.old.module_path(old.0);
             let old_file = document.old.module_file(old.0);
@@ -411,9 +447,98 @@ fn write_module_change<W: Write>(
                 write_line_diff(output, old, new)?;
             }
             write_chapter_changes(output, poster)?;
-            write_demonstration_changes(output, poster)
+            write_demonstration_changes(output, poster)?;
+            write_code_changes(output, code)
         }
     }
+}
+
+/// The number of unchanged demonstrations in a code change row above which the row
+/// shows only their count.
+const UNCHANGED_DEMONSTRATION_LIMIT: usize = 3;
+
+/// Writes the demonstrations cell for a code change.
+fn write_related_demonstrations<W: Write>(output: &mut W, change: &CodeChange) -> fmt::Result {
+    if change.demonstrations.is_empty() {
+        return output.write_str("none");
+    }
+    if !change.is_on_poster() {
+        output.write_str("Not on the poster: ")?;
+    }
+    let unchanged_count = change
+        .demonstrations
+        .iter()
+        .filter(|demonstration| demonstration.state == DemonstrationState::Unchanged)
+        .count();
+    let shows_count = unchanged_count > UNCHANGED_DEMONSTRATION_LIMIT;
+    let mut items: Vec<String> = change
+        .demonstrations
+        .iter()
+        .filter(|demonstration| {
+            !shows_count || demonstration.state != DemonstrationState::Unchanged
+        })
+        .map(|demonstration| {
+            let state = match demonstration.state {
+                DemonstrationState::Unchanged => "unchanged",
+                DemonstrationState::Changed => "changed",
+                DemonstrationState::Added => "added",
+            };
+            format!("{} ({state})", demonstration.number)
+        })
+        .collect();
+    if shows_count {
+        items.push(format!("{unchanged_count} unchanged"));
+    }
+    output.write_str(&items.join(", "))
+}
+
+/// Writes the table with the code changes in a source module, if it has any.
+fn write_code_changes<W: Write>(output: &mut W, changes: &[CodeChange]) -> fmt::Result {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    output.write_str("### Code changes\n\n")?;
+    output.write_str("| Location | Lines | Demonstrations |\n| --- | --- | --- |\n")?;
+    for change in changes {
+        match &change.location {
+            CodeLocation::Definition { name } => write!(output, "| `{name}` ")?,
+            CodeLocation::ModuleLevel => output.write_str("| Module level ")?,
+        }
+        let lines = format!("+{} -{}", change.inserted_lines, change.deleted_lines);
+        write!(output, "| {lines} | ")?;
+        write_related_demonstrations(output, change)?;
+        output.write_str(" |\n")?;
+    }
+    output.write_char('\n')
+}
+
+/// Writes the table with the introduced and resolved rule violations, if there are any.
+fn write_violation_changes<W: Write>(
+    output: &mut W,
+    violations: &[ViolationChange],
+) -> fmt::Result {
+    if violations.is_empty() {
+        return Ok(());
+    }
+    output.write_str("## Rule violations\n\n")?;
+    output.write_str("| Change | Code | Severity | Module | Subject |\n")?;
+    output.write_str("| --- | --- | --- | --- | --- |\n")?;
+    for violation in violations {
+        let change = match violation.kind {
+            ViolationChangeKind::Introduced => "Introduced",
+            ViolationChangeKind::Resolved => "Resolved",
+        };
+        let code = violation.rule.code();
+        let severity = violation.severity.name();
+        let module = &violation.module;
+        write!(output, "| {change} | `{code}` | {severity} | `{module}` | ")?;
+        match &violation.subject {
+            Some(subject) => write!(output, "`{}`", subject.replace('|', "\\|"))?,
+            None => output.write_str("none")?,
+        }
+        output.write_str(" |\n")?;
+    }
+    output.write_char('\n')
 }
 
 /// Writes the markdown for a `ProjectDiff`.
@@ -450,5 +575,45 @@ pub fn write_diff_markdown<W: Write>(output: &mut W, document: &DiffDocument<'_>
     for change in &document.diff.modules {
         write_module_change(output, document, change)?;
     }
-    Ok(())
+    write_violation_changes(output, &document.diff.violations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_changes::RelatedDemonstration;
+
+    /// Returns the demonstrations cell for demonstrations with the given states.
+    fn write_cell(states: &[DemonstrationState]) -> String {
+        let change = CodeChange {
+            location: CodeLocation::ModuleLevel,
+            inserted_lines: 1,
+            deleted_lines: 0,
+            demonstrations: states
+                .iter()
+                .enumerate()
+                .map(|(index, state)| RelatedDemonstration {
+                    number: format!("1.{}", index + 1),
+                    state: *state,
+                })
+                .collect(),
+        };
+        let mut cell = String::new();
+        write_related_demonstrations(&mut cell, &change).unwrap();
+        cell
+    }
+
+    #[test]
+    fn many_unchanged_demonstrations_appear_as_a_count() {
+        use DemonstrationState::{Added, Unchanged};
+        assert_eq!(write_cell(&[]), "none");
+        assert_eq!(
+            write_cell(&[Unchanged, Unchanged]),
+            "Not on the poster: 1.1 (unchanged), 1.2 (unchanged)"
+        );
+        assert_eq!(
+            write_cell(&[Unchanged, Added, Unchanged, Unchanged, Unchanged]),
+            "1.2 (added), 4 unchanged"
+        );
+    }
 }
