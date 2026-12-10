@@ -1,0 +1,630 @@
+{
+  "lint_changed": true,
+  "modules": [
+    {
+      "change": "changed",
+      "code": [
+        {
+          "deleted_lines": 3,
+          "demonstrations": [],
+          "inserted_lines": 5,
+          "location": null
+        }
+      ],
+      "new": {
+        "file": "src/demo/__init__.py",
+        "name": "demo",
+        "path": "demo"
+      },
+      "old": {
+        "file": "src/demo/__init__.py",
+        "name": "demo",
+        "path": "demo"
+      },
+      "poster": {
+        "chapters": [],
+        "demonstration_order": null,
+        "demonstrations": [],
+        "entries": [
+          {
+            "change": "added",
+            "declaration": null,
+            "docstring": null,
+            "name": "moved"
+          },
+          {
+            "change": "removed",
+            "declaration": null,
+            "docstring": null,
+            "name": "renamed"
+          }
+        ],
+        "entry_order": [
+          "parse",
+          "tokenize",
+          "run_parse",
+          "moved"
+        ],
+        "helper_code": null,
+        "introduction": null,
+        "overview": [
+          " Turns text into a syntax tree.",
+          "+",
+          "+Now with more modules."
+        ]
+      }
+    },
+    {
+      "change": "removed",
+      "old": {
+        "file": "src/demo/removed.py",
+        "name": "removed",
+        "path": "demo.removed"
+      }
+    },
+    {
+      "change": "added",
+      "new": {
+        "file": "src/demo/added.py",
+        "name": "added",
+        "path": "demo.added"
+      },
+      "poster": "# `added`\n\n`demo.added`\\\n`src/demo/added.py`\n\nA new module.\n\n## Not a heading\n\n```python\n# A comment\nx = 1\n```\n\n## Public interface\n\n### `VALUE` {#VALUE}\n\n```python\nVALUE: int\n```\n\nA value.\n\n## Demonstrations {#demonstrations}\n\n> [!NOTE]\n> **PM005** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.\n"
+    },
+    {
+      "change": "moved",
+      "code": [],
+      "new": {
+        "file": "src/demo/moved.py",
+        "name": "moved",
+        "path": "demo.moved"
+      },
+      "old": {
+        "file": "src/demo/renamed.py",
+        "name": "renamed",
+        "path": "demo.renamed"
+      },
+      "poster": {
+        "chapters": [],
+        "demonstration_order": null,
+        "demonstrations": [],
+        "entries": [],
+        "entry_order": null,
+        "helper_code": null,
+        "introduction": null,
+        "overview": null
+      }
+    },
+    {
+      "change": "changed",
+      "code": [
+        {
+          "deleted_lines": 1,
+          "demonstrations": [],
+          "inserted_lines": 1,
+          "location": null
+        }
+      ],
+      "new": {
+        "file": "src/demo/sub/second.py",
+        "name": "second",
+        "path": "demo.sub.second"
+      },
+      "old": {
+        "file": "src/demo/sub/second.py",
+        "name": "second",
+        "path": "demo.sub.second"
+      },
+      "poster": {
+        "chapters": [],
+        "demonstration_order": null,
+        "demonstrations": [],
+        "entries": [],
+        "entry_order": null,
+        "helper_code": null,
+        "introduction": null,
+        "overview": null
+      }
+    },
+    {
+      "change": "changed",
+      "code": [
+        {
+          "deleted_lines": 1,
+          "demonstrations": [],
+          "inserted_lines": 1,
+          "location": null
+        }
+      ],
+      "new": {
+        "file": "src/demo/sub/first.py",
+        "name": "first",
+        "path": "demo.sub.first"
+      },
+      "old": {
+        "file": "src/demo/sub/first.py",
+        "name": "first",
+        "path": "demo.sub.first"
+      },
+      "poster": {
+        "chapters": [],
+        "demonstration_order": null,
+        "demonstrations": [],
+        "entries": [],
+        "entry_order": null,
+        "helper_code": null,
+        "introduction": null,
+        "overview": null
+      }
+    },
+    {
+      "change": "changed",
+      "code": [
+        {
+          "deleted_lines": 2,
+          "demonstrations": [],
+          "inserted_lines": 2,
+          "location": "LIMIT"
+        },
+        {
+          "deleted_lines": 1,
+          "demonstrations": [],
+          "inserted_lines": 1,
+          "location": "Token"
+        },
+        {
+          "deleted_lines": 1,
+          "demonstrations": [
+            {
+              "number": "1.1",
+              "state": "changed"
+            },
+            {
+              "number": "1.2",
+              "state": "changed"
+            },
+            {
+              "number": "1.3",
+              "state": "changed"
+            },
+            {
+              "number": "1.4",
+              "state": "added"
+            },
+            {
+              "number": "1.6",
+              "state": "changed"
+            },
+            {
+              "number": "2.1",
+              "state": "unchanged"
+            }
+          ],
+          "inserted_lines": 1,
+          "location": "tokenize"
+        },
+        {
+          "deleted_lines": 2,
+          "demonstrations": [],
+          "inserted_lines": 0,
+          "location": "old_name"
+        },
+        {
+          "deleted_lines": 0,
+          "demonstrations": [],
+          "inserted_lines": 2,
+          "location": "new_name"
+        },
+        {
+          "deleted_lines": 2,
+          "demonstrations": [],
+          "inserted_lines": 5,
+          "location": null
+        }
+      ],
+      "new": {
+        "file": "src/demo/tokens.py",
+        "name": "tokens",
+        "path": "demo.tokens"
+      },
+      "old": {
+        "file": "src/demo/tokens.py",
+        "name": "tokens",
+        "path": "demo.tokens"
+      },
+      "poster": {
+        "chapters": [
+          {
+            "change": "changed",
+            "introduction": null,
+            "number": "2",
+            "title": "Edge cases of `tokenize`",
+            "title_diff": [
+              "-Edge cases",
+              "+Edge cases of `tokenize`"
+            ]
+          },
+          {
+            "change": "added",
+            "introduction": null,
+            "number": "3",
+            "title": "Added",
+            "title_diff": null
+          },
+          {
+            "change": "removed",
+            "introduction": null,
+            "number": "3",
+            "title": "Removed cases",
+            "title_diff": null
+          }
+        ],
+        "demonstration_order": [
+          "test_last",
+          "test_words",
+          "test_new_name",
+          "test_added",
+          "test_only_docstring",
+          "test_renamed",
+          "TestEdges.test_empty",
+          "TestAdded.test_any"
+        ],
+        "demonstrations": [
+          {
+            "body": [
+              "-assert tokenize(\"\") == [\"\"]",
+              "+assert tokenize(\" \") == [\"\", \"\"]"
+            ],
+            "change": "changed",
+            "description": null,
+            "name": "test_last",
+            "number": "1.1",
+            "renamed_from": null,
+            "title": "Last",
+            "title_diff": null
+          },
+          {
+            "body": null,
+            "change": "changed",
+            "description": [
+              "+Each word is one token."
+            ],
+            "name": "test_words",
+            "number": "1.2",
+            "renamed_from": null,
+            "title": "Words become tokens",
+            "title_diff": null
+          },
+          {
+            "body": null,
+            "change": "unchanged",
+            "description": null,
+            "name": "test_new_name",
+            "number": "1.3",
+            "renamed_from": "test_old_name",
+            "title": "Spaces split",
+            "title_diff": null
+          },
+          {
+            "body": null,
+            "change": "added",
+            "description": null,
+            "name": "test_added",
+            "number": "1.4",
+            "renamed_from": null,
+            "title": "Added",
+            "title_diff": null
+          },
+          {
+            "body": null,
+            "change": "changed",
+            "description": null,
+            "name": "test_renamed",
+            "number": "1.6",
+            "renamed_from": "test_unnamed",
+            "title": "Renamed",
+            "title_diff": [
+              "-Unnamed",
+              "+Renamed"
+            ]
+          },
+          {
+            "body": null,
+            "change": "unchanged",
+            "description": null,
+            "name": "TestAdded.test_any",
+            "number": "3.1",
+            "renamed_from": "TestRemoved.test_any",
+            "title": "Any",
+            "title_diff": null
+          },
+          {
+            "body": null,
+            "change": "removed",
+            "description": null,
+            "name": "test_gone",
+            "number": "1.3",
+            "renamed_from": null,
+            "title": "Gone",
+            "title_diff": null
+          }
+        ],
+        "entries": [
+          {
+            "change": "changed",
+            "declaration": [
+              "-def tokenize(text: str) -> list[str]",
+              "+def tokenize(text: str, limit: int = 3) -> list[str]"
+            ],
+            "docstring": null,
+            "name": "tokenize"
+          },
+          {
+            "change": "changed",
+            "declaration": null,
+            "docstring": [
+              "-A token.",
+              "+A token of text."
+            ],
+            "name": "Token"
+          },
+          {
+            "change": "changed",
+            "declaration": [
+              "+LIMIT: int"
+            ],
+            "docstring": [
+              "-The limit.",
+              "+The new limit."
+            ],
+            "name": "LIMIT"
+          },
+          {
+            "change": "changed",
+            "declaration": [
+              "-from os import path",
+              "+import os.path"
+            ],
+            "docstring": null,
+            "name": "path"
+          },
+          {
+            "change": "added",
+            "declaration": null,
+            "docstring": null,
+            "name": "new_name"
+          },
+          {
+            "change": "changed",
+            "declaration": [
+              "-def tokenize(text: str) -> list[str]",
+              "+def tokenize(text: str, limit: int = 3) -> list[str]"
+            ],
+            "docstring": null,
+            "name": "tokenize"
+          },
+          {
+            "change": "removed",
+            "declaration": null,
+            "docstring": null,
+            "name": "re"
+          },
+          {
+            "change": "removed",
+            "declaration": null,
+            "docstring": null,
+            "name": "old_name"
+          }
+        ],
+        "entry_order": null,
+        "helper_code": [
+          " from demo.tokens import tokenize",
+          " ",
+          "-ONE = 1",
+          "+ONE = 1.0",
+          " TWO = 2",
+          " THREE = 3",
+          " FOUR = 4",
+          " FIVE = 5",
+          " SIX = 6",
+          " SEVEN = 7",
+          " EIGHT = 8",
+          " NINE = 9",
+          "+TEN = 10",
+          " CASE = \"\""
+        ],
+        "introduction": [
+          "-Demonstrations for `tokenize`.",
+          "+Demonstrations for `tokenize` with a limit.",
+          "+",
+          "+```python",
+          "+tokenize(\"a b\", limit=1)",
+          "+```"
+        ],
+        "overview": null
+      }
+    },
+    {
+      "change": "changed",
+      "code": [],
+      "new": {
+        "file": "src/demo/parse.py",
+        "name": "parse",
+        "path": "demo.parse"
+      },
+      "old": {
+        "file": "src/demo/parse.py",
+        "name": "parse",
+        "path": "demo.parse"
+      },
+      "poster": {
+        "chapters": [
+          {
+            "change": "added",
+            "introduction": null,
+            "number": "1",
+            "title": "",
+            "title_diff": null
+          },
+          {
+            "change": "changed",
+            "introduction": [
+              "-Old introduction.",
+              "+New introduction."
+            ],
+            "number": "2",
+            "title": "Parsing",
+            "title_diff": null
+          }
+        ],
+        "demonstration_order": null,
+        "demonstrations": [
+          {
+            "body": null,
+            "change": "added",
+            "description": null,
+            "name": "test_empty",
+            "number": "1.1",
+            "renamed_from": null,
+            "title": "Empty",
+            "title_diff": null
+          }
+        ],
+        "entries": [],
+        "entry_order": null,
+        "helper_code": null,
+        "introduction": null,
+        "overview": null
+      }
+    }
+  ],
+  "new": null,
+  "old": "OLD",
+  "storylines": [
+    {
+      "modules": [
+        {
+          "file": "src/demo/added.py",
+          "mark": "added",
+          "name": "added",
+          "path": "demo.added"
+        },
+        {
+          "file": "src/demo/moved.py",
+          "mark": "moved",
+          "name": "moved",
+          "path": "demo.moved"
+        },
+        {
+          "file": "src/demo/sub/__init__.py",
+          "mark": "unchanged",
+          "name": "sub",
+          "path": "demo.sub"
+        },
+        {
+          "file": "src/demo/tokens.py",
+          "mark": "unchanged",
+          "name": "tokens",
+          "path": "demo.tokens"
+        },
+        {
+          "file": "src/demo/parse.py",
+          "mark": "unchanged",
+          "name": "parse",
+          "path": "demo.parse"
+        }
+      ],
+      "package": "demo",
+      "removed": [
+        {
+          "file": "src/demo/removed.py",
+          "name": "removed",
+          "path": "demo.removed"
+        }
+      ]
+    },
+    {
+      "modules": [
+        {
+          "file": "src/demo/sub/second.py",
+          "mark": "unchanged",
+          "name": "second",
+          "path": "demo.sub.second"
+        },
+        {
+          "file": "src/demo/sub/first.py",
+          "mark": "unchanged",
+          "name": "first",
+          "path": "demo.sub.first"
+        }
+      ],
+      "package": "demo.sub",
+      "removed": []
+    }
+  ],
+  "violations": [
+    {
+      "change": "introduced",
+      "code": "PM005",
+      "module": "demo.added",
+      "severity": "error",
+      "subject": null
+    },
+    {
+      "change": "introduced",
+      "code": "PM012",
+      "module": "demo.tokens",
+      "severity": "warning",
+      "subject": "new_name"
+    },
+    {
+      "change": "introduced",
+      "code": "PM006",
+      "module": "tests/test_orphan.py",
+      "severity": "error",
+      "subject": null
+    },
+    {
+      "change": "introduced",
+      "code": "PM009",
+      "module": "demo.parse",
+      "severity": "warning",
+      "subject": "test_empty"
+    },
+    {
+      "change": "introduced",
+      "code": "PM009",
+      "module": "demo.tokens",
+      "severity": "warning",
+      "subject": "test_renamed"
+    },
+    {
+      "change": "introduced",
+      "code": "PM009",
+      "module": "demo.tokens",
+      "severity": "warning",
+      "subject": "TestAdded"
+    },
+    {
+      "change": "resolved",
+      "code": "PM002",
+      "module": "demo.removed",
+      "severity": "error",
+      "subject": null
+    },
+    {
+      "change": "resolved",
+      "code": "PM012",
+      "module": "demo.tokens",
+      "severity": "warning",
+      "subject": "old_name"
+    },
+    {
+      "change": "resolved",
+      "code": "PM009",
+      "module": "demo.tokens",
+      "severity": "warning",
+      "subject": "test_unnamed"
+    }
+  ]
+}

@@ -21,6 +21,10 @@ use crate::index::{ModuleId, ProjectIndex};
 pub struct DiffDocument<'d> {
     /// The revisions as the user typed them.
     pub range: &'d RevisionRange,
+    /// The commit ID for the old revision.
+    pub old_commit: &'d str,
+    /// The commit ID for the new revision, or `None` for the working tree.
+    pub new_commit: Option<&'d str>,
     /// The index for the old revision.
     pub old: &'d ProjectIndex,
     /// The index for the new revision.

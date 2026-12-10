@@ -493,6 +493,29 @@ fn diff_prints_the_poster_changes() {
 }
 
 #[test]
+fn diff_writes_the_poster_changes_as_json() {
+    let directory = create_diff_repository();
+    let output = run_presmod(directory.path(), &["diff", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+    let mut json: serde_json::Value = serde_json::from_str(&read_stdout(&output)).unwrap();
+    assert_eq!(json["new"], serde_json::Value::Null);
+    // The commit ID depends on the time of the commit.
+    assert!(json["old"].is_string());
+    json["old"] = serde_json::json!("OLD");
+    assert_snapshot("diff/working-tree.json", &format!("{json:#}\n"));
+    run_git(
+        directory.path(),
+        &["commit", "-q", "-m", "Change the project"],
+    );
+    let output = run_presmod(
+        directory.path(),
+        &["diff", "--format", "json", "HEAD~1..HEAD"],
+    );
+    let json: serde_json::Value = serde_json::from_str(&read_stdout(&output)).unwrap();
+    assert!(json["new"].is_string());
+}
+
+#[test]
 fn diff_sets_the_exit_status_for_check_and_exit_code() {
     let directory = create_diff_repository();
     let status = |arguments: &[&str]| run_presmod(directory.path(), arguments).status.code();

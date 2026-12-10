@@ -16,8 +16,8 @@ use futures_util::{FutureExt, TryFutureExt};
 
 use crate::aliases::{add_alias, remove_alias};
 use crate::commands::{
-    CheckOptions, CommandError, DiffOptions, LoadOptions, PosterFormat, ViolationFormat,
-    print_diff, print_poster, run_check, run_explain,
+    CheckOptions, CommandError, DiffFormat, DiffOptions, LoadOptions, PosterFormat,
+    ViolationFormat, print_diff, print_poster, run_check, run_explain,
 };
 use crate::diff::RevisionOptions;
 use crate::git::RevisionRange;
@@ -211,6 +211,18 @@ struct DiffArguments {
     /// Sets the exit status to 1 if a poster changed.
     #[arg(long)]
     exit_code: bool,
+    /// The output format for `--print`.
+    #[arg(long, value_enum, default_value_t = DiffFormatArgument::Markdown)]
+    format: DiffFormatArgument,
+}
+
+/// The values of `presmod diff --format`.
+#[derive(Clone, Copy, ValueEnum)]
+enum DiffFormatArgument {
+    /// The markdown, with colors on a terminal.
+    Markdown,
+    /// One JSON object.
+    Json,
 }
 
 /// The values of `--output-format`.
@@ -487,6 +499,10 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
             },
             paths: &arguments.paths,
             coverage_path: arguments.coverage.as_deref(),
+            format: match arguments.format {
+                DiffFormatArgument::Markdown => DiffFormat::Markdown,
+                DiffFormatArgument::Json => DiffFormat::Json,
+            },
         };
         let outcome = print_diff(self.output, options)?;
         let fails = (arguments.check && outcome.has_introduced_error)
