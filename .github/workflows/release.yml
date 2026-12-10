@@ -1,0 +1,269 @@
+name: Release
+
+# A published GitHub release builds and publishes all packages. A manual run builds the
+# packages and stores them as workflow artifacts, but publishes nothing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+# Each job that writes to the release or publishes a package asks for more permissions.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      # The repository uses SHA-256 object names, which `actions/checkout` does not
+      # support. This step fetches the commit for the run into a SHA-256 repository.
+      - &checkout
+        name: Check out the repository
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          credentials="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraHeader="Authorization: basic $credentials" \
+            fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      # The release tag, the crate and the extension must have the same version,
+      # because the extension downloads the binary from the release with its own
+      # version.
+      - name: Compare the versions
+        shell: python
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          import json
+          import os
+          import tomllib
+
+          with open("crates/presmod/Cargo.toml", "rb") as file:
+              crate_version = tomllib.load(file)["package"]["version"]
+          with open("editors/vscode/package.json") as file:
+              extension_version = json.load(file)["version"]
+          print(f"Crate version: {crate_version}")
+          print(f"Extension version: {extension_version}")
+          if crate_version != extension_version:
+              raise SystemExit("The crate and the extension have different versions.")
+          tag = os.environ["RELEASE_TAG"]
+          if tag and tag != f"v{crate_version}":
+              raise SystemExit(f"The release tag {tag} is not v{crate_version}.")
+
+  binaries:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            manylinux: auto
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            manylinux: auto
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            manylinux: musllinux_1_2
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            manylinux: musllinux_1_2
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - *checkout
+      # The `dist` profile in `pyproject.toml` applies to the build. sccache stores the
+      # compiled dependencies in the GitHub Actions cache, also for the builds in a
+      # manylinux container.
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --locked --out dist
+          sccache: true
+      # The release archive contains the binary from the wheel, so each target is
+      # compiled one time.
+      - name: Create the release archive
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          import glob
+          import os
+          import tarfile
+          import zipfile
+
+          target = os.environ["TARGET"]
+          binary_name = "presmod.exe" if "windows" in target else "presmod"
+          (wheel_path,) = glob.glob("dist/*.whl")
+          os.makedirs("archive", exist_ok=True)
+          with zipfile.ZipFile(wheel_path) as wheel:
+              (member,) = [
+                  name for name in wheel.namelist()
+                  if name.endswith(f".data/scripts/{binary_name}")
+              ]
+              binary = wheel.read(member)
+          if "windows" in target:
+              with zipfile.ZipFile(
+                  f"archive/presmod-{target}.zip", "w", zipfile.ZIP_DEFLATED
+              ) as archive:
+                  archive.writestr(binary_name, binary)
+          else:
+              with open(binary_name, "wb") as file:
+                  file.write(binary)
+              os.chmod(binary_name, 0o755)
+              with tarfile.open(f"archive/presmod-{target}.tar.gz", "w:gz") as archive:
+                  archive.add(binary_name)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist/*.whl
+      - uses: actions/upload-artifact@v5
+        with:
+          name: archive-${{ matrix.target }}
+          path: archive/*
+
+  sdist:
+    needs: versions
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  extension:
+    needs: binaries
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - *checkout
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: archive-*
+          path: archives
+          merge-multiple: true
+      # Each VS Code platform package contains the binary for its platform. Linux and
+      # Alpine use the static musl binaries. The universal package contains no binary
+      # and downloads it from the release.
+      - name: Create the extension packages
+        run: |
+          cp ../../LICENSE.md LICENSE.md
+          mkdir -p packages
+          npx vsce package --no-dependencies --out packages/presmod-universal.vsix
+          while read -r platform target; do
+            rm -rf bin
+            mkdir bin
+            case "$target" in
+              *windows*) unzip -q "../../archives/presmod-$target.zip" -d bin ;;
+              *) tar -xzf "../../archives/presmod-$target.tar.gz" -C bin ;;
+            esac
+            npx vsce package --no-dependencies --target "$platform" \
+              --out "packages/presmod-$platform.vsix"
+          done <<'EOF'
+          linux-x64 x86_64-unknown-linux-musl
+          linux-arm64 aarch64-unknown-linux-musl
+          alpine-x64 x86_64-unknown-linux-musl
+          alpine-arm64 aarch64-unknown-linux-musl
+          darwin-x64 x86_64-apple-darwin
+          darwin-arm64 aarch64-apple-darwin
+          win32-x64 x86_64-pc-windows-msvc
+          EOF
+      - uses: actions/upload-artifact@v5
+        with:
+          name: extension
+          path: editors/vscode/packages/*.vsix
+
+  github-release:
+    if: github.event_name == 'release'
+    needs: [binaries, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: archive-*
+          path: archives
+          merge-multiple: true
+      # The extension checks a downloaded archive against `SHA256SUMS`.
+      - name: Upload the archives and the checksum file
+        working-directory: archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum presmod-* > SHA256SUMS
+          gh release upload "$RELEASE_TAG" presmod-* SHA256SUMS --repo "$GITHUB_REPOSITORY"
+
+  pypi:
+    if: github.event_name == 'release'
+    needs: [binaries, sdist]
+    runs-on: ubuntu-latest
+    # PyPI accepts the upload through trusted publishing for this environment.
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v6
+        with:
+          name: sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  marketplaces:
+    if: github.event_name == 'release'
+    # The universal extension package downloads the binary from the release, so the
+    # archives must be uploaded first.
+    needs: [extension, github-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v6
+        with:
+          name: extension
+          path: packages
+      - name: Publish on the Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx --yes @vscode/vsce publish --packagePath packages/*.vsix
+      - name: Publish on Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          for package in packages/*.vsix; do
+            npx --yes ovsx publish "$package"
+          done

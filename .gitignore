@@ -1,4 +1,5 @@
 /target/
+/dist/
 .presmod_cache/
 node_modules/
 /editors/vscode/out/

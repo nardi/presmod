@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "presmod"
+description = "Checks the presentable modules convention and renders module posters"
+readme = "README.md"
+license = { file = "LICENSE.md" }
+authors = [{ name = "Nardi Lam" }]
+requires-python = ">=3.8"
+keywords = ["documentation", "linter", "testing"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/nardi/presmod"
+
+[tool.maturin]
+bindings = "bin"
+profile = "dist"
+manifest-path = "crates/presmod/Cargo.toml"
