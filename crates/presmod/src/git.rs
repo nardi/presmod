@@ -355,16 +355,16 @@ impl Drop for BlobReader {
 }
 
 /// Reads the files of a commit, with the blob ID as the cache key for each file.
-pub struct CommitReader<'b> {
+pub struct CommitReader {
     /// The blob ID for each path relative to the project root.
     blobs: HashMap<String, String>,
     /// The reader for the content.
-    reader: &'b mut BlobReader,
+    reader: BlobReader,
 }
 
-impl<'b> CommitReader<'b> {
+impl CommitReader {
     /// Creates a reader for the files in `files`.
-    pub fn new(files: &[CommitFile], reader: &'b mut BlobReader) -> CommitReader<'b> {
+    pub fn new(files: &[CommitFile], reader: BlobReader) -> CommitReader {
         CommitReader {
             blobs: files
                 .iter()
@@ -375,7 +375,7 @@ impl<'b> CommitReader<'b> {
     }
 }
 
-impl FileReader for CommitReader<'_> {
+impl FileReader for CommitReader {
     fn read_file(&mut self, path: &str) -> io::Result<String> {
         let blob = self.blobs.get(path).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "the file is not in the commit")
@@ -579,8 +579,7 @@ mod tests {
         let files = repository.list_files(&id).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["demo/__init__.py", "demo/lexer.py"]);
-        let mut blob_reader = repository.open_blob_reader();
-        let mut reader = CommitReader::new(&files, &mut blob_reader);
+        let mut reader = CommitReader::new(&files, repository.open_blob_reader());
         let text = reader.read_file("demo/lexer.py").unwrap();
         assert!(text.ends_with("C = 4\n"), "{text}");
         assert_eq!(
@@ -598,7 +597,7 @@ mod tests {
             modified: 0,
         };
         assert_eq!(reader.summary_key(&unknown), SummaryKey::Uncached);
-        let error = blob_reader.read_blob("0000").unwrap_err();
+        let error = reader.reader.read_blob("0000").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
@@ -614,8 +613,7 @@ mod tests {
         let load = || {
             let mut cache = Cache::open(&cache_directory);
             let settings = parse_settings(root.to_path_buf(), FILES[0].1).unwrap();
-            let mut blob_reader = repository.open_blob_reader();
-            let mut reader = CommitReader::new(&files, &mut blob_reader);
+            let mut reader = CommitReader::new(&files, repository.open_blob_reader());
             let python_files = select_python_files(&files);
             let project = Project::load(settings, python_files, &mut reader, &mut cache).unwrap();
             cache.save().unwrap();
@@ -667,8 +665,7 @@ mod tests {
             directory: directory.path().to_path_buf(),
         };
         let files = repository.list_files("HEAD").unwrap();
-        let mut blob_reader = repository.open_blob_reader();
-        let mut reader = CommitReader::new(&files, &mut blob_reader);
+        let mut reader = CommitReader::new(&files, repository.open_blob_reader());
         let error = reader.read_file("src/demo/binary.py").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
