@@ -10,6 +10,7 @@ pub mod commands;
 pub mod coverage;
 pub mod demonstrations;
 pub mod docstrings;
+pub mod git;
 pub mod highlighting;
 pub mod html;
 pub mod imports;

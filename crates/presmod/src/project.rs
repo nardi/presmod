@@ -22,9 +22,20 @@ pub trait FileReader {
     /// Returns the content of the file at `path`, relative to the project root.
     fn read_file(&mut self, path: &str) -> io::Result<String>;
 
-    /// Returns whether the content for `path` differs from the file on disk, so that its
-    /// summary must not come from the cache or go into it.
-    fn is_override(&self, path: &str) -> bool;
+    /// Returns the key for the summary of `file` in the cache.
+    fn summary_key(&self, file: &ProjectFile) -> SummaryKey<'_>;
+}
+
+/// The key for the summary of a file in the cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryKey<'k> {
+    /// The path, the size and the modification time of the file on disk.
+    FileState,
+    /// The git blob ID, for a file in a commit. The content of a blob never changes.
+    Blob(&'k str),
+    /// The content does not come from a file on disk or in a commit, so its summary does
+    /// not come from the cache or go into it.
+    Uncached,
 }
 
 /// Reads the files from the project directory, with an optional override for one file.
@@ -45,10 +56,16 @@ impl FileReader for DiskReader<'_> {
         fs::read_to_string(self.project_root.join(path))
     }
 
-    fn is_override(&self, path: &str) -> bool {
-        self.override_file
+    fn summary_key(&self, file: &ProjectFile) -> SummaryKey<'_> {
+        let is_override = self
+            .override_file
             .as_ref()
-            .is_some_and(|(override_path, _)| override_path == path)
+            .is_some_and(|(override_path, _)| *override_path == file.path);
+        if is_override {
+            SummaryKey::Uncached
+        } else {
+            SummaryKey::FileState
+        }
     }
 }
 
@@ -187,14 +204,26 @@ fn summarize_project_file<R: FileReader>(
     cache: &mut Cache,
     sources: &mut SourceStore,
 ) -> Result<(FileSummary, Option<FileId>), ProjectError> {
-    let is_override = reader.is_override(&file.path);
-    if !is_override && let Some(summary) = cache.find_summary(file) {
+    // The key borrows from the reader, which `parse_file` needs mutably.
+    let blob = match reader.summary_key(file) {
+        SummaryKey::FileState => Some(None),
+        SummaryKey::Blob(blob) => Some(Some(blob.to_owned())),
+        SummaryKey::Uncached => None,
+    };
+    let cached = match &blob {
+        Some(None) => cache.find_summary(file),
+        Some(Some(blob)) => cache.find_blob_summary(&file.path, blob),
+        None => None,
+    };
+    if let Some(summary) = cached {
         return Ok((summary, None));
     }
     let id = parse_file(file.path.clone(), reader, sources)?;
     let summary = summarize_file(sources.get(id), role);
-    if !is_override {
-        cache.store_summary(file, &summary);
+    match &blob {
+        Some(None) => cache.store_summary(file, &summary),
+        Some(Some(blob)) => cache.store_blob_summary(&file.path, blob, &summary),
+        None => {}
     }
     Ok((summary, Some(id)))
 }
@@ -245,8 +274,8 @@ pub mod testing {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
         }
 
-        fn is_override(&self, _path: &str) -> bool {
-            false
+        fn summary_key(&self, _file: &ProjectFile) -> SummaryKey<'_> {
+            SummaryKey::Uncached
         }
     }
 
