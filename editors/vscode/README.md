@@ -1,7 +1,7 @@
 # presmod for VS Code
 
-The presmod extension shows the poster for a Python module next to the editor and shows
-the presmod rule violations in the Problems panel. The [presmod
+The presmod extension shows the poster for a Python module and its changes next to the
+editor and shows the presmod rule violations in the Problems panel. The [presmod
 repository](https://github.com/nardi/presmod) describes the posters and the rules.
 
 ## Poster preview
@@ -20,6 +20,23 @@ file, it shows the poster for the source module. The preview updates 300 ms afte
 last change in the editor and uses the unsaved content. When the cursor moves, the
 preview scrolls to the entry or demonstration at the cursor. A double-click on a heading
 opens the file at its line.
+
+## Poster changes
+
+| Command | Result |
+| --- | --- |
+| presmod: Toggle Poster Changes | Switches the preview between the poster and the diff page for the module. |
+| presmod: Show Poster Changes | Opens the summary page for the changes in the project in a new tab. |
+
+The preview toolbar also contains a button for "presmod: Toggle Poster Changes". In the
+changes mode, the preview shows the output of `presmod diff` for the module, with the
+same updates, scrolling and double-clicks as the poster. A link on the summary page
+opens the diff page for its module in the preview.
+
+The setting `presmod.diffBase` contains the old revision, such as `main`. When it is
+empty, the old revision is the merge base of `HEAD` and the default branch of the
+`origin` remote. Without that remote, the old revision is `HEAD`, so the diff pages show
+the uncommitted changes.
 
 ## Rule violations
 

@@ -1,7 +1,7 @@
 {
   "name": "presmod",
   "displayName": "presmod",
-  "description": "Shows module posters next to the editor and reports presmod rule violations.",
+  "description": "Shows module posters and their changes next to the editor and reports presmod rule violations.",
   "version": "0.1.0",
   "publisher": "nardi",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -39,6 +39,17 @@
         "command": "presmod.togglePosterLocking",
         "title": "Toggle Poster Locking",
         "category": "presmod"
+      },
+      {
+        "command": "presmod.togglePosterChanges",
+        "title": "Toggle Poster Changes",
+        "category": "presmod",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "presmod.showPosterChanges",
+        "title": "Show Poster Changes",
+        "category": "presmod"
       }
     ],
     "keybindings": [
@@ -61,6 +72,11 @@
           "command": "presmod.openPosterToSide",
           "when": "resourceLangId == python",
           "group": "navigation"
+        },
+        {
+          "command": "presmod.togglePosterChanges",
+          "when": "activeWebviewPanelId == presmod.poster",
+          "group": "navigation"
         }
       ],
       "commandPalette": [
@@ -82,12 +98,18 @@
           "default": "",
           "scope": "machine-overridable",
           "description": "The path to the presmod binary. When it is empty, the extension uses the binary in its package or downloads the binary for its version."
+        },
+        "presmod.diffBase": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "The old revision for the poster changes, such as `main` or a commit ID. When it is empty, the old revision is the merge base of `HEAD` and the default branch of the `origin` remote, or `HEAD` without that remote."
         }
       }
     }
   },
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.cjs --minify --sourcemap",
+    "build": "node -e \"require('node:fs').copyFileSync('../../crates/presmod/src/assets/diff.css', 'media/diff.css')\" && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.cjs --minify --sourcemap",
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types --no-warnings --test \"test/*.test.ts\"",
     "vscode:prepublish": "npm run build"
