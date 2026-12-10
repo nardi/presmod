@@ -1,6 +1,10 @@
 //! Contains `Cache`, which reads and writes the file summaries and the rendered posters
 //! in the cache directory.
 //!
+//! The summaries for files on disk are valid for a file size and modification time. The
+//! summaries for files in a git commit are keyed by the blob ID and the path, because the
+//! content of a blob never changes.
+//!
 //! The cache directory is `.presmod_cache/` next to `pyproject.toml`, unless the
 //! `cache-dir` setting changes it. As in the Ruff cache, it contains a `.gitignore` file
 //! with the pattern `*`, a `CACHEDIR.TAG` file and a subdirectory for each `presmod`
@@ -22,6 +26,10 @@ use crate::layout::ProjectFile;
 /// The name of the file with the file summaries, in the version directory.
 const SUMMARIES_FILE_NAME: &str = "summaries.json";
 
+/// The name of the file with the summaries for files in git commits, in the version
+/// directory.
+const BLOB_SUMMARIES_FILE_NAME: &str = "blobs.json";
+
 /// The name of the directory with the rendered posters, in the version directory.
 const POSTERS_DIRECTORY_NAME: &str = "posters";
 
@@ -39,6 +47,55 @@ struct SummaryEntry {
     modified: u128,
     /// The summary.
     summary: FileSummary,
+}
+
+/// A table with cache entries, which is stored in one file.
+struct EntryTable<E> {
+    /// The entries by key, as the cache file contained them.
+    entries: HashMap<String, E>,
+    /// The keys that the command used, so that `save` can drop the other entries.
+    used_keys: HashSet<String>,
+    /// Whether an entry was stored since the table was read.
+    changed: bool,
+}
+
+impl<E: Serialize + for<'d> Deserialize<'d>> EntryTable<E> {
+    /// Reads the table from `path`. A file that cannot be read or parsed gives an empty
+    /// table.
+    fn read(path: &Path) -> EntryTable<E> {
+        let entries = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        EntryTable {
+            entries,
+            used_keys: HashSet::new(),
+            changed: false,
+        }
+    }
+
+    /// Returns the entry for `key` and marks the key as used.
+    fn find(&mut self, key: String) -> Option<&E> {
+        let entry = self.entries.get(&key);
+        self.used_keys.insert(key);
+        entry
+    }
+
+    /// Stores `entry` for `key`.
+    fn store(&mut self, key: String, entry: E) {
+        self.used_keys.insert(key.clone());
+        self.entries.insert(key, entry);
+        self.changed = true;
+    }
+
+    /// Drops the entries that the command did not use and returns whether the table
+    /// must be written.
+    fn retain_used(&mut self) -> bool {
+        let count = self.entries.len();
+        let used_keys = &self.used_keys;
+        self.entries.retain(|key, _| used_keys.contains(key));
+        self.changed || self.entries.len() != count
+    }
 }
 
 /// A rendered poster with the hash of its inputs.
@@ -78,28 +135,21 @@ pub struct Cache {
     directory: Option<PathBuf>,
     /// The cache directory that contains the version directory.
     root: PathBuf,
-    /// The file summaries by path, as the cache file contained them.
-    summaries: HashMap<String, SummaryEntry>,
-    /// The paths of the files that the command used, so that `save` can drop the others.
-    used_paths: HashSet<String>,
-    /// Whether the summaries changed since they were read.
-    summaries_changed: bool,
+    /// The summaries for files on disk, by path.
+    summaries: EntryTable<SummaryEntry>,
+    /// The summaries for files in git commits, by blob ID and path.
+    blob_summaries: EntryTable<FileSummary>,
 }
 
 impl Cache {
     /// Opens the cache in `cache_directory` and reads the file summaries.
     pub fn open(cache_directory: &Path) -> Cache {
         let directory = cache_directory.join(env!("CARGO_PKG_VERSION"));
-        let summaries = fs::read(directory.join(SUMMARIES_FILE_NAME))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
         Cache {
+            summaries: EntryTable::read(&directory.join(SUMMARIES_FILE_NAME)),
+            blob_summaries: EntryTable::read(&directory.join(BLOB_SUMMARIES_FILE_NAME)),
             directory: Some(directory),
             root: cache_directory.to_path_buf(),
-            summaries,
-            used_paths: HashSet::new(),
-            summaries_changed: false,
         }
     }
 
@@ -108,17 +158,15 @@ impl Cache {
         Cache {
             directory: None,
             root: PathBuf::new(),
-            summaries: HashMap::new(),
-            used_paths: HashSet::new(),
-            summaries_changed: false,
+            summaries: EntryTable::read(Path::new("")),
+            blob_summaries: EntryTable::read(Path::new("")),
         }
     }
 
     /// Returns the cached summary for a file, if the file size and modification time
     /// are the same as when the summary was stored.
     pub fn find_summary(&mut self, file: &ProjectFile) -> Option<FileSummary> {
-        self.used_paths.insert(file.path.clone());
-        let entry = self.summaries.get(&file.path)?;
+        let entry = self.summaries.find(file.path.clone())?;
         (entry.size == file.size && entry.modified == file.modified).then(|| entry.summary.clone())
     }
 
@@ -127,16 +175,27 @@ impl Cache {
         if self.directory.is_none() {
             return;
         }
-        self.used_paths.insert(file.path.clone());
-        self.summaries.insert(
-            file.path.clone(),
-            SummaryEntry {
-                size: file.size,
-                modified: file.modified,
-                summary: summary.clone(),
-            },
-        );
-        self.summaries_changed = true;
+        let entry = SummaryEntry {
+            size: file.size,
+            modified: file.modified,
+            summary: summary.clone(),
+        };
+        self.summaries.store(file.path.clone(), entry);
+    }
+
+    /// Returns the cached summary for the file at `path` with the git blob ID `blob`.
+    pub fn find_blob_summary(&mut self, path: &str, blob: &str) -> Option<FileSummary> {
+        self.blob_summaries
+            .find(create_blob_key(path, blob))
+            .cloned()
+    }
+
+    /// Stores the summary for the file at `path` with the git blob ID `blob`.
+    pub fn store_blob_summary(&mut self, path: &str, blob: &str, summary: &FileSummary) {
+        if self.directory.is_some() {
+            let key = create_blob_key(path, blob);
+            self.blob_summaries.store(key, summary.clone());
+        }
     }
 
     /// Returns the path of the entry file for a rendered poster.
@@ -190,15 +249,16 @@ impl Cache {
         let Some(directory) = &self.directory else {
             return Ok(());
         };
-        let used_paths = &self.used_paths;
-        let count = self.summaries.len();
-        self.summaries.retain(|path, _| used_paths.contains(path));
-        if !self.summaries_changed && self.summaries.len() == count {
-            return Ok(());
+        if self.summaries.retain_used() {
+            self.prepare_directory(directory)?;
+            write_table(&directory.join(SUMMARIES_FILE_NAME), &self.summaries)?;
         }
-        self.prepare_directory(directory)?;
-        let bytes = serde_json::to_vec(&self.summaries).map_err(io::Error::other)?;
-        fs::write(directory.join(SUMMARIES_FILE_NAME), bytes)
+        if self.blob_summaries.retain_used() {
+            self.prepare_directory(directory)?;
+            let path = directory.join(BLOB_SUMMARIES_FILE_NAME);
+            write_table(&path, &self.blob_summaries)?;
+        }
+        Ok(())
     }
 
     /// Creates the cache directory `directory` with `.gitignore` and `CACHEDIR.TAG`, if
@@ -211,6 +271,17 @@ impl Cache {
         fs::write(self.root.join(".gitignore"), "*\n")?;
         fs::write(self.root.join("CACHEDIR.TAG"), CACHE_DIRECTORY_TAG)
     }
+}
+
+/// Returns the key for the summary of the file at `path` with the git blob ID `blob`.
+fn create_blob_key(path: &str, blob: &str) -> String {
+    format!("{blob} {path}")
+}
+
+/// Writes the entries in `table` to `path`.
+fn write_table<E: Serialize>(path: &Path, table: &EntryTable<E>) -> io::Result<()> {
+    let bytes = serde_json::to_vec(&table.entries).map_err(io::Error::other)?;
+    fs::write(path, bytes)
 }
 
 #[cfg(test)]
@@ -259,6 +330,25 @@ mod tests {
     }
 
     #[test]
+    fn blob_summaries_need_the_same_blob_and_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join(".presmod_cache");
+        let mut cache = Cache::open(&root);
+        cache.store_blob_summary("a.py", "1234", &summary("A."));
+        cache.store_blob_summary("b.py", "5678", &summary("B."));
+        cache.save().unwrap();
+
+        let mut cache = Cache::open(&root);
+        assert_eq!(cache.find_blob_summary("a.py", "1234"), Some(summary("A.")));
+        assert_eq!(cache.find_blob_summary("c.py", "1234"), None);
+        // The summary for `b.py` was not used, so `save` drops it.
+        cache.save().unwrap();
+        let mut cache = Cache::open(&root);
+        assert_eq!(cache.find_blob_summary("b.py", "5678"), None);
+        cache.save().unwrap();
+    }
+
+    #[test]
     fn rendered_posters_need_the_same_input_hash() {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(&directory.path().join("cache"));
@@ -298,6 +388,8 @@ mod tests {
         let mut cache = Cache::disabled();
         cache.store_summary(&file("a.py", 1), &summary("A."));
         assert_eq!(cache.find_summary(&file("a.py", 1)), None);
+        cache.store_blob_summary("a.py", "1234", &summary("A."));
+        assert_eq!(cache.find_blob_summary("a.py", "1234"), None);
         cache.store_rendered(RenderedKind::Markdown, "demo", 1, "text");
         assert_eq!(cache.find_rendered(RenderedKind::Markdown, "demo", 1), None);
         cache.save().unwrap();
@@ -310,6 +402,9 @@ mod tests {
         fs::write(&blocker, "").unwrap();
         let mut cache = Cache::open(&blocker);
         cache.store_summary(&file("a.py", 1), &summary("A."));
+        assert!(cache.save().is_err());
+        let mut cache = Cache::open(&blocker);
+        cache.store_blob_summary("a.py", "1234", &summary("A."));
         assert!(cache.save().is_err());
         cache.store_rendered(RenderedKind::Markdown, "demo", 1, "text");
         assert_eq!(cache.find_rendered(RenderedKind::Markdown, "demo", 1), None);
