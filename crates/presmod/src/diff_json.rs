@@ -195,7 +195,7 @@ fn create_module_json(document: &DiffDocument<'_>, change: &ModuleChange) -> Val
             "new": create_module_identity(document.new, new.0),
             "poster": document.added_posters.get(new),
         }),
-        ModuleChange::Removed { old } => json!({
+        ModuleChange::Removed { old, .. } => json!({
             "change": "removed",
             "old": create_module_identity(document.old, old.0),
         }),

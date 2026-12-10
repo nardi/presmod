@@ -424,7 +424,7 @@ fn write_module_change<W: Write>(
             let markdown = document.added_posters.get(new).map_or("", String::as_str);
             write_lowered_poster(output, markdown)
         }
-        ModuleChange::Removed { old } => {
+        ModuleChange::Removed { old, .. } => {
             write_module_header(output, document.old, old.0)?;
             output.write_str("The module was removed.\n\n")
         }
@@ -545,8 +545,8 @@ fn write_violation_changes<W: Write>(
     output.write_char('\n')
 }
 
-/// Writes the markdown for a `ProjectDiff`.
-pub fn write_diff_markdown<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
+/// Writes the title, the summary line and the storyline changes.
+fn write_diff_start<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
     let range = document.range;
     if range.ends_in_working_tree() {
         writeln!(output, "# Poster changes since `{range}`\n")?;
@@ -576,8 +576,48 @@ pub fn write_diff_markdown<W: Write>(output: &mut W, document: &DiffDocument<'_>
             output.write_char('\n')?;
         }
     }
+    Ok(())
+}
+
+/// Writes the markdown for a `ProjectDiff`.
+pub fn write_diff_markdown<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
+    write_diff_start(output, document)?;
     for change in &document.diff.modules {
         write_module_change(output, document, change)?;
+    }
+    write_violation_changes(output, &document.diff.violations)
+}
+
+/// Writes the markdown for the summary page of the diff pages.
+///
+/// The summary page lists each changed module with a link to its diff page and with its
+/// code changes, in place of the poster changes. `document.added_posters` is not used.
+pub fn write_diff_summary_markdown<W: Write>(
+    output: &mut W,
+    document: &DiffDocument<'_>,
+) -> fmt::Result {
+    write_diff_start(output, document)?;
+    for change in &document.diff.modules {
+        let (index, module, sentence, code) = match change {
+            ModuleChange::Added { new } => (document.new, new.0, "The module was added.", None),
+            ModuleChange::Removed { old, .. } => {
+                (document.old, old.0, "The module was removed.", None)
+            }
+            ModuleChange::Matched { old, new, code, .. } => {
+                let is_moved = document.old.module_path(old.0) != document.new.module_path(new.0);
+                let sentence = if is_moved {
+                    "The module was moved."
+                } else {
+                    "The module was changed."
+                };
+                (document.new, new.0, sentence, Some(code))
+            }
+        };
+        let name = index.module_name(module);
+        let path = index.module_path(module);
+        let heading = format!("## [`{name}`]({path}.md)\n\n`{path}`\n\n{sentence}\n");
+        writeln!(output, "{heading}")?;
+        write_code_changes(output, code.map_or(&[], Vec::as_slice))?;
     }
     write_violation_changes(output, &document.diff.violations)
 }

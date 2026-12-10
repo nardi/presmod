@@ -23,15 +23,19 @@ use crate::checks::{
     select_checked_modules,
 };
 use crate::coverage::{CoverageError, CoverageReport};
-use crate::diff::{ModuleChange, RevisionOptions, create_project_diff, load_revisions};
+use crate::diff::{
+    LoadedRevisions, ModuleChange, NewModuleId, ProjectDiff, RevisionOptions, create_project_diff,
+    load_revisions,
+};
 use crate::diff_json::create_diff_json;
 use crate::diff_markdown::{DiffDocument, write_diff_markdown};
-use crate::git::GitError;
+use crate::diff_pages::write_diff_fragment;
+use crate::git::{GitError, RevisionRange};
 use crate::html::{PageTheme, write_page_html, write_poster_html};
 use crate::index::{ModuleId, to_module_id};
 use crate::layout::{LayoutError, ProjectFile, relative_project_path, walk_project_files};
 use crate::markdown::write_poster_markdown;
-use crate::posters::{PosterInputs, create_poster};
+use crate::posters::{Poster, PosterInputs, create_poster};
 use crate::project::{DiskReader, Project, ProjectError};
 use crate::rules::{write_rule_explanation, write_rule_list};
 use crate::settings::{SettingsError, load_settings};
@@ -278,13 +282,11 @@ pub fn render_poster(
     Ok(content)
 }
 
-/// Creates the poster for a parsed module and writes it in the form for `kind`.
-pub(crate) fn write_poster_output(
+/// Creates the poster for a parsed module and returns it with its markdown.
+pub(crate) fn create_poster_markdown(
     project: &Project,
     module: ModuleId,
-    kind: RenderedKind,
-    theme: PageTheme,
-) -> Result<String, CommandError> {
+) -> Result<(Poster<'_>, String), CommandError> {
     let index = &project.index;
     let lint = &project.settings.lint;
     let module_levels = lint.levels_for(index.module_file(module))?;
@@ -308,6 +310,18 @@ pub(crate) fn write_poster_output(
     let mut markdown = String::new();
     // Writing into a `String` never returns an error.
     let _ = write_poster_markdown(&mut markdown, index, &poster, &mut sink);
+    Ok((poster, markdown))
+}
+
+/// Creates the poster for a parsed module and writes it in the form for `kind`.
+pub(crate) fn write_poster_output(
+    project: &Project,
+    module: ModuleId,
+    kind: RenderedKind,
+    theme: PageTheme,
+) -> Result<String, CommandError> {
+    let index = &project.index;
+    let (poster, markdown) = create_poster_markdown(project, module)?;
     let mut output = String::new();
     match kind {
         RenderedKind::Markdown => return Ok(markdown),
@@ -530,6 +544,8 @@ pub enum DiffFormat {
     Markdown,
     /// One JSON object.
     Json,
+    /// The HTML fragment for one diff page.
+    Html,
 }
 
 /// The facts about the poster changes that set the exit status of `presmod diff`.
@@ -542,6 +558,75 @@ pub struct DiffOutcome {
     pub has_introduced_error: bool,
 }
 
+/// The two loaded revisions and their poster changes.
+pub struct LoadedDiff {
+    /// The loaded revisions.
+    pub revisions: LoadedRevisions,
+    /// The poster changes.
+    pub diff: ProjectDiff,
+    /// The selection for the paths after `--`.
+    pub selection: CheckSelection,
+}
+
+impl LoadedDiff {
+    /// Returns the inputs for the markdown and the JSON output.
+    pub fn create_document<'d>(
+        &'d self,
+        range: &'d RevisionRange,
+        added_posters: &'d HashMap<NewModuleId, String>,
+    ) -> DiffDocument<'d> {
+        DiffDocument {
+            range,
+            old_commit: &self.revisions.old_commit,
+            new_commit: self.revisions.new_commit.as_deref(),
+            old: &self.revisions.old.project.index,
+            new: &self.revisions.new.project.index,
+            diff: &self.diff,
+            added_posters,
+        }
+    }
+}
+
+/// Loads the two revisions and compares the modules in `paths`, for `presmod diff`.
+///
+/// The paths are relative to the current directory, and an empty list selects the whole
+/// project.
+pub fn load_diff(
+    revisions: RevisionOptions<'_>,
+    paths: &[PathBuf],
+    coverage_path: Option<&Path>,
+) -> Result<LoadedDiff, CommandError> {
+    let current_directory = revisions.current_directory;
+    let coverage = coverage_path
+        .map(|path| read_coverage(path, current_directory))
+        .transpose()?;
+    let mut loaded = load_revisions(revisions)?;
+    let project_root = loaded.new.project.settings.project_root.clone();
+    let selection = select_paths(&project_root, current_directory, paths)?;
+    let diff = create_project_diff(&mut loaded, &selection, coverage.as_ref())?;
+    Ok(LoadedDiff {
+        revisions: loaded,
+        diff,
+        selection,
+    })
+}
+
+/// Returns the poster markdown for each added module.
+fn create_added_posters(
+    loaded: &mut LoadedDiff,
+) -> Result<HashMap<NewModuleId, String>, CommandError> {
+    let new = &mut loaded.revisions.new;
+    let mut added_posters = HashMap::new();
+    for change in &loaded.diff.modules {
+        if let ModuleChange::Added { new: module } = change {
+            new.parse_module(module.0)?;
+            let (_, markdown) = create_poster_markdown(&new.project, module.0)?;
+            added_posters.insert(*module, markdown);
+        }
+    }
+    Ok(added_posters)
+}
+
 /// Writes the poster changes between two revisions to `output`, for
 /// `presmod diff --print`.
 ///
@@ -551,54 +636,42 @@ pub fn print_diff<W: Write>(
     output: &mut W,
     options: DiffOptions<'_>,
 ) -> Result<DiffOutcome, CommandError> {
-    let current_directory = options.revisions.current_directory;
     let range = options.revisions.range;
-    let coverage = options
-        .coverage_path
-        .map(|path| read_coverage(path, current_directory))
-        .transpose()?;
-    let mut loaded = load_revisions(options.revisions)?;
-    let project_root = loaded.new.project.settings.project_root.clone();
-    let selection = select_paths(&project_root, current_directory, options.paths)?;
-    let diff = create_project_diff(&mut loaded, &selection, coverage.as_ref())?;
-    let new = &mut loaded.new;
-    let mut added_posters = HashMap::new();
-    let kind = RenderedKind::Markdown;
-    for change in &diff.modules {
-        if let ModuleChange::Added { new: module } = change {
-            new.parse_module(module.0)?;
-            let markdown = write_poster_output(&new.project, module.0, kind, PageTheme::Auto)?;
-            added_posters.insert(*module, markdown);
-        }
-    }
-    let document = DiffDocument {
-        range,
-        old_commit: &loaded.old_commit,
-        new_commit: loaded.new_commit.as_deref(),
-        old: &loaded.old.project.index,
-        new: &loaded.new.project.index,
-        diff: &diff,
-        added_posters: &added_posters,
+    let mut loaded = load_diff(options.revisions, options.paths, options.coverage_path)?;
+    let added_posters = match options.format {
+        DiffFormat::Html => HashMap::new(),
+        DiffFormat::Markdown | DiffFormat::Json => create_added_posters(&mut loaded)?,
+    };
+    let outcome = DiffOutcome {
+        has_poster_change: loaded.diff.has_poster_change(
+            &loaded.revisions.old.project.index,
+            &loaded.revisions.new.project.index,
+        ),
+        has_introduced_error: loaded.diff.has_introduced_error(),
     };
     match options.format {
         DiffFormat::Markdown => {
+            let document = loaded.create_document(range, &added_posters);
             let mut markdown = String::new();
             // Writing into a `String` never returns an error.
             let _ = write_diff_markdown(&mut markdown, &document);
             write_styled_markdown(output, markdown.trim_end()).map_err(CommandError::Output)?;
         }
         DiffFormat::Json => {
-            let json = create_diff_json(&document);
+            let json = create_diff_json(&loaded.create_document(range, &added_posters));
             writeln!(output, "{json:#}").map_err(CommandError::Output)?;
+        }
+        DiffFormat::Html => {
+            let mut html = String::new();
+            write_diff_fragment(&mut html, &mut loaded, range)?;
+            output
+                .write_all(html.as_bytes())
+                .map_err(CommandError::Output)?;
         }
     }
     // A cache that cannot be written is no error, as `Cache` describes.
-    let _ = loaded.cache.save();
-    Ok(DiffOutcome {
-        has_poster_change: diff
-            .has_poster_change(&loaded.old.project.index, &loaded.new.project.index),
-        has_introduced_error: diff.has_introduced_error(),
-    })
+    let _ = loaded.revisions.cache.save();
+    Ok(outcome)
 }
 
 /// Writes the explanation for a rule, or the list of all rules without a code, for
