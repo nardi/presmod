@@ -1,0 +1,103 @@
+{
+  "name": "presmod",
+  "displayName": "presmod",
+  "description": "Shows module posters next to the editor and reports presmod rule violations.",
+  "version": "0.1.0",
+  "publisher": "nardi",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nardi/presmod"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Linters",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "onLanguage:python",
+    "workspaceContains:pyproject.toml"
+  ],
+  "main": "./out/extension.cjs",
+  "contributes": {
+    "commands": [
+      {
+        "command": "presmod.openPoster",
+        "title": "Open Poster",
+        "category": "presmod"
+      },
+      {
+        "command": "presmod.openPosterToSide",
+        "title": "Open Poster to the Side",
+        "category": "presmod",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "presmod.togglePosterLocking",
+        "title": "Toggle Poster Locking",
+        "category": "presmod"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "presmod.openPoster",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "editorLangId == python"
+      },
+      {
+        "command": "presmod.openPosterToSide",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorLangId == python"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "presmod.openPosterToSide",
+          "when": "resourceLangId == python",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "presmod.openPoster",
+          "when": "editorLangId == python"
+        },
+        {
+          "command": "presmod.openPosterToSide",
+          "when": "editorLangId == python"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "presmod",
+      "properties": {
+        "presmod.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "The path to the presmod binary. When it is empty, the extension uses the binary in its package or downloads the binary for its version."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.cjs --minify --sourcemap",
+    "check": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test \"test/*.test.ts\"",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "ovsx": "^1.5.0",
+    "typescript": "^5.9.0"
+  }
+}

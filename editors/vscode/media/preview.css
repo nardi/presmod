@@ -1,0 +1,93 @@
+/* The poster styles for the VS Code webview. The colors and fonts come from the active
+   color theme, as in the VS Code Markdown preview. */
+body {
+    --keyword: #0000ff;
+    --control: #af00db;
+    --string: #a31515;
+    --comment: #008000;
+    --number: #098658;
+    --function: #795e26;
+    --type: #267f99;
+    padding: 0 26px 64px 26px;
+    color: var(--vscode-editor-foreground);
+    background: var(--vscode-editor-background);
+    font-family: var(--vscode-markdown-font-family, var(--vscode-font-family));
+    font-size: var(--vscode-markdown-font-size, 14px);
+    line-height: 1.6;
+}
+
+body.vscode-dark, body.vscode-high-contrast:not(.vscode-high-contrast-light) {
+    --keyword: #569cd6;
+    --control: #c586c0;
+    --string: #ce9178;
+    --comment: #6a9955;
+    --number: #b5cea8;
+    --function: #dcdcaa;
+    --type: #4ec9b0;
+}
+
+article { max-width: 880px; margin: 0 auto; padding-top: 8px; }
+
+h1, h2, h3, h4 { font-weight: 600; line-height: 1.25; margin: 24px 0 16px 0; }
+h1, h2 {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--vscode-textSeparator-foreground, rgba(128, 128, 128, 0.35));
+}
+h1 { font-size: 2em; }
+h2 { font-size: 1.5em; }
+h3 { font-size: 1.25em; }
+h4 { font-size: 1em; }
+
+/* A double-click on a heading with a source line opens the file at that line. */
+[data-line] { cursor: default; }
+
+p, ul, ol, table, pre, blockquote, details { margin: 0 0 16px 0; }
+ul, ol { padding-left: 2em; }
+
+a { color: var(--vscode-textLink-foreground); text-decoration: none; }
+a:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
+
+code {
+    font-family: var(--vscode-editor-font-family);
+    font-size: 1em;
+    padding: 1px 3px;
+    border-radius: 4px;
+    background: var(--vscode-textCodeBlock-background);
+}
+
+h1 code, h2 code, h3 code, h4 code { font-size: inherit; padding: 0 3px; }
+
+pre {
+    padding: 16px;
+    border-radius: 3px;
+    background: var(--vscode-textCodeBlock-background);
+    overflow-x: auto;
+    line-height: 1.45;
+}
+
+pre code { padding: 0; background: none; font-size: var(--vscode-editor-font-size, 13px); }
+
+math { font-family: math, "STIX Two Math", "Cambria Math", "Latin Modern Math", serif; font-size: 1.15em; }
+math[display="block"] { font-size: 1.3em; margin: 12px 0; }
+
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: 5px 10px; border: 1px solid var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35)); }
+
+blockquote {
+    margin-left: 0;
+    padding: 0 16px;
+    border-left: 4px solid var(--vscode-textBlockQuote-border);
+    background: var(--vscode-textBlockQuote-background);
+}
+
+blockquote.markdown-alert-note { border-left-color: var(--vscode-editorInfo-foreground); }
+
+.error { color: var(--vscode-errorForeground); white-space: pre-wrap; }
+
+.code .kc, .code .ow { color: var(--keyword); }
+.code .k, .code .kn { color: var(--control); }
+.code .s { color: var(--string); }
+.code .c1 { color: var(--comment); }
+.code .mi, .code .mf { color: var(--number); }
+.code .nf, .code .nd { color: var(--function); }
+.code .nc, .code .nb, .code .bp { color: var(--type); }

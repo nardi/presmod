@@ -1,2 +1,7 @@
 /target/
 .presmod_cache/
+node_modules/
+/editors/vscode/out/
+/editors/vscode/bin/
+*.vsix
+/editors/vscode/LICENSE.md
