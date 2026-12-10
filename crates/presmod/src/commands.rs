@@ -1,10 +1,11 @@
-//! Contains the commands `show`, `check` and `explain`, and the steps that they share:
+//! Contains the commands `show`, `check`, `diff` and `explain`, and the steps that they share:
 //! the loading of a project and the rendering of a poster.
 //!
 //! The functions in this module write to the streams that they receive, so that the
 //! tests can run them without a terminal. The parsing of the command line arguments is
 //! in `cli.rs`, and the server mode is in `server.rs`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -22,6 +23,9 @@ use crate::checks::{
     select_checked_modules,
 };
 use crate::coverage::{CoverageError, CoverageReport};
+use crate::diff::{ModuleChange, RevisionOptions, create_project_diff, load_revisions};
+use crate::diff_markdown::{DiffDocument, write_diff_markdown};
+use crate::git::GitError;
 use crate::html::{PageTheme, write_page_html, write_poster_html};
 use crate::index::{ModuleId, to_module_id};
 use crate::layout::{LayoutError, ProjectFile, relative_project_path, walk_project_files};
@@ -60,6 +64,10 @@ pub enum CommandError {
     Server(io::Error),
     /// The output cannot be written.
     Output(io::Error),
+    /// A `git` command for `presmod diff` failed.
+    Git(GitError),
+    /// `--stdin-filename` is given for a range whose new revision is a commit.
+    StdinWithoutWorkingTree,
 }
 
 impl fmt::Display for CommandError {
@@ -99,6 +107,10 @@ impl fmt::Display for CommandError {
             CommandError::Alias(error) => error.fmt(formatter),
             CommandError::Server(error) => write!(formatter, "Cannot start the server: {error}."),
             CommandError::Output(error) => write!(formatter, "Cannot write the output: {error}."),
+            CommandError::Git(error) => error.fmt(formatter),
+            CommandError::StdinWithoutWorkingTree => formatter.write_str(
+                "`--stdin-filename` needs the working tree as the new revision, so the range cannot end in a commit.",
+            ),
         }
     }
 }
@@ -165,21 +177,36 @@ fn hash_project_files(files: &[ProjectFile], settings_fingerprint: u64) -> u64 {
     hasher.digest()
 }
 
+/// Returns the file from standard input with its path relative to the project root.
+///
+/// `override_file` contains the path from `--stdin-filename`, relative to
+/// `current_directory`, and the content.
+pub(crate) fn resolve_override_file(
+    project_root: &Path,
+    current_directory: &Path,
+    override_file: Option<(&Path, String)>,
+) -> Result<Option<(String, String)>, CommandError> {
+    let Some((path, text)) = override_file else {
+        return Ok(None);
+    };
+    let relative =
+        relative_project_path(project_root, &current_directory.join(path)).ok_or_else(|| {
+            CommandError::OutsideProject {
+                path: path.to_path_buf(),
+            }
+        })?;
+    Ok(Some((relative, text)))
+}
+
 /// Finds the project from the current directory upward and loads its index.
 pub fn load_project(options: LoadOptions<'_>) -> Result<LoadedProject, CommandError> {
     let settings = load_settings(options.current_directory)?;
     let project_root = settings.project_root.clone();
-    let override_file = match options.override_file {
-        Some((path, text)) => {
-            let relative =
-                relative_project_path(&project_root, &options.current_directory.join(path))
-                    .ok_or_else(|| CommandError::OutsideProject {
-                        path: path.to_path_buf(),
-                    })?;
-            Some((relative, text))
-        }
-        None => None,
-    };
+    let override_file = resolve_override_file(
+        &project_root,
+        options.current_directory,
+        options.override_file,
+    )?;
     let mut cache = if options.uses_cache {
         Cache::open(&settings.cache_dir)
     } else {
@@ -251,7 +278,7 @@ pub fn render_poster(
 }
 
 /// Creates the poster for a parsed module and writes it in the form for `kind`.
-fn write_poster_output(
+pub(crate) fn write_poster_output(
     project: &Project,
     module: ModuleId,
     kind: RenderedKind,
@@ -375,6 +402,25 @@ fn read_coverage(path: &Path, current_directory: &Path) -> Result<CoverageReport
     })
 }
 
+/// Returns the selection for paths relative to the current directory. An empty list
+/// selects the whole project.
+fn select_paths(
+    project_root: &Path,
+    current_directory: &Path,
+    paths: &[PathBuf],
+) -> Result<CheckSelection, CommandError> {
+    if paths.is_empty() {
+        return Ok(CheckSelection::All);
+    }
+    let mut relative_paths = Vec::new();
+    for path in paths {
+        let relative = relative_project_path(project_root, &current_directory.join(path))
+            .ok_or_else(|| CommandError::OutsideProject { path: path.clone() })?;
+        relative_paths.push(relative);
+    }
+    Ok(CheckSelection::Paths(relative_paths))
+}
+
 /// Runs `presmod check`, writes the rule violations to `output` and the status lines to
 /// `status`, and returns whether it found an error.
 pub fn run_check<O, S>(
@@ -399,16 +445,7 @@ where
     let project_root = loaded.project.settings.project_root.clone();
     let selection = match &loaded.override_file {
         Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
-        None if check_options.paths.is_empty() => CheckSelection::All,
-        None => {
-            let mut paths = Vec::new();
-            for path in check_options.paths {
-                let relative = relative_project_path(&project_root, &current_directory.join(path))
-                    .ok_or_else(|| CommandError::OutsideProject { path: path.clone() })?;
-                paths.push(relative);
-            }
-            CheckSelection::Paths(paths)
-        }
+        None => select_paths(&project_root, current_directory, check_options.paths)?,
     };
     let modules = select_checked_modules(&loaded.project, &selection);
     let mut reader = DiskReader {
@@ -470,6 +507,52 @@ where
     }
     let _ = loaded.cache.save();
     Ok(error_count > 0)
+}
+
+/// The options for `presmod diff`.
+pub struct DiffOptions<'o> {
+    /// The revisions and the options for their loading.
+    pub revisions: RevisionOptions<'o>,
+    /// The files and directories whose modules the output contains, relative to the
+    /// current directory. An empty list selects the whole project.
+    pub paths: &'o [PathBuf],
+}
+
+/// Writes the poster changes between two revisions to `output`, for
+/// `presmod diff --print`.
+pub fn print_diff<W: Write>(output: &mut W, options: DiffOptions<'_>) -> Result<(), CommandError> {
+    let current_directory = options.revisions.current_directory;
+    let range = options.revisions.range;
+    let mut loaded = load_revisions(options.revisions)?;
+    let project_root = loaded.new.project.settings.project_root.clone();
+    let selection = select_paths(&project_root, current_directory, options.paths)?;
+    let (old, new) = (&mut loaded.old, &mut loaded.new);
+    let diff = create_project_diff(old, new, &loaded.renames, &selection)?;
+    let mut added_posters = HashMap::new();
+    let kind = RenderedKind::Markdown;
+    for change in &diff.modules {
+        if let ModuleChange::Added { new: module } = change {
+            new.parse_module(module.0)?;
+            let markdown = write_poster_output(&new.project, module.0, kind, PageTheme::Auto)?;
+            added_posters.insert(*module, markdown);
+        }
+    }
+    let document = DiffDocument {
+        range,
+        old: &loaded.old.project.index,
+        new: &loaded.new.project.index,
+        diff: &diff,
+        added_posters: &added_posters,
+    };
+    let mut markdown = String::new();
+    // Writing into a `String` never returns an error.
+    let _ = write_diff_markdown(&mut markdown, &document);
+    // A cache that cannot be written is no error, as `Cache` describes.
+    let _ = loaded.cache.save();
+    output
+        .write_all(markdown.trim_end().as_bytes())
+        .and_then(|()| output.write_all(b"\n"))
+        .map_err(CommandError::Output)
 }
 
 /// Writes the explanation for a rule, or the list of all rules without a code, for

@@ -1,0 +1,1138 @@
+//! Contains `ProjectDiff`, the poster changes between two revisions of a project, and
+//! the functions that load the revisions and match their modules and poster items.
+//!
+//! The comparison works on `PosterContent`, a text form of a poster that owns its
+//! strings. The two revisions then need no shared lifetime, and the markdown output in
+//! `diff_markdown.rs` needs only the text and the two project indexes.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write;
+use std::hash::Hash;
+use std::path::Path;
+
+use similar::{Algorithm, DiffTag};
+
+use crate::cache::Cache;
+use crate::checks::{CheckSelection, Rule, ViolationSink};
+use crate::commands::{CommandError, resolve_override_file};
+use crate::docstrings::{Docstring, write_cleaned_docstring};
+use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_python_files};
+use crate::index::{ModuleId, ProjectIndex, to_module_id};
+use crate::layout::walk_project_files;
+use crate::markdown::{DemonstrationNumber, write_declaration, write_dedented_code};
+use crate::posters::{
+    ChapterHeading, ChapterItem, DefinitionKind, Demonstration, EntryOrigin, InterfaceSection,
+    PosterInputs, TestFileItem, create_poster,
+};
+use crate::project::{DiskReader, FileReader, Project, ProjectError};
+use crate::settings::{
+    PROJECT_FILE_NAME, RuleLevels, SettingsError, find_project_root, parse_settings,
+    read_project_file,
+};
+use crate::titles::{TitleSource, write_title};
+
+/// A module in the index of the old revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OldModuleId(pub ModuleId);
+
+/// A module in the index of the new revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NewModuleId(pub ModuleId);
+
+/// The source of the file content for one revision.
+enum RevisionSource {
+    /// The files of a commit.
+    Commit(Box<CommitReader>),
+    /// The files on disk, with the file from standard input.
+    WorkingTree {
+        /// The path relative to the project root and the content for the file from
+        /// standard input.
+        override_file: Option<(String, String)>,
+    },
+}
+
+/// A loaded project for one revision, with the source of its files.
+pub struct RevisionProject {
+    /// The project.
+    pub project: Project,
+    /// The source of the file content.
+    source: RevisionSource,
+}
+
+impl RevisionProject {
+    /// Parses the source module and the test file for the poster of a module.
+    pub fn parse_module(&mut self, module: ModuleId) -> Result<(), ProjectError> {
+        match &mut self.source {
+            RevisionSource::Commit(reader) => self.project.parse_module(module, reader.as_mut()),
+            RevisionSource::WorkingTree { override_file } => {
+                let project_root = self.project.settings.project_root.clone();
+                let mut reader = DiskReader {
+                    project_root: &project_root,
+                    override_file: override_file.clone(),
+                };
+                self.project.parse_module(module, &mut reader)
+            }
+        }
+    }
+}
+
+/// The options that control how `load_revisions` reads the two revisions.
+pub struct RevisionOptions<'o> {
+    /// The current directory, which is the start for the search for `pyproject.toml` and
+    /// the base for relative paths.
+    pub current_directory: &'o Path,
+    /// Whether the command uses the cache, which `--no-cache` turns off.
+    pub uses_cache: bool,
+    /// The revisions.
+    pub range: &'o RevisionRange,
+    /// The path from `--stdin-filename` and the content from standard input.
+    pub override_file: Option<(&'o Path, String)>,
+}
+
+/// The two loaded revisions of a project, with the files that git detects as renamed.
+pub struct LoadedRevisions {
+    /// The old revision.
+    pub old: RevisionProject,
+    /// The new revision.
+    pub new: RevisionProject,
+    /// The cache, which both revisions share.
+    pub cache: Cache,
+    /// The renamed files as pairs of the old and the new path, relative to the project
+    /// root.
+    pub renames: Vec<(String, String)>,
+}
+
+/// Returns the error for a `pyproject.toml` file that cannot be read in a commit.
+fn create_settings_error(project_root: &Path, error: &std::io::Error) -> SettingsError {
+    SettingsError::Unreadable {
+        path: project_root.join(PROJECT_FILE_NAME),
+        message: format!("{error} in the commit"),
+    }
+}
+
+/// Loads the project in a commit, with `lint_text` as the `pyproject.toml` text for the
+/// linter configuration. `lint_text` is `None` when the commit is the new revision.
+fn load_commit(
+    repository: &GitRepository,
+    commit: &str,
+    lint_text: Option<&str>,
+    cache: &mut Cache,
+) -> Result<(RevisionProject, String), CommandError> {
+    let project_root = &repository.directory;
+    let files = repository.list_files(commit).map_err(CommandError::Git)?;
+    let mut reader = CommitReader::new(&files, repository.open_blob_reader());
+    let text = reader
+        .read_file(PROJECT_FILE_NAME)
+        .map_err(|error| create_settings_error(project_root, &error))?;
+    let mut settings = parse_settings(project_root.clone(), &text)?;
+    if let Some(lint_text) = lint_text {
+        settings.lint = parse_settings(project_root.clone(), lint_text)?.lint;
+    }
+    let project = Project::load(settings, select_python_files(&files), &mut reader, cache)?;
+    let source = RevisionSource::Commit(Box::new(reader));
+    Ok((RevisionProject { project, source }, text))
+}
+
+/// Finds the project from the current directory upward and loads the two revisions.
+pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, CommandError> {
+    let project_root = find_project_root(options.current_directory)?;
+    if options.override_file.is_some() && !options.range.ends_in_working_tree() {
+        return Err(CommandError::StdinWithoutWorkingTree);
+    }
+    let override_file = resolve_override_file(
+        &project_root,
+        options.current_directory,
+        options.override_file,
+    )?;
+    let repository = GitRepository {
+        directory: project_root.clone(),
+    };
+    let (old_commit, new_revision) = repository
+        .resolve_range(options.range)
+        .map_err(CommandError::Git)?;
+    let renames = repository
+        .find_renames(&old_commit, &new_revision)
+        .map_err(CommandError::Git)?;
+    let disk_text = read_project_file(&project_root)?;
+    let disk_settings = parse_settings(project_root.clone(), &disk_text)?;
+    let mut cache = if options.uses_cache {
+        Cache::open(&disk_settings.cache_dir)
+    } else {
+        Cache::disabled()
+    };
+    let (new, new_text) = match new_revision {
+        Revision::Commit { id } => load_commit(&repository, &id, None, &mut cache)?,
+        Revision::WorkingTree => {
+            let mut reader = DiskReader {
+                project_root: &project_root,
+                override_file: override_file.clone(),
+            };
+            let files = walk_project_files(&project_root);
+            let project = Project::load(disk_settings, files, &mut reader, &mut cache)?;
+            let source = RevisionSource::WorkingTree { override_file };
+            (RevisionProject { project, source }, disk_text)
+        }
+    };
+    let (old, _) = load_commit(&repository, &old_commit, Some(&new_text), &mut cache)?;
+    Ok(LoadedRevisions {
+        old,
+        new,
+        cache,
+        renames,
+    })
+}
+
+/// A difference between the old and the new value of one item or text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change<T> {
+    /// The item is in both revisions with the same content. The value is the new one.
+    Unchanged(T),
+    /// The item is only in the new revision.
+    Added(T),
+    /// The item is only in the old revision.
+    Removed(T),
+    /// The item is in both revisions with a different content.
+    Changed { old: T, new: T },
+}
+
+impl<T> Change<T> {
+    /// Returns the value in the new revision, or the old value for a removed item.
+    pub fn latest(&self) -> &T {
+        match self {
+            Change::Unchanged(value) | Change::Added(value) | Change::Removed(value) => value,
+            Change::Changed { new, .. } => new,
+        }
+    }
+
+    /// Returns whether the item is unchanged.
+    pub fn is_unchanged(&self) -> bool {
+        matches!(self, Change::Unchanged(_))
+    }
+}
+
+/// The order of the matched items in a list, such as `__all__`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderChange {
+    /// The matched items have the same order in both revisions.
+    Unchanged,
+    /// The matched items have a different order. The list contains the keys of all
+    /// items in the new order.
+    Changed(Vec<String>),
+}
+
+/// The kind of declaration that an interface entry shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclarationKind {
+    /// The signature of a function.
+    Signature,
+    /// The declaration of a class, an attribute or a type alias.
+    Declaration,
+    /// The import of a name from another module.
+    Import,
+}
+
+/// An entry in the public interface, as `presmod diff` compares it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntryContent {
+    /// The name in `__all__`.
+    pub name: String,
+    /// The kind of declaration.
+    pub kind: DeclarationKind,
+    /// The declaration as Python code, with a line break after each line.
+    pub declaration: String,
+    /// The cleaned docstring, or an empty text.
+    pub docstring: String,
+}
+
+/// The test class of a chapter, or the absence of one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ChapterIdentity {
+    /// The test functions outside a class.
+    Untitled,
+    /// A test class.
+    TestClass { name: String },
+}
+
+/// A chapter, as `presmod diff` compares it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterContent {
+    /// The test class, or `ChapterIdentity::Untitled`.
+    pub identity: ChapterIdentity,
+    /// The chapter number on the poster.
+    pub number: String,
+    /// The title, which is empty for `ChapterIdentity::Untitled`.
+    pub title: String,
+    /// The cleaned introduction, or an empty text.
+    pub introduction: String,
+}
+
+/// A demonstration, as `presmod diff` compares it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DemonstrationContent {
+    /// The qualified test name, such as `TestEdgeCases.test_empty_input`.
+    pub name: String,
+    /// The demonstration number on the poster.
+    pub number: String,
+    /// The title.
+    pub title: String,
+    /// The cleaned docstring paragraphs that are not the title, or an empty text.
+    pub description: String,
+    /// The cleaned docstring, or an empty text, which the rename detection compares.
+    pub docstring: String,
+    /// The body without the docstring and the indentation.
+    pub body: String,
+}
+
+/// The parts of a poster that `presmod diff` compares, as text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PosterContent {
+    /// The cleaned module docstring, or an empty text.
+    pub overview: String,
+    /// The entries in `__all__` order.
+    pub entries: Vec<EntryContent>,
+    /// The cleaned test file docstring, or an empty text.
+    pub introduction: String,
+    /// The chapters in source order.
+    pub chapters: Vec<ChapterContent>,
+    /// The demonstrations in source order.
+    pub demonstrations: Vec<DemonstrationContent>,
+    /// The code in the test file outside the demonstrations, as one text.
+    pub helper_code: String,
+}
+
+/// Returns the cleaned text of an optional docstring, or an empty text.
+fn clean_docstring(docstring: Option<&Docstring<'_>>) -> String {
+    let mut text = String::new();
+    if let Some(docstring) = docstring {
+        write_cleaned_docstring(docstring, &mut text);
+    }
+    text
+}
+
+/// Returns the entry content for a name in `__all__`.
+fn create_entry_content(
+    index: &ProjectIndex,
+    name: &str,
+    origin: &EntryOrigin<'_>,
+) -> EntryContent {
+    let mut declaration = String::new();
+    let mut docstring = String::new();
+    // Writing into a `String` never returns an error.
+    let kind = match origin {
+        EntryOrigin::Definition(definition) => {
+            let _ = write_declaration(&mut declaration, name, &definition.kind, &mut String::new());
+            docstring = clean_docstring(definition.docstring.as_ref());
+            match definition.kind {
+                DefinitionKind::Function { .. } => DeclarationKind::Signature,
+                _ => DeclarationKind::Declaration,
+            }
+        }
+        EntryOrigin::Reexport {
+            module,
+            definition_name,
+        } => {
+            let path = index.module_path(*module);
+            let _ = write!(declaration, "from {path} import {definition_name}");
+            if *definition_name != name {
+                let _ = write!(declaration, " as {name}");
+            }
+            declaration.push('\n');
+            DeclarationKind::Import
+        }
+        EntryOrigin::ModuleReexport { module } => {
+            let _ = writeln!(declaration, "import {}", index.module_path(*module));
+            DeclarationKind::Import
+        }
+        EntryOrigin::ExternalImport { module, name } => {
+            let _ = match name {
+                Some(name) => writeln!(declaration, "from {module} import {name}"),
+                None => writeln!(declaration, "import {module}"),
+            };
+            DeclarationKind::Import
+        }
+        EntryOrigin::Unresolved => DeclarationKind::Declaration,
+    };
+    EntryContent {
+        name: name.to_owned(),
+        kind,
+        declaration,
+        docstring,
+    }
+}
+
+/// Returns the demonstration content for a demonstration with its number.
+fn create_demonstration_content(
+    demonstration: &Demonstration<'_>,
+    number: DemonstrationNumber,
+) -> DemonstrationContent {
+    let anchor = demonstration.anchor;
+    let name = match anchor.class_name {
+        Some(class_name) => format!("{class_name}.{}", anchor.function_name),
+        None => anchor.function_name.to_owned(),
+    };
+    let mut title = String::new();
+    let mut body = String::new();
+    // Writing into a `String` never returns an error.
+    let _ = write_title(
+        &mut title,
+        demonstration.title,
+        anchor.function_name,
+        TitleSource::Function,
+    );
+    if let Some(code) = demonstration.body {
+        let _ = write_dedented_code(&mut body, code);
+    }
+    let mut docstring = String::new();
+    if let crate::titles::Title::Docstring(paragraph) = demonstration.title {
+        docstring.push_str(paragraph.trim());
+    }
+    let description = clean_docstring(demonstration.description.as_ref());
+    if !description.is_empty() {
+        docstring.push_str("\n\n");
+        docstring.push_str(&description);
+    }
+    DemonstrationContent {
+        name,
+        number: number.to_string(),
+        title,
+        description,
+        docstring,
+        body,
+    }
+}
+
+/// Creates the poster for a parsed module and returns its content as text.
+pub fn create_poster_content(project: &Project, module: ModuleId) -> PosterContent {
+    let index = &project.index;
+    let test_file = index.test_file(module);
+    // The rule violations on the poster are not part of the comparison, so the sink
+    // uses the default rule levels.
+    let levels = RuleLevels(Rule::ALL.map(Rule::default_level));
+    let mut sink = ViolationSink::new(levels, levels);
+    let inputs = PosterInputs {
+        index,
+        module,
+        source: project
+            .module_source(module)
+            .expect("The source module is parsed."),
+        test_source: test_file.and_then(|test_file| project.test_source(test_file)),
+        coverage: None,
+    };
+    let poster = create_poster(&inputs, &mut sink);
+    let mut content = PosterContent {
+        overview: clean_docstring(poster.overview.as_ref()),
+        ..PosterContent::default()
+    };
+    if let InterfaceSection::Declared(entries) = &poster.interface {
+        content.entries = entries
+            .iter()
+            .map(|entry| create_entry_content(index, entry.name, &entry.origin))
+            .collect();
+    }
+    let numbering = poster.demonstrations.numbering();
+    let mut chapter_number = 0;
+    let crate::posters::DemonstrationsSection::TestFile {
+        introduction,
+        items,
+        ..
+    } = &poster.demonstrations
+    else {
+        return content;
+    };
+    content.introduction = clean_docstring(introduction.as_ref());
+    for item in items {
+        let chapter = match item {
+            TestFileItem::Code(code) => {
+                let _ = write_dedented_code(&mut content.helper_code, *code);
+                continue;
+            }
+            TestFileItem::Chapter(chapter) => chapter,
+        };
+        chapter_number += 1;
+        let number = DemonstrationNumber {
+            chapter: chapter_number,
+            demonstration: None,
+            numbering,
+        };
+        let mut title = String::new();
+        let (identity, introduction) = match &chapter.heading {
+            ChapterHeading::Untitled => (ChapterIdentity::Untitled, None),
+            ChapterHeading::TestClass {
+                name,
+                title: class_title,
+                introduction,
+                ..
+            } => {
+                let _ = write_title(&mut title, *class_title, name, TitleSource::Class);
+                let name = (*name).to_owned();
+                (ChapterIdentity::TestClass { name }, introduction.as_ref())
+            }
+        };
+        content.chapters.push(ChapterContent {
+            identity,
+            number: number.to_string(),
+            title,
+            introduction: clean_docstring(introduction),
+        });
+        let mut demonstration_number = 0;
+        for item in &chapter.items {
+            match item {
+                ChapterItem::Code(code) => {
+                    let _ = write_dedented_code(&mut content.helper_code, *code);
+                }
+                ChapterItem::Demonstration(demonstration) => {
+                    demonstration_number += 1;
+                    let number = DemonstrationNumber {
+                        demonstration: Some(demonstration_number),
+                        ..number
+                    };
+                    let demonstration = create_demonstration_content(demonstration, number);
+                    content.demonstrations.push(demonstration);
+                }
+            }
+        }
+    }
+    content
+}
+
+/// Returns the change for a text that exists in both revisions.
+fn compare_texts(old: String, new: String) -> Change<String> {
+    if old == new {
+        Change::Unchanged(new)
+    } else {
+        Change::Changed { old, new }
+    }
+}
+
+/// Matches the items of two lists by key.
+///
+/// The result contains the new items in the new order, followed by the removed items
+/// in the old order. `is_same` compares the content of two matched items.
+fn match_items<T, K: Eq + Hash>(
+    old: Vec<T>,
+    new: Vec<T>,
+    key: impl Fn(&T) -> K,
+    is_same: impl Fn(&T, &T) -> bool,
+) -> Vec<Change<T>> {
+    // A key can occur more than once, as in an `__all__` with a repeated name. The
+    // occurrences then match in order.
+    let mut positions: HashMap<K, VecDeque<usize>> = HashMap::new();
+    for (position, item) in old.iter().enumerate() {
+        positions.entry(key(item)).or_default().push_back(position);
+    }
+    let mut old_items: Vec<Option<T>> = old.into_iter().map(Some).collect();
+    let mut changes = Vec::with_capacity(new.len());
+    for item in new {
+        let old_item = positions
+            .get_mut(&key(&item))
+            .and_then(VecDeque::pop_front)
+            .and_then(|position| old_items[position].take());
+        changes.push(match old_item {
+            None => Change::Added(item),
+            Some(old_item) if is_same(&old_item, &item) => Change::Unchanged(item),
+            Some(old_item) => Change::Changed {
+                old: old_item,
+                new: item,
+            },
+        });
+    }
+    changes.extend(old_items.into_iter().flatten().map(Change::Removed));
+    changes
+}
+
+/// Returns the order change for two lists of matched keys.
+///
+/// `matched_old` contains the keys of the matched items in the old order, under their
+/// new names. `new_order` contains the keys of all new items in the new order.
+fn compare_order(
+    matched_old: Vec<&str>,
+    matched_new: Vec<&str>,
+    new_order: Vec<&str>,
+) -> OrderChange {
+    if matched_old == matched_new {
+        OrderChange::Unchanged
+    } else {
+        OrderChange::Changed(new_order.into_iter().map(str::to_owned).collect())
+    }
+}
+
+/// A change to a demonstration, with the old test name for a renamed test.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DemonstrationChange {
+    /// The qualified test name in the old revision, if it differs from the new name.
+    pub renamed_from: Option<String>,
+    /// The change to the content.
+    pub change: Change<DemonstrationContent>,
+}
+
+/// Returns whether two demonstrations have the same content, apart from the number.
+fn is_same_demonstration(old: &DemonstrationContent, new: &DemonstrationContent) -> bool {
+    old.title == new.title && old.description == new.description && old.body == new.body
+}
+
+/// Matches the demonstrations by qualified name and detects the renamed tests.
+///
+/// A removed and an added test with the same docstring and the same body are one
+/// renamed test, at the position of the added test.
+fn match_demonstrations(
+    old: Vec<DemonstrationContent>,
+    new: Vec<DemonstrationContent>,
+) -> Vec<DemonstrationChange> {
+    let changes = match_items(old, new, |item| item.name.clone(), is_same_demonstration);
+    let mut removed: Vec<Option<DemonstrationContent>> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Removed(item) => Some(Some(item.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut result = Vec::with_capacity(changes.len());
+    for change in changes {
+        let renamed = match &change {
+            Change::Added(new) => removed.iter_mut().find_map(|slot| {
+                slot.take_if(|old| old.docstring == new.docstring && old.body == new.body)
+            }),
+            _ => None,
+        };
+        let change = match (change, renamed) {
+            (Change::Added(new), Some(old)) => DemonstrationChange {
+                renamed_from: Some(old.name.clone()),
+                change: if is_same_demonstration(&old, &new) {
+                    Change::Unchanged(new)
+                } else {
+                    Change::Changed { old, new }
+                },
+            },
+            (Change::Removed(old), _) => {
+                // A removed test that became a rename is already in the result.
+                if !removed.iter().flatten().any(|item| item.name == old.name) {
+                    continue;
+                }
+                DemonstrationChange {
+                    renamed_from: None,
+                    change: Change::Removed(old),
+                }
+            }
+            (change, _) => DemonstrationChange {
+                renamed_from: None,
+                change,
+            },
+        };
+        result.push(change);
+    }
+    result
+}
+
+/// All poster changes for a matched module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PosterDiff {
+    /// The change to the module docstring.
+    pub overview: Change<String>,
+    /// The changes to the entries, in the new `__all__` order, followed by the removed
+    /// entries.
+    pub entries: Vec<Change<EntryContent>>,
+    /// The change to the order of the matched entries.
+    pub entry_order: OrderChange,
+    /// The change to the test file docstring.
+    pub introduction: Change<String>,
+    /// The changes to the chapters, in the new order, followed by the removed chapters.
+    pub chapters: Vec<Change<ChapterContent>>,
+    /// The changes to the demonstrations, in the new order, followed by the removed
+    /// demonstrations.
+    pub demonstrations: Vec<DemonstrationChange>,
+    /// The change to the order of the matched demonstrations.
+    pub demonstration_order: OrderChange,
+    /// The change to the code outside the demonstrations.
+    pub helper_code: Change<String>,
+}
+
+impl PosterDiff {
+    /// Compares the content of two posters.
+    pub fn new(old: PosterContent, new: PosterContent) -> PosterDiff {
+        let old_entry_names: Vec<String> =
+            old.entries.iter().map(|entry| entry.name.clone()).collect();
+        let entries = match_items(
+            old.entries,
+            new.entries,
+            |entry| entry.name.clone(),
+            |old, new| old.declaration == new.declaration && old.docstring == new.docstring,
+        );
+        let matched_entries: Vec<&str> = entries
+            .iter()
+            .filter(|change| matches!(change, Change::Unchanged(_) | Change::Changed { .. }))
+            .map(|change| change.latest().name.as_str())
+            .collect();
+        let entry_order = compare_order(
+            old_entry_names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| matched_entries.contains(name))
+                .collect(),
+            matched_entries.clone(),
+            entries
+                .iter()
+                .filter(|change| !matches!(change, Change::Removed(_)))
+                .map(|change| change.latest().name.as_str())
+                .collect(),
+        );
+        let chapters = match_items(
+            old.chapters,
+            new.chapters,
+            |chapter| chapter.identity.clone(),
+            |old, new| old.title == new.title && old.introduction == new.introduction,
+        );
+        let old_demonstration_names: Vec<String> = old
+            .demonstrations
+            .iter()
+            .map(|item| item.name.clone())
+            .collect();
+        let demonstrations = match_demonstrations(old.demonstrations, new.demonstrations);
+        // A renamed test is compared under its new name.
+        let new_names: HashMap<&str, &str> = demonstrations
+            .iter()
+            .map(|item| {
+                let new_name = item.change.latest().name.as_str();
+                (item.renamed_from.as_deref().unwrap_or(new_name), new_name)
+            })
+            .collect();
+        let matched_demonstrations: Vec<&str> = demonstrations
+            .iter()
+            .filter(|item| match item.change {
+                Change::Unchanged(_) | Change::Changed { .. } => true,
+                Change::Added(_) => item.renamed_from.is_some(),
+                Change::Removed(_) => false,
+            })
+            .map(|item| item.change.latest().name.as_str())
+            .collect();
+        let demonstration_order = compare_order(
+            old_demonstration_names
+                .iter()
+                .filter_map(|name| new_names.get(name.as_str()).copied())
+                .filter(|name| matched_demonstrations.contains(name))
+                .collect(),
+            matched_demonstrations,
+            demonstrations
+                .iter()
+                .filter(|item| !matches!(item.change, Change::Removed(_)))
+                .map(|item| item.change.latest().name.as_str())
+                .collect(),
+        );
+        PosterDiff {
+            overview: compare_texts(old.overview, new.overview),
+            entries,
+            entry_order,
+            introduction: compare_texts(old.introduction, new.introduction),
+            chapters,
+            demonstrations,
+            demonstration_order,
+            helper_code: compare_texts(old.helper_code, new.helper_code),
+        }
+    }
+
+    /// Returns whether the two posters show the same content.
+    pub fn is_empty(&self) -> bool {
+        self.overview.is_unchanged()
+            && self.entries.iter().all(Change::is_unchanged)
+            && self.entry_order == OrderChange::Unchanged
+            && self.introduction.is_unchanged()
+            && self.chapters.iter().all(Change::is_unchanged)
+            && self
+                .demonstrations
+                .iter()
+                .all(|item| item.renamed_from.is_none() && item.change.is_unchanged())
+            && self.demonstration_order == OrderChange::Unchanged
+            && self.helper_code.is_unchanged()
+    }
+}
+
+/// A change to a module.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModuleChange {
+    /// The module is only in the new revision.
+    Added { new: NewModuleId },
+    /// The module is only in the old revision.
+    Removed { old: OldModuleId },
+    /// The module is in both revisions. The paths differ for a moved module.
+    Matched {
+        old: OldModuleId,
+        new: NewModuleId,
+        poster: Box<PosterDiff>,
+    },
+}
+
+/// The mark for a module in a changed storyline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorylineMark {
+    /// The module is in both revisions at the same module path.
+    Unchanged,
+    /// The module is only in the new revision.
+    Added,
+    /// The module is in both revisions at a different module path.
+    Moved,
+}
+
+/// A module in a changed storyline, with its mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorylineEntry {
+    /// The module.
+    pub module: NewModuleId,
+    /// The mark.
+    pub mark: StorylineMark,
+}
+
+/// The new storyline for a package whose storyline changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorylineChange {
+    /// The package.
+    pub package: NewModuleId,
+    /// The modules in the new storyline.
+    pub entries: Vec<StorylineEntry>,
+    /// The modules that were in the old storyline and are not in the new revision.
+    pub removed: Vec<OldModuleId>,
+}
+
+/// The poster changes between two revisions of a project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectDiff {
+    /// The packages whose storyline changed, along the new storyline.
+    pub storylines: Vec<StorylineChange>,
+    /// The changed modules along the new storyline. A removed module is at its position
+    /// in the old storyline.
+    pub modules: Vec<ModuleChange>,
+}
+
+/// The modules that are in both revisions, in both directions.
+struct ModuleMatching {
+    /// The new module for each old module.
+    old_to_new: Vec<Option<NewModuleId>>,
+    /// The old module for each new module.
+    new_to_old: Vec<Option<OldModuleId>>,
+}
+
+/// Matches the modules of two revisions by file path, with the renames from git.
+fn match_modules(
+    old: &ProjectIndex,
+    new: &ProjectIndex,
+    renames: &[(String, String)],
+) -> ModuleMatching {
+    let renames: HashMap<&str, &str> = renames
+        .iter()
+        .map(|(old_path, new_path)| (old_path.as_str(), new_path.as_str()))
+        .collect();
+    let mut matching = ModuleMatching {
+        old_to_new: vec![None; old.module_count()],
+        new_to_old: vec![None; new.module_count()],
+    };
+    for module in old.module_ids() {
+        let path = old.module_file(module);
+        let new_path = renames.get(path).copied().unwrap_or(path);
+        let Some(new_module) = new.layout.find_module_file(new_path).map(to_module_id) else {
+            continue;
+        };
+        if matching.new_to_old[new_module.index()].is_none() {
+            matching.old_to_new[module.index()] = Some(NewModuleId(new_module));
+            matching.new_to_old[new_module.index()] = Some(OldModuleId(module));
+        }
+    }
+    matching
+}
+
+/// Returns the modules along the storyline, with each package before its contents.
+fn walk_storyline(index: &ProjectIndex) -> Vec<ModuleId> {
+    let mut order = Vec::with_capacity(index.module_count());
+    let mut stack = vec![index.top_package()];
+    while let Some(module) = stack.pop() {
+        order.push(module);
+        stack.extend(
+            index
+                .contents(module)
+                .iter()
+                .rev()
+                .map(|entry| entry.module),
+        );
+    }
+    order
+}
+
+/// Returns whether the source module or the test file of a module is selected.
+fn is_selected(index: &ProjectIndex, module: ModuleId, selection: &CheckSelection) -> bool {
+    let test_file = index.test_file(module);
+    selection.contains(index.module_file(module))
+        || test_file
+            .is_some_and(|test_file| selection.contains(&index.layout.test_files[test_file].path))
+}
+
+/// Returns the storyline change for a package, or `None` if its storyline is the same.
+fn compare_storyline(
+    old: &ProjectIndex,
+    new: &ProjectIndex,
+    matching: &ModuleMatching,
+    package: (OldModuleId, NewModuleId),
+) -> Option<StorylineChange> {
+    let (old_package, new_package) = package;
+    let mut entries = Vec::new();
+    for entry in new.contents(new_package.0) {
+        let mark = match matching.new_to_old[entry.module.index()] {
+            None => StorylineMark::Added,
+            Some(old_module) if old.module_path(old_module.0) != new.module_path(entry.module) => {
+                StorylineMark::Moved
+            }
+            Some(_) => StorylineMark::Unchanged,
+        };
+        entries.push(StorylineEntry {
+            module: NewModuleId(entry.module),
+            mark,
+        });
+    }
+    let mut removed = Vec::new();
+    let mut matched_old = Vec::new();
+    for entry in old.contents(old_package.0) {
+        match matching.old_to_new[entry.module.index()] {
+            None => removed.push(OldModuleId(entry.module)),
+            Some(new_module) => matched_old.push(new_module),
+        }
+    }
+    let matched_new: Vec<NewModuleId> = entries
+        .iter()
+        .filter(|entry| entry.mark != StorylineMark::Added)
+        .map(|entry| entry.module)
+        .collect();
+    let is_same = removed.is_empty()
+        && matched_old == matched_new
+        && entries
+            .iter()
+            .all(|entry| entry.mark == StorylineMark::Unchanged);
+    (!is_same).then_some(StorylineChange {
+        package: new_package,
+        entries,
+        removed,
+    })
+}
+
+/// Compares the posters and the storylines of two revisions.
+///
+/// The output contains only the modules whose source module or test file is in
+/// `selection`, in either revision.
+pub fn create_project_diff(
+    old: &mut RevisionProject,
+    new: &mut RevisionProject,
+    renames: &[(String, String)],
+    selection: &CheckSelection,
+) -> Result<ProjectDiff, ProjectError> {
+    let matching = match_modules(&old.project.index, &new.project.index, renames);
+    let old_walk = walk_storyline(&old.project.index);
+    let new_walk = walk_storyline(&new.project.index);
+    // Each removed module follows the nearest matched module before it in the old
+    // storyline, so it appears at its old position.
+    let mut removed_after: HashMap<Option<NewModuleId>, Vec<OldModuleId>> = HashMap::new();
+    let mut anchor = None;
+    for &module in &old_walk {
+        match matching.old_to_new[module.index()] {
+            Some(new_module) => anchor = Some(new_module),
+            None if is_selected(&old.project.index, module, selection) => {
+                removed_after
+                    .entry(anchor)
+                    .or_default()
+                    .push(OldModuleId(module));
+            }
+            None => {}
+        }
+    }
+    let mut diff = ProjectDiff {
+        storylines: Vec::new(),
+        modules: Vec::new(),
+    };
+    let removed_modules = |anchor| {
+        removed_after
+            .get(&anchor)
+            .into_iter()
+            .flatten()
+            .map(|old| ModuleChange::Removed { old: *old })
+    };
+    diff.modules.extend(removed_modules(None));
+    for &module in &new_walk {
+        let new_module = NewModuleId(module);
+        let old_module = matching.new_to_old[module.index()];
+        let is_selected = is_selected(&new.project.index, module, selection)
+            || old_module
+                .is_some_and(|old_module| is_selected(&old.project.index, old_module.0, selection));
+        if is_selected {
+            match old_module {
+                None => diff.modules.push(ModuleChange::Added { new: new_module }),
+                Some(old_module) => {
+                    old.parse_module(old_module.0)?;
+                    new.parse_module(module)?;
+                    let poster = PosterDiff::new(
+                        create_poster_content(&old.project, old_module.0),
+                        create_poster_content(&new.project, module),
+                    );
+                    let is_moved = old.project.index.module_path(old_module.0)
+                        != new.project.index.module_path(module);
+                    if is_moved || !poster.is_empty() {
+                        diff.modules.push(ModuleChange::Matched {
+                            old: old_module,
+                            new: new_module,
+                            poster: Box::new(poster),
+                        });
+                    }
+                    let storyline = compare_storyline(
+                        &old.project.index,
+                        &new.project.index,
+                        &matching,
+                        (old_module, new_module),
+                    );
+                    diff.storylines.extend(storyline);
+                }
+            }
+        }
+        diff.modules.extend(removed_modules(Some(new_module)));
+    }
+    Ok(diff)
+}
+
+/// A line in a line diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine<'t> {
+    /// A line in both texts.
+    Equal(&'t str),
+    /// A line only in the old text.
+    Deleted(&'t str),
+    /// A line only in the new text.
+    Inserted(&'t str),
+}
+
+/// Returns the line diff for two texts, with each line without its line break.
+///
+/// The comparison ignores the line breaks, so a line that ends in `\r\n` equals the
+/// same line that ends in `\n`. A git checkout on Windows can have `\r\n` in the
+/// working tree and `\n` in the commits.
+pub fn create_line_diff<'t>(old: &'t str, new: &'t str) -> Vec<DiffLine<'t>> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let mut lines = Vec::new();
+    for operation in similar::capture_diff_slices(Algorithm::Myers, &old_lines, &new_lines) {
+        let (tag, old_range, new_range) = operation.as_tag_tuple();
+        let old_part = &old_lines[old_range];
+        let new_part = &new_lines[new_range];
+        if tag == DiffTag::Equal {
+            lines.extend(old_part.iter().map(|line| DiffLine::Equal(line)));
+        } else {
+            lines.extend(old_part.iter().map(|line| DiffLine::Deleted(line)));
+            lines.extend(new_part.iter().map(|line| DiffLine::Inserted(line)));
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{DiffOptions, print_diff};
+    use crate::git::testing::{commit_all, create_repository, write_files};
+    use crate::project::testing::DEMO_FILES;
+
+    /// Returns the error from `load_revisions` for the project in `directory`.
+    fn load_error(
+        directory: &Path,
+        range: &RevisionRange,
+        override_file: Option<(&Path, String)>,
+    ) -> String {
+        let options = RevisionOptions {
+            current_directory: directory,
+            uses_cache: false,
+            range,
+            override_file,
+        };
+        load_revisions(options).err().unwrap().to_string()
+    }
+
+    #[test]
+    fn standard_input_needs_the_working_tree() {
+        let directory = create_repository(DEMO_FILES);
+        let range = RevisionRange::parse(Some("HEAD..HEAD"));
+        let override_file = Some((Path::new("src/demo/tokens.py"), String::new()));
+        let message = load_error(directory.path(), &range, override_file);
+        assert!(message.contains("`--stdin-filename`"), "{message}");
+    }
+
+    #[test]
+    fn an_unknown_revision_is_an_error() {
+        let directory = create_repository(DEMO_FILES);
+        let range = RevisionRange::parse(Some("unknown"));
+        let message = load_error(directory.path(), &range, None);
+        assert!(message.contains("unknown"), "{message}");
+    }
+
+    #[test]
+    fn a_commit_without_pyproject_toml_is_an_error() {
+        let directory = create_repository(&DEMO_FILES[1..]);
+        write_files(directory.path(), &DEMO_FILES[..1]);
+        commit_all(directory.path(), "Add the settings");
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let message = load_error(directory.path(), &range, None);
+        assert!(message.ends_with("in the commit"), "{message}");
+    }
+
+    #[test]
+    fn standard_input_must_have_a_path_in_the_project() {
+        let directory = create_repository(DEMO_FILES);
+        let range = RevisionRange::parse(None);
+        let override_file = Some((Path::new("../outside.py"), String::new()));
+        let message = load_error(directory.path(), &range, override_file);
+        assert!(message.contains("is not in the project"), "{message}");
+    }
+
+    #[test]
+    fn standard_input_replaces_a_file_in_the_working_tree() {
+        let directory = create_repository(DEMO_FILES);
+        let range = RevisionRange::parse(None);
+        let text = "\"\"\"Splits text into words.\"\"\"\n";
+        let options = DiffOptions {
+            revisions: RevisionOptions {
+                current_directory: directory.path(),
+                uses_cache: true,
+                range: &range,
+                override_file: Some((Path::new("src/demo/tokens.py"), text.to_owned())),
+            },
+            paths: &[],
+        };
+        let mut output = Vec::new();
+        print_diff(&mut output, options).unwrap();
+        let markdown = String::from_utf8(output).unwrap();
+        assert!(
+            markdown.contains("\n+Splits text into words.\n"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn line_diffs_ignore_the_line_breaks() {
+        let lines = create_line_diff("a\r\nb\r\n", "a\nc\n");
+        let expected = vec![
+            DiffLine::Equal("a"),
+            DiffLine::Deleted("b"),
+            DiffLine::Inserted("c"),
+        ];
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn repeated_keys_match_in_order() {
+        let changes = match_items(
+            vec![("a", 1), ("b", 2), ("a", 3)],
+            vec![("a", 1), ("a", 4), ("c", 5)],
+            |item| item.0,
+            |old, new| old.1 == new.1,
+        );
+        let expected = vec![
+            Change::Unchanged(("a", 1)),
+            Change::Changed {
+                old: ("a", 3),
+                new: ("a", 4),
+            },
+            Change::Added(("c", 5)),
+            Change::Removed(("b", 2)),
+        ];
+        assert_eq!(changes, expected);
+    }
+}

@@ -5,6 +5,7 @@ Usage: presmod [OPTIONS] [TARGET] [COMMAND]
 Commands:
   show     Shows the poster for a module, as markdown or in the browser
   check    Prints the rule violations. The exit status is 1 if an error is found
+  diff     Prints the poster changes between two revisions, as `git diff` selects them
   explain  Prints a rule as markdown, or a list of all rules without a code
 
 Arguments:
