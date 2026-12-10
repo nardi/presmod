@@ -1,0 +1,172 @@
+# Contributing to presmod
+
+This document contains the rules for changes to `presmod` and the steps for tests,
+benchmarks and releases. [README.md](README.md) describes the convention and the
+commands.
+
+## Repository layout
+
+| Path | Content |
+| --- | --- |
+| `crates/presmod/` | The Rust crate, with the library and the `presmod` binary. |
+| `crates/presmod/tests/` | The integration tests, which run the binary on the projects in `tests/fixtures/` and compare the output with `tests/snapshots/`. |
+| `crates/presmod/benches/targets.rs` | The benchmark for the performance targets. |
+| `editors/vscode/` | The VS Code extension, in TypeScript. |
+| `pyproject.toml` | The maturin configuration for the PyPI package, which contains only the binary. |
+| `.github/workflows/` | The CI workflow and the release workflow. |
+
+`rust-toolchain.toml` sets the Rust version, and rustup installs it on the first `cargo`
+command. The extension needs Node.js 22.
+
+## Code rules
+
+These rules apply to all Rust code in the crate:
+
+- Performance is a requirement. `presmod check` runs after each save in VS Code, and
+  `presmod show` runs for each preview update. [Performance
+  targets](#performance-targets) gives the limits.
+- The code contains no `dyn Trait`. Alternatives are enums, and shared behavior is
+  generic functions.
+- The poster types borrow string slices from the source text and contain no copies. A
+  module is identified by a `ModuleId`, not by a path string.
+- The renderers take a generic writer, `W: std::fmt::Write` or `W: std::io::Write`, and
+  write directly into the destination without intermediate strings.
+- When the absence of a value has a meaning, an enum names that meaning. For example,
+  `InterfaceSection` has the variants `Undeclared`, `NotLiteral` and `Declared`.
+  `Option` is only for an absence without another meaning.
+- Each Rust module starts with a `//!` comment that says what the module contains and
+  why it is a separate module. Each module except `lib.rs` and `main.rs` has a
+  `#[cfg(test)] mod tests` block for its own unit tests.
+
+`cargo fmt` formats the code, and `cargo clippy --all-targets -- -D warnings` must pass.
+
+## Prose rules
+
+These rules apply to documentation, comments, docstrings, messages and commit messages:
+
+- Write in the style of ASD-STE100 (Simplified Technical English). Use one idea in each
+  sentence and no contractions or idioms.
+- Do not use em dashes or semicolons. Write a new sentence in their place.
+- Put a comment on its own line above the code, as a full sentence. Do not put a comment
+  at the end of a line.
+- Put code names in backticks, also in commit messages.
+- Write headings as noun phrases, for example "Rule levels" and not "Setting rule
+  levels".
+- Use the exact technical term, and use one term for each concept.
+- Describe what the code does. Do not describe how the code was developed.
+- Wrap markdown paragraphs at 88 characters with a tool, not by hand.
+
+Give each type and variable a noun phrase as its name, and each function a verb phrase.
+Do not abbreviate names. Give each function a doc comment that says what it does.
+
+## Tests and coverage
+
+`cargo test` runs the unit tests and the integration tests. The integration tests copy
+each fixture to a temporary directory, so they do not change the repository. To update
+the snapshot files after an intended change in the output, run the tests with
+`PRESMOD_UPDATE_SNAPSHOTS=1`, and review the changes in `tests/snapshots/` before the
+commit.
+
+Every line in the crate must be executed by at least one test. The CI workflow checks
+this on Linux, macOS and Windows with this command:
+
+```sh
+cargo llvm-cov --fail-uncovered-lines 0 --show-missing-lines
+```
+
+The command fails and lists each line that no test executes. Code for one platform, such
+as the `pm.cmd` alias on Windows, is compiled only on that platform, so each platform
+checks its own code.
+
+The workflow does not use `--fail-under-lines 100`. That option compares the line
+percentage in the summary, and the summary counts each compiled copy of a function
+separately. A generic function has one copy for each type, and a function in the library
+has one copy in the unit tests and one in the binary that the integration tests run. For
+each function, the summary uses the copy that executes the most lines, not the union of
+all copies. The summary therefore reports missed lines when each line is executed by
+some copy. `--fail-uncovered-lines 0` merges the copies for each line.
+
+A line that is difficult for a test to reach is a reason to change the code. These cases
+are common:
+
+- A `write!` call over several lines has its `)?;` on a separate line, which is executed
+  only when the write returns an error. Test the error paths with
+  `testing::assert_write_errors_are_returned`, which calls a render function with a
+  `FailingWriter` that fails at each write in turn.
+- When an `if let` without `else` always matches in the tests, its closing `}` counts as
+  uncovered. Add a test for the other case, or use a `match` or `expect` that states why
+  the other case cannot occur.
+- Test code is also measured. A `panic!` in a `let ... else` or in a `match` arm of a
+  test is never executed when the test passes. Use `unwrap`, `assert_eq!` or
+  `assert!(matches!(...))` in its place.
+
+## Performance targets
+
+`cargo bench --bench targets` creates a project with 134 Python files, about 800 kB, and
+runs the release binary on it with a warm cache. The targets are 100 ms for `presmod
+check` and 50 ms for one poster. The benchmark prints the median of 21 runs and fails
+when a target is not met. The CI workflow runs it for each pull request and each push to
+`main`.
+
+## Ruff parser updates
+
+The parser crates `ruff_python_parser`, `ruff_python_ast` and `ruff_text_size` are
+internal Ruff components without a stable API. Astral publishes them on crates.io about
+once a week, and a release can raise the minimum Rust version. `Cargo.toml` pins an
+exact version, as in `ruff_python_parser = "=0.0.22"`. Update the three crates together
+in a separate commit. If the new version needs a newer Rust version, update
+`rust-toolchain.toml` and `rust-version` in the same commit.
+
+## VS Code extension
+
+Run these commands in `editors/vscode/`:
+
+| Command | Result |
+| --- | --- |
+| `npm ci` | Installs the dependencies from `package-lock.json`. |
+| `npm run check` | Checks the types with `tsc`. |
+| `npm test` | Runs the unit tests in `test/` with the Node.js test runner. |
+| `npm run build` | Bundles the extension into `out/extension.cjs` with esbuild. |
+
+The unit tests cover the modules that do not import `vscode`. To try the extension, open
+`editors/vscode/` in VS Code and press F5. The launch configuration builds the extension
+and starts it in a second VS Code window. Set `presmod.path` to a local build, such as
+`target/release/presmod`, so that the extension does not download a binary.
+
+## Commit messages
+
+Use the Conventional Commits format with one of the types `feat`, `fix`, `refactor`,
+`test`, `perf`, `ci`, `deps`, `docs` or `chore`, and no scope. Start the summary with a
+capital letter. Keep the body to about 50 words. Each commit contains one change that
+can be reviewed on its own.
+
+## Release process
+
+The crate, the PyPI package and the extension have one version. The extension downloads
+the binary from the GitHub release with its own version, so the versions must be equal.
+To release a version:
+
+1. Set the version in `crates/presmod/Cargo.toml` and in `editors/vscode/package.json`.
+   Run `cargo check` to update `Cargo.lock`, and commit the change.
+2. Create a GitHub release with the tag `vX.Y.Z` for that commit.
+
+The release workflow starts when the release is published. It compares the tag with both
+versions and stops when they differ. It then builds these packages:
+
+- A wheel for each platform and a source distribution, which it publishes on PyPI.
+- An archive with the binary for each platform and the file `SHA256SUMS`, which it
+  uploads to the GitHub release.
+- An extension package for each VS Code platform, with the binary for that platform, and
+  a universal package without a binary. It publishes them on the Visual Studio
+  Marketplace and on Open VSX after the archives are uploaded.
+
+A manual run of the workflow builds all packages and stores them as workflow artifacts,
+but it publishes nothing.
+
+The workflow needs this configuration in the repository and in the package registries:
+
+- A trusted publisher on PyPI for the project `presmod`, with the workflow `release.yml`
+  and the environment `pypi`. The repository has an environment with the same name.
+- The repository secret `VSCE_PAT`, an Azure DevOps token with the scope "Marketplace
+  (Manage)" for the publisher `nardi`.
+- The repository secret `OVSX_PAT`, an Open VSX access token for the namespace `nardi`.
