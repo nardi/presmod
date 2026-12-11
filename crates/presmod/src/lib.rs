@@ -47,6 +47,7 @@ pub mod index;
 pub mod interface;
 pub mod layout;
 pub mod markdown;
+pub mod poster_comparison;
 pub mod posters;
 pub mod project;
 pub mod references;
