@@ -1,5 +1,7 @@
 # presmod
 
+[![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
+
 The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a Python package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review.
 
 The convention sets guidelines around how a module should be documented, how it should be tested, and how it should relate to other modules. If these are followed, a module (or package) can be effectively summarized into a document called a *poster*, which introduces the module, presents its public interface, and demonstrates its behavior. The hoped-for side effect is that the compilation of this poster as one document encourages developers to tie description, interface and tests together into a *storyline* that provides a better way for an unfamiliar reader to familiarize themselves with the code.

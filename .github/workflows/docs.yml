@@ -1,0 +1,67 @@
+name: Docs
+
+# Each push to `main` builds the API documentation with rustdoc and deploys it to
+# GitHub Pages.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Only one deployment runs at a time. A new push waits for the running deployment.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # The repository uses SHA-256 object names, which `actions/checkout` does not
+      # support. This step fetches the commit for the run into a SHA-256 repository.
+      - name: Check out the repository
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          credentials="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraHeader="Authorization: basic $credentials" \
+            fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      # The workflow runs only on `main`, so each run can save the cache.
+      - uses: Swatinem/rust-cache@v2
+      # The documentation contains the private items, because the crate is a command
+      # line tool and its readers are contributors. A broken intra-doc link fails the
+      # build.
+      - run: cargo doc --no-deps --lib --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The root page of the site redirects to the crate documentation.
+      - run: |
+          printf '<meta http-equiv="refresh" content="0; url=presmod/index.html">\n' \
+            > target/doc/index.html
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: target/doc
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

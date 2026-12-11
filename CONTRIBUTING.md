@@ -13,7 +13,7 @@ commands.
 | `crates/presmod/benches/targets.rs` | The benchmark for the performance targets. |
 | `editors/vscode/` | The VS Code extension, in TypeScript. |
 | `pyproject.toml` | The maturin configuration for the PyPI package, which contains only the binary. |
-| `.github/workflows/` | The CI workflow and the release workflow. |
+| `.github/workflows/` | The CI workflow, the release workflow and the workflow that deploys the API documentation to GitHub Pages. |
 
 `rust-toolchain.toml` sets the Rust version, and rustup installs it on the first `cargo`
 command. The extension needs Node.js 22.
@@ -130,6 +130,19 @@ Use the Conventional Commits format with one of the types `feat`, `fix`, `refact
 `test`, `perf`, `ci`, `deps`, `docs` or `chore`, and no scope. Start the summary with a
 capital letter. Keep the body to about 50 words. Each commit contains one change that
 can be reviewed on its own.
+
+## API documentation
+
+The API documentation contains the private items, because the readers are contributors.
+This command builds it and opens it in the browser:
+
+```sh
+cargo doc --no-deps --lib --document-private-items --open
+```
+
+The docs workflow builds the same documentation for each push to `main` and deploys it
+to GitHub Pages. A rustdoc warning, such as a broken intra-doc link, fails the workflow.
+The deployment needs the Pages source "GitHub Actions" in the repository settings.
 
 ## Release process
 
