@@ -24,5 +24,4 @@ Repository = "https://github.com/nardi/presmod"
 
 [tool.maturin]
 bindings = "bin"
-profile = "dist"
 manifest-path = "crates/presmod/Cargo.toml"

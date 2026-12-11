@@ -85,14 +85,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - *checkout
-      # The `dist` profile in `pyproject.toml` applies to the build. sccache stores the
+      # maturin builds with the `release` profile in `Cargo.toml`. sccache stores the
       # compiled dependencies in the GitHub Actions cache, also for the builds in a
       # manylinux container.
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
-          args: --locked --out dist
+          args: --release --locked --out dist
           sccache: true
       # The release archive contains the binary from the wheel, so each target is
       # compiled one time.
