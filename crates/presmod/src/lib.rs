@@ -8,22 +8,22 @@
 //! command line entry point. The library exists so that the unit tests and the
 //! integration tests can call the modules directly.
 //!
-//! [`PM001`]: checks::Rule::MissingModuleDocstring
-//! [`PM002`]: checks::Rule::MissingAll
-//! [`PM003`]: checks::Rule::NonLiteralAll
-//! [`PM004`]: checks::Rule::UnresolvedAllName
-//! [`PM005`]: checks::Rule::MissingTestFile
-//! [`PM006`]: checks::Rule::OrphanTestFile
-//! [`PM007`]: checks::Rule::SharedTestFile
-//! [`PM008`]: checks::Rule::MissingTestFileDocstring
-//! [`PM009`]: checks::Rule::MissingTestDocstring
-//! [`PM010`]: checks::Rule::GeneratedTitle
-//! [`PM011`]: checks::Rule::NestedTestClass
-//! [`PM012`]: checks::Rule::UndemonstratedName
-//! [`PM013`]: checks::Rule::UnresolvedReference
-//! [`PM014`]: checks::Rule::ImportCycle
-//! [`PM015`]: checks::Rule::UncoveredName
-//! [`PM016`]: checks::Rule::EscapedMath
+//! [`PM001`]: rules::Rule::MissingModuleDocstring
+//! [`PM002`]: rules::Rule::MissingAll
+//! [`PM003`]: rules::Rule::NonLiteralAll
+//! [`PM004`]: rules::Rule::UnresolvedAllName
+//! [`PM005`]: rules::Rule::MissingTestFile
+//! [`PM006`]: rules::Rule::OrphanTestFile
+//! [`PM007`]: rules::Rule::SharedTestFile
+//! [`PM008`]: rules::Rule::MissingTestFileDocstring
+//! [`PM009`]: rules::Rule::MissingTestDocstring
+//! [`PM010`]: rules::Rule::GeneratedTitle
+//! [`PM011`]: rules::Rule::NestedTestClass
+//! [`PM012`]: rules::Rule::UndemonstratedName
+//! [`PM013`]: rules::Rule::UnresolvedReference
+//! [`PM014`]: rules::Rule::ImportCycle
+//! [`PM015`]: rules::Rule::UncoveredName
+//! [`PM016`]: rules::Rule::EscapedMath
 
 pub mod aliases;
 pub mod cache;

@@ -12,7 +12,7 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextLen, TextSize};
 
-use crate::checks::{Rule, ViolationFile, ViolationLocation, ViolationSink};
+use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{read_body_docstring, string_statement};
 use crate::imports::ImportSummary;
 use crate::index::{ModuleId, NameTarget, ProjectIndex, is_test_class_name, is_test_function_name};
@@ -20,6 +20,7 @@ use crate::posters::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
     DemonstrationsSection, IndentedCode, Numbering, PosterTestFile, TestFileItem,
 };
+use crate::rules::Rule;
 use crate::sources::SourceFile;
 use crate::titles::{GeneratedTitleReason, Title, select_title};
 
@@ -413,8 +414,8 @@ pub fn find_demonstrated_names<'i>(
 
 #[cfg(test)]
 mod tests {
-    use crate::checks::Rule;
     use crate::project::testing::{DEMO_FILES, render_markdown_poster};
+    use crate::rules::Rule;
 
     /// Returns the markdown poster for `demo.tokens` with `test_file` as its test file.
     fn render_with_test_file(test_file: &str) -> (String, Vec<(Rule, Option<String>)>) {

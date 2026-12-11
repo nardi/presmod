@@ -131,6 +131,13 @@ Use the Conventional Commits format with one of the types `feat`, `fix`, `refact
 capital letter. Keep the body to about 50 words. Each commit contains one change that
 can be reviewed on its own.
 
+## Rule definitions
+
+Each rule is an entry in the `define_rules!` call in `rules.rs`. The entry contains the
+code, the name and the texts that `presmod explain` prints. The macro creates the `Rule`
+variant with a doc comment from the same texts. `Rule::default_level` in `checks.rs`
+contains the default level for each rule.
+
 ## API documentation
 
 The API documentation contains the private items, because the readers are contributors.

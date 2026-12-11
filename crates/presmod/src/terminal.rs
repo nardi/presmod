@@ -341,9 +341,10 @@ impl Drop for Spinner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::{Rule, ViolationFile, ViolationLocation};
+    use crate::checks::{ViolationFile, ViolationLocation};
     use crate::index::to_module_id;
     use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
     use crate::testing::FailingWriter;
     use anstream::ColorChoice;
 

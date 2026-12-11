@@ -639,11 +639,11 @@ pub fn write_error_page_html<W: Write>(output: &mut W, message: &str) -> fmt::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::Rule;
     use crate::checks::ViolationSink;
     use crate::markdown::write_poster_markdown;
     use crate::posters::{PosterInputs, create_poster};
     use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
     use crate::settings::RuleLevels;
     use crate::testing::assert_write_errors_are_returned;
 

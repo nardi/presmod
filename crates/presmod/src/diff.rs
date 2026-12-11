@@ -14,7 +14,7 @@ use similar::{Algorithm, DiffTag};
 
 use crate::cache::Cache;
 use crate::checks::{
-    CheckSelection, Rule, RuleViolation, Severity, ViolationFile, ViolationSink, check_project,
+    CheckSelection, RuleViolation, Severity, ViolationFile, ViolationSink, check_project,
     select_checked_modules,
 };
 use crate::code_changes::{CodeChange, DemonstrationSources, SourceRevision, create_code_changes};
@@ -30,6 +30,7 @@ use crate::posters::{
     PosterInputs, TestFileItem, create_poster,
 };
 use crate::project::{DiskReader, FileReader, Project, ProjectError};
+use crate::rules::Rule;
 use crate::settings::{
     PROJECT_FILE_NAME, RuleLevels, SettingsError, find_project_root, parse_settings,
     read_lint_table, read_project_file,

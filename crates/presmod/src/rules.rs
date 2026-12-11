@@ -1,12 +1,12 @@
-//! Contains the text for each rule and the agent instructions, which `presmod explain`
-//! and `presmod -h --agent` print.
+//! Contains `Rule`, the rules of the convention with their text, and the agent
+//! instructions, which `presmod explain` and `presmod -h --agent` print.
 //!
 //! The agent instructions contain one line for each rule, from the same text as
 //! `presmod explain`. The instructions therefore always match the installed version.
 
 use std::fmt::{self, Write};
 
-use crate::checks::{Rule, RuleLevel, Severity};
+use crate::checks::{RuleLevel, Severity};
 
 /// The text that explains one rule.
 pub struct RuleText {
@@ -25,9 +25,57 @@ pub fn describe_rule(rule: Rule) -> &'static RuleText {
     &RULE_TEXTS[rule.index()]
 }
 
-/// The text for each rule, in the order of the rule codes.
-static RULE_TEXTS: [RuleText; Rule::COUNT] = [
-    RuleText {
+/// Defines `Rule`, with a doc comment for each variant from its rule text, and the rule
+/// texts in `RULE_TEXTS`.
+///
+/// The doc comments and `presmod explain` contain the same text, so the two cannot differ.
+macro_rules! define_rules {
+    ($($variant:ident {
+        code: $code:literal,
+        name: $name:literal,
+        summary: $summary:literal,
+        explanation: $explanation:literal,
+        fix: $fix:literal $(,)?
+    }),* $(,)?) => {
+        /// A rule of the convention.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub enum Rule {
+            $(
+                #[doc = concat!(
+                    "`", $code, "` `", $name, "`: ", $summary,
+                    "\n\n# Explanation\n\n", $explanation, "\n\n# Fix\n\n", $fix
+                )]
+                $variant,
+            )*
+        }
+
+        impl Rule {
+            /// The number of rules.
+            pub const COUNT: usize = [$($code),*].len();
+
+            /// All rules, in the order of their codes.
+            pub const ALL: [Rule; Rule::COUNT] = [$(Rule::$variant),*];
+
+            /// Returns the rule code, such as `PM001`.
+            pub fn code(self) -> &'static str {
+                const CODES: [&str; Rule::COUNT] = [$($code),*];
+                CODES[self.index()]
+            }
+        }
+
+        /// The text for each rule, in the order of the rule codes.
+        static RULE_TEXTS: [RuleText; Rule::COUNT] = [$(RuleText {
+            name: $name,
+            summary: $summary,
+            explanation: $explanation,
+            fix: $fix,
+        }),*];
+    };
+}
+
+define_rules! {
+    MissingModuleDocstring {
+        code: "PM001",
         name: "missing-module-docstring",
         summary: "A source module has no module docstring.",
         explanation: "The module docstring is the overview on the poster. Its first paragraph is also the \
@@ -35,14 +83,16 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Add a docstring at the top of the module. Start with one sentence that says what the module \
               contains, such as `\"\"\"Contains `tokenize`, which splits text into tokens.\"\"\"`.",
     },
-    RuleText {
+    MissingAll {
+        code: "PM002",
         name: "missing-all",
         summary: "A source module has no `__all__`.",
         explanation: "`__all__` is the public interface of the module. The poster shows an entry for each \
                       name in `__all__`, in the same order. A module without public names has the value `[]`.",
         fix: "Add `__all__ = [\"name\", ...]` after the imports, with the names that other modules use.",
     },
-    RuleText {
+    NonLiteralAll {
+        code: "PM003",
         name: "non-literal-all",
         summary: "A source module assigns a value to `__all__` that is not a list or tuple with only \
                   string literals.",
@@ -51,7 +101,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       change with `+=` or `extend`, is not visible.",
         fix: "Write the names as string literals in one list, such as `__all__ = [\"parse\", \"tokenize\"]`.",
     },
-    RuleText {
+    UnresolvedAllName {
+        code: "PM004",
         name: "unresolved-all-name",
         summary: "`__all__` contains a name that the module does not define or import.",
         explanation: "A name in `__all__` that the module does not define or import causes an error in \
@@ -59,7 +110,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Remove the name from `__all__`, or define or import it in the module. Check the spelling of \
               the name.",
     },
-    RuleText {
+    MissingTestFile {
+        code: "PM005",
         name: "missing-test-file",
         summary: "A source module has a defined name in `__all__` and no test file. A name that the module \
                   only re-exports does not count.",
@@ -69,7 +121,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Create the test file at the expected path. Add a module docstring and one test for each \
               behavior that a reader must know.",
     },
-    RuleText {
+    OrphanTestFile {
+        code: "PM006",
         name: "orphan-test-file",
         summary: "A test file has no source module.",
         explanation: "A test file maps to the source module with the same name, in the mirrored location \
@@ -79,7 +132,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
               and `tests/demo/test_tokens.py`. Exclude the file in `[tool.presmod.lint]` if it is not a \
               test file for one module, such as an integration test.",
     },
-    RuleText {
+    SharedTestFile {
+        code: "PM007",
         name: "shared-test-file",
         summary: "Two source modules map to the same test file name.",
         explanation: "The modules `_tokens.py` and `tokens.py` both map to `test_tokens.py`, because the test \
@@ -87,7 +141,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       one poster, so neither poster has demonstrations.",
         fix: "Rename one of the modules.",
     },
-    RuleText {
+    MissingTestFileDocstring {
+        code: "PM008",
         name: "missing-test-file-docstring",
         summary: "A test file has no module docstring.",
         explanation: "The docstring of the test file is the introduction to the demonstrations on the \
@@ -95,7 +150,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Add a docstring that says what the demonstrations show, such as \
               `\"\"\"Demonstrations for `tokenize`.\"\"\"`.",
     },
-    RuleText {
+    MissingTestDocstring {
+        code: "PM009",
         name: "missing-test-docstring",
         summary: "A test function or test class has no docstring.",
         explanation: "The first docstring paragraph is the title of the demonstration or the chapter. \
@@ -104,7 +160,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Add a docstring that starts with one sentence that says what the test shows, such as \
               `\"\"\"Empty input returns no tokens.\"\"\"`.",
     },
-    RuleText {
+    GeneratedTitle {
+        code: "PM010",
         name: "generated-title",
         summary: "The first docstring paragraph for a test function or test class is not one sentence.",
         explanation: "The title of a demonstration is the first docstring paragraph when it is one sentence. \
@@ -112,14 +169,16 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       the paragraph becomes the description.",
         fix: "Start the docstring with one sentence, and put the details in the next paragraphs.",
     },
-    RuleText {
+    NestedTestClass {
+        code: "PM011",
         name: "nested-test-class",
         summary: "A test file contains a nested test class.",
         explanation: "A test class is a chapter on the poster, and a chapter cannot contain another chapter. \
                       The poster shows the nested class as code.",
         fix: "Move the nested test class to the module level of the test file.",
     },
-    RuleText {
+    UndemonstratedName {
+        code: "PM012",
         name: "undemonstrated-name",
         summary: "A defined name in `__all__` has no demonstration that refers to it.",
         explanation: "Each interface entry links to the demonstrations that refer to the name. A \
@@ -127,7 +186,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       the module or from a package that re-exports it.",
         fix: "Add a test that uses the name, or use the name in an existing test.",
     },
-    RuleText {
+    UnresolvedReference {
+        code: "PM013",
         name: "unresolved-reference",
         summary: "A reference link label or code span does not resolve.",
         explanation: "A docstring can refer to a name with a reference link, such as `[parse][]`, or with a \
@@ -135,7 +195,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       poster shows the link only when the name resolves.",
         fix: "Correct the name, or write the path from the top-level package.",
     },
-    RuleText {
+    ImportCycle {
+        code: "PM014",
         name: "import-cycle",
         summary: "Modules in one package form an import cycle that the removal steps do not remove.",
         explanation: "The storyline orders the modules in a package so that each module comes after the \
@@ -146,7 +207,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
         fix: "Move the shared code into a new module that both modules import, or move one import into the \
               function that uses it.",
     },
-    RuleText {
+    UncoveredName {
+        code: "PM015",
         name: "uncovered-name",
         summary: "No test in the module's own test file executes a defined name in `__all__`. This check \
                   needs a coverage report.",
@@ -155,7 +217,8 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       Only the tests in the module's own test file count.",
         fix: "Add a test to the module's own test file that calls the name.",
     },
-    RuleText {
+    EscapedMath {
+        code: "PM016",
         name: "escaped-math",
         summary: "A docstring that is not a raw string contains math with a control character from an \
                   escape sequence, such as `\\f` in `\\frac`.",
@@ -164,7 +227,23 @@ static RULE_TEXTS: [RuleText; Rule::COUNT] = [
                       LaTeX command.",
         fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
     },
-];
+}
+
+impl Rule {
+    /// Returns the position of the rule in `Rule::ALL`.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Returns the rule with the code `code`, if a rule has this code.
+    ///
+    /// The comparison ignores the letter case, so `pm001` is also a code.
+    pub fn from_code(code: &str) -> Option<Rule> {
+        Rule::ALL
+            .into_iter()
+            .find(|rule| rule.code().eq_ignore_ascii_case(code))
+    }
+}
 
 /// Writes a rule level as a word.
 fn write_level<W: Write>(output: &mut W, level: RuleLevel) -> fmt::Result {

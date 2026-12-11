@@ -19,7 +19,7 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::aliases::AliasError;
 use crate::cache::{Cache, RenderedKind};
 use crate::checks::{
-    CheckSelection, Rule, RuleLevel, Severity, ViolationSink, check_project, is_checked,
+    CheckSelection, RuleLevel, Severity, ViolationSink, check_project, is_checked,
     select_checked_modules,
 };
 use crate::coverage::{CoverageError, CoverageReport};
@@ -37,6 +37,7 @@ use crate::layout::{LayoutError, ProjectFile, relative_project_path, walk_projec
 use crate::markdown::write_poster_markdown;
 use crate::posters::{Poster, PosterInputs, create_poster};
 use crate::project::{DiskReader, Project, ProjectError};
+use crate::rules::Rule;
 use crate::rules::{write_rule_explanation, write_rule_list};
 use crate::settings::{SettingsError, load_settings};
 use crate::terminal::{

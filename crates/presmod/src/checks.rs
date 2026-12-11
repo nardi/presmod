@@ -1,5 +1,6 @@
-//! Contains `Rule`, `Severity`, `RuleLevel` and `RuleViolation`, the types for the rules of
-//! the convention, and `check_project`, which finds the rule violations in a project.
+//! Contains `Severity`, `RuleLevel` and `RuleViolation`, the types for the rule
+//! violations, the default level for each `Rule`, and `check_project`, which finds the rule
+//! violations in a project.
 //!
 //! The rules themselves are applied where the data is created: the interface rules in
 //! `interface.rs`, the test file rules in `demonstrations.rs` and so on. This module
@@ -14,92 +15,10 @@ use crate::index::{ModuleId, ProjectIndex, TestFileState};
 use crate::markdown::write_poster_markdown;
 use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
+use crate::rules::Rule;
 use crate::settings::{RuleLevels, SettingsError};
 
-/// A rule of the convention. The code of each variant is in its doc comment.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Rule {
-    /// `PM001`
-    MissingModuleDocstring,
-    /// `PM002`
-    MissingAll,
-    /// `PM003`
-    NonLiteralAll,
-    /// `PM004`
-    UnresolvedAllName,
-    /// `PM005`
-    MissingTestFile,
-    /// `PM006`
-    OrphanTestFile,
-    /// `PM007`
-    SharedTestFile,
-    /// `PM008`
-    MissingTestFileDocstring,
-    /// `PM009`
-    MissingTestDocstring,
-    /// `PM010`
-    GeneratedTitle,
-    /// `PM011`
-    NestedTestClass,
-    /// `PM012`
-    UndemonstratedName,
-    /// `PM013`
-    UnresolvedReference,
-    /// `PM014`
-    ImportCycle,
-    /// `PM015`
-    UncoveredName,
-    /// `PM016`
-    EscapedMath,
-}
-
 impl Rule {
-    /// The number of rules.
-    pub const COUNT: usize = 16;
-
-    /// All rules, in the order of their codes.
-    pub const ALL: [Rule; Rule::COUNT] = [
-        Rule::MissingModuleDocstring,
-        Rule::MissingAll,
-        Rule::NonLiteralAll,
-        Rule::UnresolvedAllName,
-        Rule::MissingTestFile,
-        Rule::OrphanTestFile,
-        Rule::SharedTestFile,
-        Rule::MissingTestFileDocstring,
-        Rule::MissingTestDocstring,
-        Rule::GeneratedTitle,
-        Rule::NestedTestClass,
-        Rule::UndemonstratedName,
-        Rule::UnresolvedReference,
-        Rule::ImportCycle,
-        Rule::UncoveredName,
-        Rule::EscapedMath,
-    ];
-
-    /// Returns the position of the rule in `Rule::ALL`.
-    pub fn index(self) -> usize {
-        self as usize
-    }
-
-    /// Returns the rule code, such as `PM001`.
-    pub fn code(self) -> &'static str {
-        const CODES: [&str; Rule::COUNT] = [
-            "PM001", "PM002", "PM003", "PM004", "PM005", "PM006", "PM007", "PM008", "PM009",
-            "PM010", "PM011", "PM012", "PM013", "PM014", "PM015", "PM016",
-        ];
-        CODES[self.index()]
-    }
-
-    /// Returns the rule with the code `code`, if a rule has this code.
-    ///
-    /// The comparison ignores the letter case, so `pm001` is also a code.
-    pub fn from_code(code: &str) -> Option<Rule> {
-        Rule::ALL
-            .into_iter()
-            .find(|rule| rule.code().eq_ignore_ascii_case(code))
-    }
-
     /// Returns the level of the rule when `pyproject.toml` does not set one.
     pub fn default_level(self) -> RuleLevel {
         match self {

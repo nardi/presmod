@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::checks::{Rule, ViolationFile, ViolationLocation, ViolationSink};
+use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{
     Docstring, StringKind, write_cleaned_docstring, write_collapsed_whitespace,
 };
@@ -26,6 +26,7 @@ use crate::posters::{
 use crate::references::{
     ReferenceNamespace, ReferenceResolution, ReferenceResolver, is_dotted_path,
 };
+use crate::rules::Rule;
 use crate::titles::{TitleSource, write_title};
 
 /// The largest line length for a signature on one line, as in the Ruff formatter.
@@ -1200,8 +1201,8 @@ pub fn write_poster_markdown<'a, W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use crate::checks::Rule;
     use crate::project::testing::{DEMO_FILES, render_markdown_poster};
+    use crate::rules::Rule;
 
     /// Returns the markdown poster for `module_path` in the demo project, with `extra`
     /// added or replacing the files with its paths.

@@ -236,7 +236,8 @@ pub mod testing {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::checks::{Rule, ViolationSink};
+    use crate::checks::ViolationSink;
+    use crate::rules::Rule;
     use crate::settings::parse_settings;
 
     /// A small project in the mirrored layout, which several test modules use.

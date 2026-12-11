@@ -14,7 +14,7 @@ use ruff_python_parser::parse_string_annotation;
 use ruff_text_size::Ranged;
 use serde::{Deserialize, Serialize};
 
-use crate::checks::{Rule, ViolationFile, ViolationLocation, ViolationSink};
+use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{Docstring, read_body_docstring, read_docstring, string_statement};
 use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
@@ -22,6 +22,7 @@ use crate::posters::{
     CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
     Signature, SignatureParameter,
 };
+use crate::rules::Rule;
 use crate::sources::SourceFile;
 
 /// A name in `__all__`, with the line on which it is written.

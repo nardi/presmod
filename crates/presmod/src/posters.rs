@@ -9,12 +9,13 @@
 use ruff_python_ast::Stmt;
 use ruff_text_size::TextRange;
 
-use crate::checks::{Rule, RuleLevel, ViolationFile, ViolationLocation, ViolationSink};
+use crate::checks::{RuleLevel, ViolationFile, ViolationLocation, ViolationSink};
 use crate::coverage::{CoverageReport, LineCoverage};
 use crate::demonstrations::{create_demonstrations_section, find_demonstrated_names};
 use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ContentsEntry, ModuleId, ProjectIndex, TestFileState};
 use crate::interface::create_interface_section;
+use crate::rules::Rule;
 use crate::settings::RuleLevels;
 use crate::sources::SourceFile;
 use crate::titles::Title;
