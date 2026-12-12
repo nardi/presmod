@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef, StringLiteral};
 use ruff_python_parser::parse_string_annotation;
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextSize};
 use serde::{Deserialize, Serialize};
 
 use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
@@ -172,6 +172,15 @@ impl<'a> DefinitionNode<'a> {
         }
     }
 
+    /// Returns the offset where the defined name starts, after the decorators.
+    pub fn name_start(&self) -> TextSize {
+        match self.statement {
+            DefinitionStatement::Class(class) => class.name.range().start(),
+            DefinitionStatement::Function(function) => function.name.range().start(),
+            DefinitionStatement::Attribute { statement, .. } => statement.range().start(),
+        }
+    }
+
     /// Returns the range from the first decorator, or from the statement if it has none.
     pub fn full_range(&self) -> ruff_text_size::TextRange {
         let decorators = match self.statement {
@@ -188,11 +197,22 @@ impl<'a> DefinitionNode<'a> {
 
 /// Returns the names that the module-level statements define, in source order.
 ///
-/// The search includes the bodies of `if`, `try` and `with` statements at module level.
-/// For a name with several definitions, the result contains the first one. An `@overload`
-/// definition does not count when a function definition without `@overload` has the
-/// same name, because that definition contains the implementation and its docstring.
+/// For a name with several definitions, the result contains the first one. The other
+/// rules are those of `collect_all_definitions`.
 pub fn collect_definitions(statements: &[Stmt]) -> Vec<DefinitionNode<'_>> {
+    let mut definitions = collect_all_definitions(statements);
+    let mut seen = HashSet::new();
+    definitions.retain(|definition: &DefinitionNode<'_>| seen.insert(definition.name));
+    definitions
+}
+
+/// Returns all definitions in the module-level statements, in source order.
+///
+/// The search includes the bodies of `if`, `try` and `with` statements at module level.
+/// An `@overload` definition does not count when a function definition without
+/// `@overload` has the same name, because that definition contains the implementation
+/// and its docstring.
+fn collect_all_definitions(statements: &[Stmt]) -> Vec<DefinitionNode<'_>> {
     let mut definitions = Vec::new();
     collect_body_definitions(statements, &mut definitions);
     let implemented: HashSet<&str> = definitions
@@ -204,8 +224,6 @@ pub fn collect_definitions(statements: &[Stmt]) -> Vec<DefinitionNode<'_>> {
         !matches!(definition.statement, DefinitionStatement::Function(function) if is_overload(function))
             || !implemented.contains(definition.name)
     });
-    let mut seen = HashSet::new();
-    definitions.retain(|definition: &DefinitionNode<'_>| seen.insert(definition.name));
     definitions
 }
 
@@ -662,7 +680,8 @@ fn find_external_import<'a>(
     })
 }
 
-/// Creates the public interface section for a module and reports `PM002` to `PM004`.
+/// Creates the public interface section for a module and reports `PM002` to `PM004` and
+/// `PM018`.
 ///
 /// The entries for defined names have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
@@ -691,6 +710,7 @@ pub fn create_interface_section<'a>(
         AllNames::Declared(names) => names,
     };
     let definitions = collect_definitions(source.statements());
+    let all_definitions = collect_all_definitions(source.statements());
     let entries = names
         .iter()
         .map(|entry| {
@@ -700,7 +720,22 @@ pub fn create_interface_section<'a>(
                 .find(|definition| definition.name == name)
             {
                 Some(node) => {
-                    EntryOrigin::Definition(create_definition(index, module, source, node))
+                    // `PM018` checks the last definition, because it is the value
+                    // that the name has after an import.
+                    let last_node = all_definitions
+                        .iter()
+                        .rfind(|definition| definition.name == name)
+                        .unwrap_or(node);
+                    if last_node.docstring(source).is_none() {
+                        sink.report(
+                            Rule::MissingEntryDocstring,
+                            file,
+                            ViolationLocation::Line(source.line_number(last_node.name_start())),
+                            Some(name.into()),
+                        );
+                    }
+                    let definition = create_definition(index, module, source, node);
+                    EntryOrigin::Definition(definition)
                 }
                 None => match index.resolve_attribute(module, name, 0) {
                     NameTarget::Definition {
@@ -795,5 +830,26 @@ mod tests {
             markdown.contains("```python\ndef tokenize(text: str) -> list[str]\n```"),
             "{markdown}"
         );
+    }
+
+    /// Returns the `PM018` subjects for `demo.tokens` with the module source `text`.
+    fn find_missing_docstrings(text: &str) -> Vec<String> {
+        let mut files = DEMO_FILES.to_vec();
+        files.retain(|(path, _)| *path != "src/demo/tokens.py");
+        files.push(("src/demo/tokens.py", text));
+        let (_, violations) = render_markdown_poster(&files, "demo.tokens");
+        violations
+            .into_iter()
+            .filter(|(rule, _)| *rule == Rule::MissingEntryDocstring)
+            .filter_map(|(_, subject)| subject)
+            .collect()
+    }
+
+    #[test]
+    fn entries_without_a_docstring_are_reported() {
+        let missing = find_missing_docstrings(
+            "\"\"\"Doc.\"\"\"\n\nfrom typing import overload\n\nfrom demo.parse import parse\n\n__all__ = [\"tokenize\", \"Kind\", \"LIMIT\", \"WIDTH\", \"parse\", \"Fallback\"]\n\n\n@overload\ndef tokenize(text: str) -> list[str]: ...\n\n\ndef tokenize(text):\n    \"\"\"Doc.\"\"\"\n\n\nclass Kind:\n    pass\n\n\nLIMIT = 1\n\"\"\"The limit.\"\"\"\n\nWIDTH = 2\n\n\nclass Fallback:\n    \"\"\"Doc.\"\"\"\n\n\nFallback = None\n",
+        );
+        assert_eq!(missing, ["Kind", "WIDTH", "Fallback"]);
     }
 }

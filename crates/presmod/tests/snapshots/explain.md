@@ -16,3 +16,8 @@
 | `PM014` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | error |
 | `PM015` | `uncovered-name` | No test in the module's own test file executes a defined name in `__all__`. This check needs a coverage report. | warning |
 | `PM016` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | error |
+| `PM017` | `multi-sentence-summary` | The first paragraph of the module docstring of a source module is not one sentence. | warning |
+| `PM018` | `missing-entry-docstring` | A defined name in `__all__` has no docstring. | warning |
+| `PM019` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | warning |
+| `PM020` | `downward-import` | A module imports a module whose parent package is not its own package or one of its ancestors. | error |
+| `PM021` | `hidden-name-import` | A project import takes a name that is not in the `__all__` of the module that it imports from. | error |

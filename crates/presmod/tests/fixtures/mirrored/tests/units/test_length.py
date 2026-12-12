@@ -1,6 +1,6 @@
 """How `meters` converts a length."""
 
-from calc.units import meters
+from calc.units._length import meters
 
 
 def test_feet():

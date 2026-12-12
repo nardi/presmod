@@ -13,8 +13,9 @@ use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextLen, TextSize};
 
 use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
+use crate::definition_order::report_late_definitions;
 use crate::docstrings::{read_body_docstring, string_statement};
-use crate::imports::ImportSummary;
+use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, NameTarget, ProjectIndex, is_test_class_name, is_test_function_name};
 use crate::posters::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
@@ -243,7 +244,8 @@ impl<'a> TestFileReader<'a, '_> {
     }
 }
 
-/// Creates the demonstrations section for a test file and reports `PM008` to `PM011`.
+/// Creates the demonstrations section for a test file and reports `PM008` to `PM011` and
+/// `PM019`.
 pub fn create_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,
@@ -252,6 +254,7 @@ pub fn create_demonstrations_section<'a>(
     let file = ViolationFile::TestFile {
         test_file: test_file.index,
     };
+    report_late_definitions(source, file, sink);
     let mut reader = TestFileReader { source, file, sink };
     let statements = source.statements();
     let introduction = read_body_docstring(source, statements);
@@ -343,16 +346,23 @@ struct ReferenceCollector<'i, 'r> {
 
 impl<'i> ReferenceCollector<'i, '_> {
     /// Returns the target of a name or attribute expression and records each definition
-    /// in the module that the expression or a prefix of it resolves to.
+    /// in the module that the expression or a prefix of it takes from the module itself.
     fn resolve_expression(&mut self, expression: &Expr) -> Option<NameTarget<'i>> {
-        let target = match expression {
+        let (target, is_direct) = match expression {
             Expr::Name(name) => {
-                self.index
-                    .resolve_import_binding(self.imports, name.id.as_str(), 0)?
+                let name = name.id.as_str();
+                let target = self.index.resolve_import_binding(self.imports, name, 0)?;
+                (target, self.is_imported_from_module(name))
             }
             Expr::Attribute(attribute) => {
                 let value = self.resolve_expression(&attribute.value)?;
-                self.index.resolve_member(value, attribute.attr.as_str())
+                let target = self.index.resolve_member(value, attribute.attr.as_str());
+                let is_direct = value == NameTarget::Module(self.module)
+                    && self
+                        .index
+                        .find_definition(self.module, attribute.attr.as_str())
+                        .is_some();
+                (target, is_direct)
             }
             // The base of an attribute chain, such as a call, can contain other references.
             _ => {
@@ -361,12 +371,38 @@ impl<'i> ReferenceCollector<'i, '_> {
             }
         };
         if let NameTarget::Definition { module, name } = target
+            && is_direct
             && module == self.module
             && !self.names.contains(&name)
         {
             self.names.push(name);
         }
         Some(target)
+    }
+
+    /// Returns whether the test file binds `name` with an import from the module itself,
+    /// as in `from demo.tokens import tokenize`, and not through a package that re-exports
+    /// it.
+    fn is_imported_from_module(&self, name: &str) -> bool {
+        let module_path = self.index.module_path(self.module);
+        // A later import replaces an earlier one, so the search starts at the end.
+        let binding = self
+            .imports
+            .iter()
+            .rev()
+            .map(|import| &import.binding)
+            .find(|binding| binding.bound_name() == Some(name));
+        match binding {
+            Some(ImportBinding::Name {
+                module,
+                name: imported,
+                ..
+            }) => module == module_path && self.index.find_definition(self.module, imported).is_some(),
+            Some(_) => false,
+            None => self.imports.iter().any(|import| {
+                matches!(&import.binding, ImportBinding::Star { module } if module == module_path)
+            }),
+        }
     }
 }
 
@@ -385,7 +421,8 @@ impl<'b> Visitor<'b> for ReferenceCollector<'_, '_> {
 /// the demonstration order.
 ///
 /// A demonstration refers to a definition when its body contains a name or attribute
-/// expression that resolves to it through the imports in the test file.
+/// expression that resolves to it through an import from the module itself. An import
+/// through a package that re-exports the definition does not count.
 pub fn find_demonstrated_names<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
@@ -471,5 +508,34 @@ mod tests {
             "\"\"\"Doc.\"\"\"\n# About the test.\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert True\n",
         );
         assert!(!markdown.contains("About the test"), "{markdown}");
+    }
+
+    #[test]
+    fn only_imports_from_the_module_itself_are_demonstrations() {
+        let undemonstrated = |test_file: &str| {
+            let (_, violations) = render_with_test_file(test_file);
+            violations
+                .into_iter()
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .count()
+        };
+        assert_eq!(
+            undemonstrated(
+                "\"\"\"Doc.\"\"\"\n\nfrom demo import tokenize\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert tokenize(\"a\")\n"
+            ),
+            1
+        );
+        assert_eq!(
+            undemonstrated(
+                "\"\"\"Doc.\"\"\"\n\nimport demo\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert demo.tokenize(\"a\")\n"
+            ),
+            1
+        );
+        assert_eq!(
+            undemonstrated(
+                "\"\"\"Doc.\"\"\"\n\nfrom demo import tokens\nfrom demo.tokens import *\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert tokens.tokenize(\"a\")\n\n\ndef test_b():\n    \"\"\"B.\"\"\"\n    assert tokenize(\"a\")\n"
+            ),
+            0
+        );
     }
 }

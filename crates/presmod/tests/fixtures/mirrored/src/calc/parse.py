@@ -25,11 +25,11 @@ class Node:
 
     def evaluate(self) -> Value:
         """Returns the value of the subtree."""
-        from .evaluate import apply_operator
+        from calc import evaluate as evaluation
 
         if self.left is None or self.right is None:
             return int(self.token.text)
-        return apply_operator(self.token.text, self.left.evaluate(), self.right.evaluate())
+        return evaluation.apply_operator(self.token.text, self.left.evaluate(), self.right.evaluate())
 
 
 def parse(text: str) -> Node:

@@ -58,13 +58,11 @@ pub struct ReferenceResolver<'i> {
 impl<'i> ReferenceResolver<'i> {
     /// Returns the resolution for the label of a reference link.
     ///
-    /// A label with a leading dot is relative to the package that contains the poster
-    /// module. Another label is an absolute path, or a name in the namespace.
+    /// A label is an absolute path, or a name in the namespace. A label with a leading
+    /// dot does not resolve, so that each label is a full path as mkdocstrings expects.
     pub fn resolve_label(&self, label: &str) -> ReferenceResolution<'i> {
         let label = label.trim();
-        // A label with only dots refers to a package, as in `from .. import name`.
-        let is_package_label = !label.is_empty() && label.trim_start_matches('.').is_empty();
-        if !is_dotted_path(label) && !is_package_label {
+        if !is_dotted_path(label) || label.starts_with('.') {
             return ReferenceResolution::Unresolved;
         }
         let target = self.resolve_path(label, true);
@@ -161,9 +159,6 @@ impl<'i> ReferenceResolver<'i> {
                 Some((parent, _)) => package = parent,
                 None => return NameTarget::Unresolved,
             }
-        }
-        if rest.is_empty() {
-            return self.index.resolve_absolute_path(package);
         }
         self.index
             .resolve_absolute_path(&format!("{package}.{rest}"))
@@ -325,8 +320,8 @@ mod tests {
             "demo.tokens.md"
         );
         assert_eq!(
-            destination(&parse, parse.resolve_label(".tokens.tokenize")),
-            "demo.tokens.md#tokenize"
+            parse.resolve_label(".tokens.tokenize"),
+            ReferenceResolution::Unresolved
         );
         // In `demo`, the name `parse` is the imported function. A dotted path that names
         // a module still resolves to the module.
@@ -346,7 +341,7 @@ mod tests {
             destination(&tokens, tokens.resolve_label("demo.tokenize")),
             "#tokenize"
         );
-        assert_eq!(destination(&tokens, tokens.resolve_label(".")), "demo.md");
+        assert_eq!(tokens.resolve_label("."), ReferenceResolution::Unresolved);
         assert_eq!(
             destination(&tokens, tokens.resolve_label("demo.tokens.test_words")),
             "#test_words"
@@ -461,8 +456,12 @@ mod tests {
         let project = load_memory_project(&files);
         let inner = resolver(&project.index, "demo.sub.inner", None);
         assert_eq!(
-            destination(&inner, inner.resolve_label("..tokens.tokenize")),
+            destination(&inner, inner.resolve_code_span("..tokens.tokenize")),
             "demo.tokens.md#tokenize"
+        );
+        assert_eq!(
+            inner.resolve_code_span("...tokens"),
+            ReferenceResolution::Unresolved
         );
     }
 }

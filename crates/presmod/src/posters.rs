@@ -12,7 +12,7 @@ use ruff_text_size::TextRange;
 use crate::checks::{RuleLevel, ViolationFile, ViolationLocation, ViolationSink};
 use crate::coverage::{CoverageReport, LineCoverage};
 use crate::demonstrations::{create_demonstrations_section, find_demonstrated_names};
-use crate::docstrings::{Docstring, read_body_docstring};
+use crate::docstrings::{Docstring, is_one_sentence, read_body_docstring};
 use crate::index::{ContentsEntry, ModuleId, ProjectIndex, TestFileState};
 use crate::interface::create_interface_section;
 use crate::rules::Rule;
@@ -382,13 +382,20 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
     } = *inputs;
     let file = ViolationFile::SourceModule { module };
     let overview = read_body_docstring(source, source.statements());
-    if overview.is_none() {
-        sink.report(
+    match &overview {
+        None => sink.report(
             Rule::MissingModuleDocstring,
             file,
             ViolationLocation::File,
             None,
-        );
+        ),
+        Some(docstring) if !is_one_sentence(docstring.split_first_paragraph().0) => sink.report(
+            Rule::MultiSentenceSummary,
+            file,
+            ViolationLocation::Line(docstring.line),
+            None,
+        ),
+        Some(_) => {}
     }
     let test_file = index
         .test_file(module)
@@ -584,5 +591,33 @@ mod tests {
                 ));
             },
         );
+    }
+
+    #[test]
+    fn a_summary_of_several_sentences_is_reported() {
+        use Rule::{MissingModuleDocstring, MultiSentenceSummary};
+        let rules_for = |text: &str| {
+            let mut files = DEMO_FILES.to_vec();
+            files.retain(|(path, _)| *path != "src/demo/tokens.py");
+            files.push(("src/demo/tokens.py", text));
+            let (_, violations) =
+                crate::project::testing::render_markdown_poster(&files, "demo.tokens");
+            violations
+                .into_iter()
+                .map(|(rule, _)| rule)
+                .filter(|rule| [MultiSentenceSummary, MissingModuleDocstring].contains(rule))
+                .collect::<Vec<Rule>>()
+        };
+        assert_eq!(
+            rules_for("\"\"\"Splits text. Each word is a token.\"\"\"\n\n__all__ = []\n"),
+            [Rule::MultiSentenceSummary]
+        );
+        assert_eq!(
+            rules_for(
+                "\"\"\"Splits text\ninto tokens.\n\nEach word is a token.\"\"\"\n\n__all__ = []\n"
+            ),
+            []
+        );
+        assert_eq!(rules_for("__all__ = []\n"), [Rule::MissingModuleDocstring]);
     }
 }

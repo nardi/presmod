@@ -47,7 +47,7 @@ class Token:
 
 
 def tokenize(text: str, *, start: int = 0) -> list[Token]:
-    """Splits `text` into a list of [`Token`][.Token] objects.
+    """Splits `text` into a list of [`Token`][Token] objects.
 
     `Token.is_operator` tells the operators apart. See `missing_name` and
     [the grammar][calc.grammar] for details.

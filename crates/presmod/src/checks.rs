@@ -11,7 +11,9 @@ use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use crate::coverage::CoverageReport;
+use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
+use crate::interface::AllNames;
 use crate::markdown::write_poster_markdown;
 use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
@@ -27,7 +29,10 @@ impl Rule {
             | Rule::GeneratedTitle
             | Rule::UndemonstratedName
             | Rule::UnresolvedReference
-            | Rule::UncoveredName => RuleLevel::Reported(Severity::Warning),
+            | Rule::UncoveredName
+            | Rule::MultiSentenceSummary
+            | Rule::MissingEntryDocstring
+            | Rule::LateTestDefinition => RuleLevel::Reported(Severity::Warning),
             _ => RuleLevel::Reported(Severity::Error),
         }
     }
@@ -220,8 +225,8 @@ pub fn select_checked_modules(project: &Project, selection: &CheckSelection) -> 
 ///
 /// Each module in `modules` must be parsed. The function creates the poster for each
 /// module and writes its markdown, so that the rules for docstrings are applied as well.
-/// It also reports `PM006` for each test file without a source module and `PM014` for
-/// each module in an import cycle.
+/// It also reports `PM006` for each test file without a source module, `PM014` for each
+/// module in an import cycle, and `PM020` and `PM021` for the imports in each file.
 pub fn check_project<'a>(
     project: &'a Project,
     modules: &[ModuleId],
@@ -289,6 +294,26 @@ pub fn check_project<'a>(
             violations.append(&mut sink.violations);
         }
     }
+    for module in index.module_ids() {
+        let levels = lint.levels_for(index.module_file(module))?;
+        let mut sink = ViolationSink::new(levels, levels);
+        let file = ViolationFile::SourceModule { module };
+        let imports = &index.module(module).summary.imports;
+        report_import_violations(index, module, imports, file, &mut sink);
+        violations.append(&mut sink.violations);
+    }
+    for test_file in 0..index.layout.test_files.len() {
+        // A test file is checked as if it were its source module.
+        let Some(module) = index.test_file_modules(test_file).next() else {
+            continue;
+        };
+        let levels = lint.levels_for(&index.layout.test_files[test_file].path)?;
+        let mut sink = ViolationSink::new(levels, levels);
+        let file = ViolationFile::TestFile { test_file };
+        let imports = &index.test_summaries[test_file].imports;
+        report_import_violations(index, module, imports, file, &mut sink);
+        violations.append(&mut sink.violations);
+    }
     violations.retain(|violation| {
         is_checked(
             project,
@@ -304,6 +329,70 @@ pub fn check_project<'a>(
     });
     violations.dedup();
     Ok(violations)
+}
+
+/// Returns whether the package `ancestor` is the package `package` or contains it.
+fn is_package_or_ancestor(ancestor: &str, package: &str) -> bool {
+    package
+        .strip_prefix(ancestor)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Reports `PM020` and `PM021` for the imports in the file of `module`, or in a test file
+/// for which `module` is the source module.
+///
+/// Only imports of modules in the project count.
+fn report_import_violations<'a>(
+    index: &ProjectIndex,
+    module: ModuleId,
+    imports: &[ImportSummary],
+    file: ViolationFile,
+    sink: &mut ViolationSink<'a>,
+) {
+    let own_package = index.containing_package(module);
+    for import in imports {
+        let location = ViolationLocation::Line(import.line);
+        let target = match &import.binding {
+            ImportBinding::Module { module, .. } | ImportBinding::Star { module } => {
+                index.find_module(module)
+            }
+            ImportBinding::Name {
+                module: imported_module,
+                name,
+                ..
+            } => {
+                let submodule = index.find_module(&format!("{imported_module}.{name}"));
+                let parent = index.find_module(imported_module);
+                if let (None, Some(parent)) = (submodule, parent)
+                    && let AllNames::Declared(_) = &index.module(parent).summary.all_names
+                    && !index.module(parent).summary.all_names.contains(name)
+                {
+                    sink.report(
+                        Rule::HiddenNameImport,
+                        file,
+                        location,
+                        Some(Cow::Owned(format!("{imported_module}.{name}"))),
+                    );
+                }
+                submodule.or(parent)
+            }
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        let target_path = index.module_path(target);
+        // The top-level package has no parent, and every module may import it.
+        if let Some((target_parent, _)) = target_path.rsplit_once('.')
+            && !is_package_or_ancestor(target_parent, own_package)
+        {
+            sink.report(
+                Rule::DownwardImport,
+                file,
+                location,
+                Some(Cow::Owned(target_path.to_owned())),
+            );
+        }
+    }
 }
 
 /// Writes names in backticks as a list, such as `` `a`, `b` and `c` ``.
@@ -399,6 +488,22 @@ pub fn write_violation_message<W: Write>(
             output,
             "The math contains the escape sequence `{subject}`, which Python reads as a control character. Use a raw string."
         ),
+        Rule::MultiSentenceSummary => {
+            output.write_str("The first paragraph of the module docstring is not one sentence.")
+        }
+        Rule::MissingEntryDocstring => write!(output, "`{subject}` has no docstring."),
+        Rule::LateTestDefinition => write!(
+            output,
+            "`{subject}` is used before the file defines it further down."
+        ),
+        Rule::DownwardImport => write!(
+            output,
+            "The import of `{subject}` goes down into a package that does not contain the module."
+        ),
+        Rule::HiddenNameImport => {
+            let (module, name) = subject.rsplit_once('.').unwrap_or(("", subject));
+            write!(output, "`{name}` is not in the `__all__` of `{module}`.")
+        }
     }
 }
 
@@ -486,5 +591,134 @@ mod tests {
             None,
         );
         assert_eq!(sink.violations.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::project::testing::load_memory_project;
+
+    /// Returns the `PM020` and `PM021` violations in a project with the package `pkg`,
+    /// with the rule, the path and the subject for each.
+    fn find_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
+        let mut all_files = vec![("pyproject.toml", "[project]\nname = \"pkg\"\n")];
+        all_files.extend_from_slice(files);
+        let project = load_memory_project(&all_files);
+        let modules: Vec<ModuleId> = project.index.module_ids().collect();
+        let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
+        violations
+            .iter()
+            .filter(|violation| {
+                matches!(
+                    violation.rule,
+                    Rule::DownwardImport | Rule::HiddenNameImport
+                )
+            })
+            .map(|violation| {
+                (
+                    violation.rule,
+                    find_violation_path(&project.index, violation.file).to_owned(),
+                    violation.subject.as_deref().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// A package with a subpackage, a module with a hidden name and a module whose
+    /// `__all__` is not a literal list.
+    const PACKAGE_FILES: &[(&str, &str)] = &[
+        ("src/pkg/__init__.py", "\"\"\"Doc.\"\"\"\n\n__all__ = []\n"),
+        (
+            "src/pkg/sub/__init__.py",
+            "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import shown\n\n__all__ = [\"shown\"]\n",
+        ),
+        (
+            "src/pkg/sub/inner.py",
+            "\"\"\"Doc.\"\"\"\n\n__all__ = [\"shown\"]\n\n\ndef shown():\n    \"\"\"Doc.\"\"\"\n\n\ndef hidden():\n    \"\"\"Doc.\"\"\"\n",
+        ),
+        (
+            "src/pkg/loose.py",
+            "\"\"\"Doc.\"\"\"\n\n__all__ = sorted([\"value\"])\n\nvalue = 1\n",
+        ),
+    ];
+
+    /// Returns the violations for `PACKAGE_FILES`, with `files` added or replaced.
+    fn find_violations_with(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
+        let mut all_files = PACKAGE_FILES.to_vec();
+        all_files.retain(|(path, _)| files.iter().all(|(other, _)| other != path));
+        all_files.extend_from_slice(files);
+        find_import_violations(&all_files)
+    }
+
+    /// Returns an expected `PM020` violation.
+    fn downward(path: &str, subject: &str) -> (Rule, String, String) {
+        (Rule::DownwardImport, path.to_owned(), subject.to_owned())
+    }
+
+    /// Returns an expected `PM021` violation.
+    fn hidden(path: &str, subject: &str) -> (Rule, String, String) {
+        (Rule::HiddenNameImport, path.to_owned(), subject.to_owned())
+    }
+
+    #[test]
+    fn an_init_file_imports_its_own_modules_and_subpackages() {
+        assert_eq!(find_violations_with(&[]), []);
+        let violations = find_violations_with(&[(
+            "src/pkg/__init__.py",
+            "\"\"\"Doc.\"\"\"\n\nimport pkg\nfrom pkg import sub\nfrom pkg.sub import shown\nfrom pkg.sub.inner import shown\n\n__all__ = []\n",
+        )]);
+        assert_eq!(
+            violations,
+            [downward("src/pkg/__init__.py", "pkg.sub.inner")]
+        );
+    }
+
+    #[test]
+    fn imports_in_functions_and_type_checking_blocks_count() {
+        let violations = find_violations_with(&[(
+            "src/pkg/user.py",
+            "\"\"\"Doc.\"\"\"\n\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.sub.inner\n\n__all__ = []\n\n\ndef run():\n    from pkg.sub.inner import *\n    import json\n",
+        )]);
+        assert_eq!(
+            violations,
+            [
+                downward("src/pkg/user.py", "pkg.sub.inner"),
+                downward("src/pkg/user.py", "pkg.sub.inner"),
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_imports_resolve_before_the_check() {
+        let violations = find_violations_with(&[(
+            "src/pkg/user.py",
+            "\"\"\"Doc.\"\"\"\n\nfrom .sub import shown\nfrom .sub.inner import hidden\nfrom .loose import value\n\n__all__ = []\n",
+        )]);
+        assert_eq!(
+            violations,
+            [
+                downward("src/pkg/user.py", "pkg.sub.inner"),
+                hidden("src/pkg/user.py", "pkg.sub.inner.hidden"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_test_file_is_checked_as_its_source_module() {
+        let violations = find_violations_with(&[
+            (
+                "src/pkg/sub/test_inner.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden, shown\nfrom pkg import loose\n",
+            ),
+            (
+                "src/pkg/test_orphan.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden\n",
+            ),
+        ]);
+        assert_eq!(
+            violations,
+            [hidden("src/pkg/sub/test_inner.py", "pkg.sub.inner.hidden")]
+        );
     }
 }

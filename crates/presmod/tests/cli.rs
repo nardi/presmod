@@ -161,6 +161,14 @@ fn sibling_posters_match_the_snapshots() {
 }
 
 #[test]
+fn check_reports_the_summary_docstring_order_and_import_rules() {
+    let directory = copy_fixture("rules");
+    let output = run_presmod(directory.path(), &["-q", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("rules/check.txt", &read_stdout(&output));
+}
+
+#[test]
 fn check_reports_the_rule_violations() {
     let directory = copy_fixture("mirrored");
     let output = run_presmod(directory.path(), &["check"]);

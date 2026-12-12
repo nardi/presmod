@@ -182,9 +182,12 @@ define_rules! {
         name: "undemonstrated-name",
         summary: "A defined name in `__all__` has no demonstration that refers to it.",
         explanation: "Each interface entry links to the demonstrations that refer to the name. A \
-                      demonstration refers to a name when its body uses the name, through an import from \
-                      the module or from a package that re-exports it.",
-        fix: "Add a test that uses the name, or use the name in an existing test.",
+                      demonstration refers to a name when its body uses the name and the test file imports \
+                      the name from the module itself, as in `from demo.tokens import tokenize`. An import \
+                      through a package that re-exports the name, as in `from demo import tokenize`, does \
+                      not count.",
+        fix: "Add a test that uses the name, or use the name in an existing test. Import the name from \
+              the module itself.",
     },
     UnresolvedReference {
         code: "PM013",
@@ -192,7 +195,9 @@ define_rules! {
         summary: "A reference link label or code span does not resolve.",
         explanation: "A docstring can refer to a name with a reference link, such as `[parse][]`, or with a \
                       code span that contains a dotted path in the project, such as `` `demo.parse` ``. The \
-                      poster shows the link only when the name resolves.",
+                      poster shows the link only when the name resolves. A reference link label is a name in \
+                      the namespace of the module or a full dotted path. A label that starts with `.` does \
+                      not resolve.",
         fix: "Correct the name, or write the path from the top-level package.",
     },
     ImportCycle {
@@ -200,10 +205,11 @@ define_rules! {
         name: "import-cycle",
         summary: "Modules in one package form an import cycle that the removal steps do not remove.",
         explanation: "The storyline orders the modules in a package so that each module comes after the \
-                      modules that it imports. An import inside a function, an import in an \
-                      `if TYPE_CHECKING:` block and an import that only the interface uses do not count. \
-                      The modules in a remaining cycle have no order, and Python can fail when it imports \
-                      them.",
+                      modules that it imports. An import inside a function does not count. In a cycle, the \
+                      removal steps first remove each dependency whose imported names the interface \
+                      declarations do not use. Then they remove each dependency whose imports are only in \
+                      an `if TYPE_CHECKING:` block. The modules in a cycle that remains have no order in the \
+                      storyline.",
         fix: "Move the shared code into a new module that both modules import, or move one import into the \
               function that uses it.",
     },
@@ -226,6 +232,68 @@ define_rules! {
                       a backspace. The math on the poster then contains a control character in place of the \
                       LaTeX command.",
         fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
+    },
+    MultiSentenceSummary {
+        code: "PM017",
+        name: "multi-sentence-summary",
+        summary: "The first paragraph of the module docstring of a source module is not one sentence.",
+        explanation: "The first paragraph of the module docstring is the summary of the module. The table \
+                      of contents and the navigation show the summary without the rest of the docstring. A \
+                      paragraph is one sentence when it ends with `.`, `?` or `!` and has no other sentence \
+                      end outside code spans.",
+        fix: "Start the module docstring with one sentence that says what the module contains, and put \
+              the details in the next paragraphs.",
+    },
+    MissingEntryDocstring {
+        code: "PM018",
+        name: "missing-entry-docstring",
+        summary: "A defined name in `__all__` has no docstring.",
+        explanation: "The docstring of a name is the text of its entry on the poster. A class or function \
+                      has its docstring in its body. A module-level attribute has it as a string on the line \
+                      below its assignment. A name that the module only re-exports does not count, because \
+                      its docstring is in the module that defines it.",
+        fix: "Add a docstring that says what the object is and what its purpose is. For an attribute, \
+              add a string on the line below the assignment.",
+    },
+    LateTestDefinition {
+        code: "PM019",
+        name: "late-test-definition",
+        summary: "A test, fixture or helper in a test file uses a module-level name that the file defines \
+                  further down.",
+        explanation: "A test file reads from top to bottom, and its helpers and fixtures are part of the \
+                      demonstrations at their positions in the file. A use is a name in the body, the \
+                      decorators or the default values of a top-level function or class. A parameter of a \
+                      test or fixture is also a use when a module-level fixture has its name. The first \
+                      binding of each module-level name counts.",
+        fix: "Move the definition above the first test, fixture or helper that uses it.",
+    },
+    DownwardImport {
+        code: "PM020",
+        name: "downward-import",
+        summary: "A module imports a module whose parent package is not its own package or one of its \
+                  ancestors.",
+        explanation: "An import goes up or sideways in the package tree, never down into another package. \
+                      Code outside a package then uses only the names that the `__init__.py` file of the \
+                      package re-exports. All project imports count, also imports in \
+                      `if TYPE_CHECKING:` blocks and inside functions. The package of an `__init__.py` file \
+                      is its own package, so it can import its own modules and subpackages. A test file is \
+                      checked as if it were its source module.",
+        fix: "Import the name from the package that contains the module, and re-export the name in the \
+              `__init__.py` file of that package.",
+    },
+    HiddenNameImport {
+        code: "PM021",
+        name: "hidden-name-import",
+        summary: "A project import takes a name that is not in the `__all__` of the module that it imports \
+                  from.",
+        explanation: "`__all__` is the public interface of a module, and an import of another name depends \
+                      on a detail of the module. Only `from m import n` is checked. An import of a \
+                      submodule, as in `from demo import tokens`, and a star import do not violate the rule. \
+                      A module without a literal `__all__` is skipped, because `PM002` or `PM003` reports \
+                      it. A test file also violates the rule when it imports a name from its own source \
+                      module that is not in `__all__`, because a demonstration shows the interface.",
+        fix: "Import a name that is in `__all__`, or add the name to the `__all__` of the module that \
+              defines it.",
     },
 }
 
@@ -310,14 +378,20 @@ and shows a poster for each module.
 
 ## Convention
 
-- Each source module has a module docstring that says what the module contains.
-- Each source module has a literal `__all__`, which is its public interface.
+- Each source module has a module docstring that says what the module contains. The first \
+paragraph of the docstring is one sentence.
+- Each source module has a literal `__all__`, which is its public interface. Each name that \
+the module defines in `__all__` has a docstring.
+- A module imports modules only from its own package and from the packages that contain it. \
+It imports only the names in the `__all__` of a module.
 - Each source module with a defined name in `__all__` has a test file. The test file is in \
 the mirrored location under the test root, or next to the module.
 - Each test has a docstring that starts with one sentence. This sentence is the title of \
 the demonstration on the poster.
 - The order of the tests in the test file tells a storyline. Put the basic use first and \
 the edge cases later. A test class is a chapter.
+- A test file imports each name that it demonstrates from the module that defines it. It \
+defines each helper and fixture above the tests that use it.
 
 ## Workflow
 
@@ -403,7 +477,7 @@ mod tests {
         let mut output = String::new();
         write_rule_list(&mut output).unwrap();
         assert_eq!(output.lines().count(), 2 + Rule::COUNT);
-        assert!(output.contains("| `PM016` | `escaped-math` |"));
+        assert!(output.contains("| `PM021` | `hidden-name-import` |"));
     }
 
     #[test]

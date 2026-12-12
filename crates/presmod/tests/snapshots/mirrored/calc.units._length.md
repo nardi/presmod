@@ -26,7 +26,7 @@ Demonstrated in: [all](#demonstrations)
 How [`meters`](#meters) converts a length.
 
 ```python
-from calc.units import meters
+from calc.units._length import meters
 ```
 
 ### 1. Feet {#test_feet}

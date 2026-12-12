@@ -1,0 +1,5 @@
+src/shop/catalog.py:1: warning[PM017] The first paragraph of the module docstring is not one sentence.
+src/shop/catalog.py:13: warning[PM018] `PRICES` has no docstring.
+src/shop/checkout.py:3: error[PM021] `_discount` is not in the `__all__` of `shop.catalog`.
+src/shop/checkout.py:4: error[PM020] The import of `shop.payments.cards` goes down into a package that does not contain the module.
+src/shop/test_catalog.py:8: warning[PM019] `apple` is used before the file defines it further down.

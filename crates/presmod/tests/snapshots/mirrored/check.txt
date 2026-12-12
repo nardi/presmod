@@ -1,3 +1,8 @@
 src/calc/_tokens.py:53: warning[PM013] The reference `calc.grammar` does not resolve.
 src/calc/registry.py:37: warning[PM012] No demonstration refers to `Operation`.
 src/calc/registry.py:41: warning[PM012] No demonstration refers to `Number`.
+src/calc/registry.py:43: warning[PM018] `Number` has no docstring.
+src/calc/registry.py:49: warning[PM018] `LIMIT` has no docstring.
+src/calc/registry.py:55: warning[PM018] `FIRST` has no docstring.
+src/calc/registry.py:55: warning[PM018] `SECOND` has no docstring.
+src/calc/registry.py:58: warning[PM018] `SUPPRESSED` has no docstring.

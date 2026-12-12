@@ -4,11 +4,13 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ## Convention
 
-- Each source module has a module docstring that says what the module contains.
-- Each source module has a literal `__all__`, which is its public interface.
+- Each source module has a module docstring that says what the module contains. The first paragraph of the docstring is one sentence.
+- Each source module has a literal `__all__`, which is its public interface. Each name that the module defines in `__all__` has a docstring.
+- A module imports modules only from its own package and from the packages that contain it. It imports only the names in the `__all__` of a module.
 - Each source module with a defined name in `__all__` has a test file. The test file is in the mirrored location under the test root, or next to the module.
 - Each test has a docstring that starts with one sentence. This sentence is the title of the demonstration on the poster.
 - The order of the tests in the test file tells a storyline. Put the basic use first and the edge cases later. A test class is a chapter.
+- A test file imports each name that it demonstrates from the module that defines it. It defines each helper and fixture above the tests that use it.
 
 ## Workflow
 
@@ -37,10 +39,15 @@ This project follows the presentable modules convention. `presmod` checks the co
 - `PM009` A test function or test class has no docstring. Fix: Add a docstring that starts with one sentence that says what the test shows, such as `"""Empty input returns no tokens."""`.
 - `PM010` The first docstring paragraph for a test function or test class is not one sentence. Fix: Start the docstring with one sentence, and put the details in the next paragraphs.
 - `PM011` A test file contains a nested test class. Fix: Move the nested test class to the module level of the test file.
-- `PM012` A defined name in `__all__` has no demonstration that refers to it. Fix: Add a test that uses the name, or use the name in an existing test.
+- `PM012` A defined name in `__all__` has no demonstration that refers to it. Fix: Add a test that uses the name, or use the name in an existing test. Import the name from the module itself.
 - `PM013` A reference link label or code span does not resolve. Fix: Correct the name, or write the path from the top-level package.
 - `PM014` Modules in one package form an import cycle that the removal steps do not remove. Fix: Move the shared code into a new module that both modules import, or move one import into the function that uses it.
 - `PM015` No test in the module's own test file executes a defined name in `__all__`. This check needs a coverage report. Fix: Add a test to the module's own test file that calls the name.
 - `PM016` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Fix: Add the prefix `r` to the docstring, as in `r"""..."""`.
+- `PM017` The first paragraph of the module docstring of a source module is not one sentence. Fix: Start the module docstring with one sentence that says what the module contains, and put the details in the next paragraphs.
+- `PM018` A defined name in `__all__` has no docstring. Fix: Add a docstring that says what the object is and what its purpose is. For an attribute, add a string on the line below the assignment.
+- `PM019` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Fix: Move the definition above the first test, fixture or helper that uses it.
+- `PM020` A module imports a module whose parent package is not its own package or one of its ancestors. Fix: Import the name from the package that contains the module, and re-export the name in the `__init__.py` file of that package.
+- `PM021` A project import takes a name that is not in the `__all__` of the module that it imports from. Fix: Import a name that is in `__all__`, or add the name to the `__all__` of the module that defines it.
 
 Run `presmod explain CODE` for the full text of a rule.

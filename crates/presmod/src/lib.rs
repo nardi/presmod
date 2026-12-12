@@ -24,6 +24,11 @@
 //! [`PM014`]: rules::Rule::ImportCycle
 //! [`PM015`]: rules::Rule::UncoveredName
 //! [`PM016`]: rules::Rule::EscapedMath
+//! [`PM017`]: rules::Rule::MultiSentenceSummary
+//! [`PM018`]: rules::Rule::MissingEntryDocstring
+//! [`PM019`]: rules::Rule::LateTestDefinition
+//! [`PM020`]: rules::Rule::DownwardImport
+//! [`PM021`]: rules::Rule::HiddenNameImport
 
 pub mod aliases;
 pub mod cache;
@@ -32,6 +37,7 @@ pub mod cli;
 pub mod code_changes;
 pub mod commands;
 pub mod coverage;
+pub mod definition_order;
 pub mod demonstrations;
 pub mod diff;
 pub mod diff_html;

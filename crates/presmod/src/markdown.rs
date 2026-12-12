@@ -1233,7 +1233,10 @@ mod tests {
         );
         assert_eq!(
             violations,
-            [(Rule::UnresolvedReference, Some("demo.missing".to_owned()))]
+            [
+                (Rule::MissingEntryDocstring, Some("tokenize".to_owned())),
+                (Rule::UnresolvedReference, Some("demo.missing".to_owned()))
+            ]
         );
     }
 

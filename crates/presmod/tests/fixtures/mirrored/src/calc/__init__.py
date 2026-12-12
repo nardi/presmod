@@ -2,7 +2,7 @@
 
 The package splits the text into tokens in [the tokenizer][calc._tokens], builds a
 syntax tree in `parse.py` and computes the value in `evaluate.py`. The subpackage
-[`units`][.units] converts lengths.
+[`units`][calc.units] converts lengths.
 """
 
 from math import pi
