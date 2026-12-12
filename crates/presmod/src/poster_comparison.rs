@@ -384,7 +384,7 @@ fn append_replaced_blocks<'m>(
 
 /// The number of blocks at the start of a poster that form its header: the title and
 /// the paragraph with the module path and the file path.
-const HEADER_BLOCK_COUNT: usize = 2;
+pub const HEADER_BLOCK_COUNT: usize = 2;
 
 /// Compares two poster markdown texts block by block.
 ///

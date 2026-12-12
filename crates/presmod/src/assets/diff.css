@@ -105,6 +105,9 @@ nav .scm {
     color: var(--attention);
 }
 nav li.removed .scm { color: var(--removed); }
+/* The name for a changed module shows whether its poster changed or only its code. */
+nav a.poster-changed { color: var(--attention); }
+nav a.code-changed { color: var(--muted); }
 nav li.removed del { text-decoration-color: var(--removed); }
 nav .revision-range {
     margin: -6px 0 10px 8px;

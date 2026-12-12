@@ -11,8 +11,8 @@ use crate::diff::{DiffLine, create_line_diff};
 use crate::highlighting::{write_escaped_html, write_highlighted_python};
 use crate::html::PosterRenderer;
 use crate::poster_comparison::{
-    BlockKind, BlockRun, MarkdownBlock, TokenRun, compare_posters, compare_tokens, split_heading,
-    split_markdown_blocks,
+    BlockKind, BlockRun, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun, compare_posters,
+    compare_tokens, split_heading, split_markdown_blocks,
 };
 
 /// The stylesheet for the diff pages, which follows the poster stylesheet.
@@ -186,32 +186,54 @@ fn write_block_runs<W: Write>(
     write_block_run(output, &inserted, new_renderer, BlockSide::Inserted)
 }
 
+/// Returns the blocks of a poster as unchanged runs.
+fn create_unchanged_runs(markdown: &str) -> Vec<BlockRun<'_>> {
+    split_markdown_blocks(markdown)
+        .into_iter()
+        .map(BlockRun::Unchanged)
+        .collect()
+}
+
 /// Writes the diff page content for one module as an HTML fragment.
 ///
 /// `old` and `new` are the poster markdown and its renderer for each revision that
-/// contains the module. For an added module, the whole new poster is inserted. For a
-/// removed module, the whole old poster is deleted.
+/// contains the module, and `moved_from` is the old module path of a moved module. An
+/// added or a removed module is the plain poster with a sentence after the header,
+/// such as "The module was added.". A moved module has a sentence in the same place.
 pub fn write_poster_diff_html<W: Write>(
     output: &mut W,
     old: Option<(&str, &PosterRenderer)>,
     new: Option<(&str, &PosterRenderer)>,
+    moved_from: Option<&str>,
 ) -> fmt::Result {
     let empty_renderer = PosterRenderer::without_sources();
     let (old_markdown, old_renderer) = old.unwrap_or(("", &empty_renderer));
     let (new_markdown, new_renderer) = new.unwrap_or(("", &empty_renderer));
     output.write_str("<article class=\"poster diff\">\n")?;
-    let runs = if old.is_some() && new.is_some() {
-        compare_posters(old_markdown, new_markdown)
-    } else {
-        let deleted = split_markdown_blocks(old_markdown)
-            .into_iter()
-            .map(BlockRun::Deleted);
-        let inserted = split_markdown_blocks(new_markdown)
-            .into_iter()
-            .map(BlockRun::Inserted);
-        deleted.chain(inserted).collect()
+    // The renderer for the unchanged blocks is the renderer for the poster that is shown.
+    let (runs, sentence, unchanged_renderer) = match (old, new) {
+        (Some(_), Some(_)) => (
+            compare_posters(old_markdown, new_markdown),
+            moved_from.map(|path| format!("The module was moved from `{path}`.")),
+            new_renderer,
+        ),
+        (_, Some(_)) => (
+            create_unchanged_runs(new_markdown),
+            Some("The module was added.".to_owned()),
+            new_renderer,
+        ),
+        _ => (
+            create_unchanged_runs(old_markdown),
+            Some("The module was removed.".to_owned()),
+            old_renderer,
+        ),
     };
-    write_block_runs(output, &runs, old_renderer, new_renderer)?;
+    let (header, body) = runs.split_at(HEADER_BLOCK_COUNT.min(runs.len()));
+    write_block_runs(output, header, old_renderer, unchanged_renderer)?;
+    if let Some(sentence) = sentence {
+        unchanged_renderer.write_html(output, &sentence)?;
+    }
+    write_block_runs(output, body, old_renderer, unchanged_renderer)?;
     output.write_str("</article>\n")
 }
 
@@ -230,6 +252,7 @@ mod tests {
             &mut output,
             old.map(|markdown| (markdown, &renderer)),
             new.map(|markdown| (markdown, &renderer)),
+            None,
         )
         .unwrap();
         output
@@ -305,17 +328,24 @@ mod tests {
     }
 
     #[test]
-    fn added_and_removed_posters_are_one_block_run() {
-        let added = render_diff(None, Some("# Title\n\nText.\n"));
-        assert!(
-            added.starts_with(
-                "<article class=\"poster diff\">\n<div class=\"diff-block inserted\">"
-            ),
-            "{added}"
-        );
-        assert_eq!(added.matches("diff-block").count(), 1);
-        let removed = render_diff(Some("Text.\n"), None);
-        assert!(removed.contains("diff-block deleted"), "{removed}");
+    fn added_removed_and_moved_posters_have_a_sentence() {
+        let poster = format!("{HEADER}Text.\n");
+        let page = |sentence: &str| {
+            format!(
+                "<article class=\"poster diff\">\n<h1><code>m</code></h1>\n\
+                 <p><code>m</code><br />\n<code>m.py</code></p>\n<p>{sentence}</p>\n\
+                 <p>Text.</p>\n</article>\n"
+            )
+        };
+        let added = render_diff(None, Some(&poster));
+        assert_eq!(added, page("The module was added."));
+        let removed = render_diff(Some(&poster), None);
+        assert_eq!(removed, page("The module was removed."));
+        let renderer = PosterRenderer::without_sources();
+        let mut moved = String::new();
+        let input = Some((poster.as_str(), &renderer));
+        write_poster_diff_html(&mut moved, input, input, Some("old.m")).unwrap();
+        assert_eq!(moved, page("The module was moved from <code>old.m</code>."));
         let unchanged = render_diff(Some("Text.\n"), Some("Text.\n"));
         assert_eq!(
             unchanged,

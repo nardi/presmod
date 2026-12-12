@@ -17,8 +17,8 @@ use crate::diff_html::{DIFF_STYLESHEET, write_poster_diff_html};
 use crate::diff_markdown::write_diff_summary_markdown;
 use crate::git::RevisionRange;
 use crate::html::{
-    NavigationChanges, PageTheme, PosterRenderer, RemovedNavigationEntry, write_navigation,
-    write_page_end, write_page_start,
+    NavigationChange, NavigationChanges, PageTheme, PosterRenderer, RemovedNavigationEntry,
+    write_navigation, write_page_end, write_page_start,
 };
 use crate::index::ModuleId;
 use crate::layout::LayoutError;
@@ -125,8 +125,16 @@ fn write_module_fragment(
     let new_input = new
         .as_ref()
         .map(|(markdown, renderer)| (markdown.as_str(), renderer));
+    let old_path = pair
+        .old
+        .map(|module| revisions.old.project.index.module_path(module.0));
+    let new_path = pair
+        .new
+        .map(|module| revisions.new.project.index.module_path(module.0));
+    // Only a module in both revisions can be moved.
+    let moved_from = old_path.filter(|path| new_path.is_some_and(|new_path| new_path != *path));
     // Writing into a `String` never returns an error.
-    let _ = write_poster_diff_html(output, old_input, new_input);
+    let _ = write_poster_diff_html(output, old_input, new_input, moved_from);
     Ok(())
 }
 
@@ -162,7 +170,7 @@ pub fn write_diff_fragment(
     }
 }
 
-/// Returns the change letters and the removed modules for the navigation column.
+/// Returns the module changes and the removed modules for the navigation column.
 fn create_navigation_changes<'d>(
     loaded: &'d LoadedDiff,
     matching: &ModuleMatching,
@@ -173,20 +181,29 @@ fn create_navigation_changes<'d>(
     let new_index = &loaded.revisions.new.project.index;
     let mut changes = NavigationChanges {
         range: range.to_string(),
-        letters: HashMap::new(),
+        module_changes: HashMap::new(),
         removed: Vec::new(),
         current_removed,
     };
     for change in &loaded.diff.modules {
         match change {
             ModuleChange::Added { new } => {
-                changes.letters.insert(new.0, 'A');
+                let change = NavigationChange {
+                    letter: 'A',
+                    poster_changed: true,
+                };
+                changes.module_changes.insert(new.0, change);
             }
-            ModuleChange::Matched { old, new, .. } => {
+            ModuleChange::Matched {
+                old, new, poster, ..
+            } => {
                 let is_moved = old_index.module_path(old.0) != new_index.module_path(new.0);
-                changes
-                    .letters
-                    .insert(new.0, if is_moved { 'R' } else { 'M' });
+                // The header on the poster for a moved module contains the new path.
+                let change = NavigationChange {
+                    letter: if is_moved { 'R' } else { 'M' },
+                    poster_changed: is_moved || !poster.is_empty(),
+                };
+                changes.module_changes.insert(new.0, change);
             }
             ModuleChange::Removed { old, after } => {
                 // The module appears in the nearest package that contained it in the old

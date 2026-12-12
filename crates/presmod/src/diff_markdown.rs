@@ -19,8 +19,8 @@ use crate::diff::{
 use crate::git::RevisionRange;
 use crate::index::ProjectIndex;
 use crate::poster_comparison::{
-    BlockKind, BlockRun, MarkdownBlock, TokenRun, compare_posters, compare_tokens,
-    measure_heading_level, split_heading, split_markdown_blocks,
+    BlockKind, BlockRun, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun, compare_posters,
+    compare_tokens, measure_heading_level, split_heading, split_markdown_blocks,
 };
 
 /// The inputs for the markdown output of a `ProjectDiff`.
@@ -621,10 +621,6 @@ impl ChangedBlocks {
         })
     }
 }
-
-/// The number of blocks at the start of a poster that form its header: the title and
-/// the paragraph with the module path and the file path.
-const HEADER_BLOCK_COUNT: usize = 2;
 
 /// Returns the blocks of a poster that is only in one revision, with `sentence` after
 /// the header.

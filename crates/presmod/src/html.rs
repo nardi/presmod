@@ -380,12 +380,22 @@ fn write_plain_summary<W: Write>(output: &mut W, summary: &str) -> fmt::Result {
 pub struct NavigationChanges<'d> {
     /// The revisions as the user typed them, such as `main...feature`.
     pub range: String,
-    /// The letter for each changed module in the new revision: `A`, `M` or `R`.
-    pub letters: HashMap<ModuleId, char>,
+    /// The change for each changed module in the new revision.
+    pub module_changes: HashMap<ModuleId, NavigationChange>,
     /// The removed modules, which have the letter `D`.
     pub removed: Vec<RemovedNavigationEntry<'d>>,
     /// The module path in the old revision for the page of a removed module.
     pub current_removed: Option<&'d str>,
+}
+
+/// The change mark for a module that is in the new revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavigationChange {
+    /// The change letter: `A`, `M` or `R`.
+    pub letter: char,
+    /// Whether the poster changed. For a module with the letter `M` or `R`, the name
+    /// has the change color if the poster changed, and is gray if only the code changed.
+    pub poster_changed: bool,
 }
 
 /// A removed module in the navigation column.
@@ -431,8 +441,23 @@ fn write_navigation_link<W: Write>(
     output.write_str("<a href=\"/")?;
     write_escaped_html(output, index.module_path(module))?;
     output.write_char('"')?;
+    let change = changes.and_then(|changes| changes.module_changes.get(&module));
+    let mut classes = Vec::new();
     if current == Some(module) {
-        output.write_str(" class=\"current\" aria-current=\"page\"")?;
+        classes.push("current");
+    }
+    // An added module keeps the default name style.
+    match change {
+        Some(change) if change.letter == 'A' => {}
+        Some(change) if change.poster_changed => classes.push("poster-changed"),
+        Some(_) => classes.push("code-changed"),
+        None => {}
+    }
+    if !classes.is_empty() {
+        write!(output, " class=\"{}\"", classes.join(" "))?;
+    }
+    if current == Some(module) {
+        output.write_str(" aria-current=\"page\"")?;
     }
     if let Some(summary) = &index.module(module).summary.docstring_summary {
         output.write_str(" title=\"")?;
@@ -442,9 +467,8 @@ fn write_navigation_link<W: Write>(
     output.write_char('>')?;
     write_escaped_html(output, index.module_name(module))?;
     output.write_str("</a>")?;
-    let letter = changes.and_then(|changes| changes.letters.get(&module));
-    if let Some(letter) = letter {
-        write_change_letter(output, *letter)?;
+    if let Some(change) = change {
+        write_change_letter(output, change.letter)?;
     }
     Ok(())
 }
@@ -761,6 +785,57 @@ mod tests {
         output.clear();
         write_plain_summary(&mut output, "Uses [the solver].").unwrap();
         assert_eq!(output, "Uses the solver.");
+    }
+
+    #[test]
+    fn changed_module_names_show_whether_the_poster_changed() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let package = index.find_module("demo").unwrap();
+        let tokens = index.find_module("demo.tokens").unwrap();
+        let module_changes = HashMap::from([
+            (
+                package,
+                NavigationChange {
+                    letter: 'A',
+                    poster_changed: true,
+                },
+            ),
+            (
+                tokens,
+                NavigationChange {
+                    letter: 'M',
+                    poster_changed: false,
+                },
+            ),
+        ]);
+        let changes = NavigationChanges {
+            range: "HEAD".to_owned(),
+            module_changes,
+            removed: Vec::new(),
+            current_removed: None,
+        };
+        let mut output = String::new();
+        write_navigation(&mut output, index, Some(tokens), Some(&changes)).unwrap();
+        assert!(
+            output.contains(
+                "<a href=\"/demo.tokens\" class=\"current code-changed\" aria-current=\"page\""
+            ),
+            "{output}"
+        );
+        assert!(output.contains("<a href=\"/demo\" title="), "{output}");
+        let mut output = String::new();
+        let mut changes = changes;
+        changes
+            .module_changes
+            .get_mut(&tokens)
+            .unwrap()
+            .poster_changed = true;
+        write_navigation(&mut output, index, None, Some(&changes)).unwrap();
+        assert!(
+            output.contains("<a href=\"/demo.tokens\" class=\"poster-changed\" title="),
+            "{output}"
+        );
     }
 
     #[test]

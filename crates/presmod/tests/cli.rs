@@ -661,16 +661,13 @@ fn diff_writes_the_diff_pages_as_html() {
     );
     let removed = read_fragment(Some("src/demo/removed.py"));
     assert!(
-        removed.contains("<div class=\"diff-block deleted\">"),
+        removed.contains("<p>The module was removed.</p>"),
         "{removed}"
     );
-    assert!(!removed.contains("diff-block inserted"), "{removed}");
+    assert!(!removed.contains("diff-block"), "{removed}");
     let added = read_fragment(Some("src/demo/added.py"));
-    assert!(
-        added.contains("<div class=\"diff-block inserted\">"),
-        "{added}"
-    );
-    assert!(!added.contains("diff-block deleted"), "{added}");
+    assert!(added.contains("<p>The module was added.</p>"), "{added}");
+    assert!(!added.contains("diff-block"), "{added}");
 }
 
 /// Starts `presmod diff` in server mode and returns the process and the port from the
@@ -713,7 +710,7 @@ fn the_server_shows_the_diff_pages() {
         "{tokens}"
     );
     assert!(
-        tokens.contains("class=\"current\" aria-current=\"page\" title="),
+        tokens.contains("class=\"current poster-changed\" aria-current=\"page\" title="),
         "{tokens}"
     );
     let (_, removed) = send_request(port, "/demo.removed");
