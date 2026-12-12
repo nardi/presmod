@@ -173,7 +173,8 @@ versions and stops when they differ. It then builds these packages:
   uploads to the GitHub release.
 - An extension package for each VS Code platform, with the binary for that platform, and
   a universal package without a binary. It publishes them on the Visual Studio
-  Marketplace and on Open VSX after the archives are uploaded.
+  Marketplace after the archives are uploaded. The step that publishes them on Open VSX
+  is off.
 
 A manual run of the workflow builds all packages and stores them as workflow artifacts,
 but it publishes nothing.
@@ -182,6 +183,8 @@ The workflow needs this configuration in the repository and in the package regis
 
 - A trusted publisher on PyPI for the project `presmod`, with the workflow `release.yml`
   and the environment `pypi`. The repository has an environment with the same name.
-- The repository secret `VSCE_PAT`, an Azure DevOps token with the scope "Marketplace
-  (Manage)" for the publisher `nardi`.
-- The repository secret `OVSX_PAT`, an Open VSX access token for the namespace `nardi`.
+- A trusted publishing policy for the publisher `nardi` on the Visual Studio
+  Marketplace, with the repository owner `nardi`, the repository `presmod`, the workflow
+  `release.yml` and no environment.
+- The repository secret `OVSX_PAT`, an Open VSX access token for the namespace `nardi`,
+  when the step for Open VSX is on.
