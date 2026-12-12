@@ -49,6 +49,11 @@ jobs:
       - run: |
           printf '<meta http-equiv="refresh" content="0; url=presmod/index.html">\n' \
             > target/doc/index.html
+      # The README on the crate page refers to the logo files in `assets`, and the
+      # favicon URL in `lib.rs` refers to the root of the site.
+      - run: |
+          cp -r assets target/doc/presmod/assets
+          cp assets/favicon.svg target/doc/favicon.svg
       - uses: actions/upload-pages-artifact@v4
         with:
           path: target/doc

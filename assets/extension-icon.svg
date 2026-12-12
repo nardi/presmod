@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 76 76" fill="none" stroke="#f0f6fc" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="presmod">
+  <title>presmod</title>
+  <!-- The extension icon is a PNG file, which cannot follow the color theme. A dark tile
+       keeps the logo visible on light and on dark backgrounds. -->
+  <rect x="-6" y="-6" width="76" height="76" rx="14" fill="#1f2328" stroke="none"/>
+  <!-- The legs of the easel, which meet behind the top of the poster. -->
+  <path d="M24.5 49 22 61M39.5 49 42 61M32 49v8"/>
+  <!-- The poster, in portrait format with square corners. -->
+  <rect x="14" y="3" width="36" height="46" stroke-linejoin="miter"/>
+  <!-- The title of the poster. -->
+  <path d="M20 10h18"/>
+  <!-- The content of the poster: a code symbol over a line of text. -->
+  <g stroke-width="2.75">
+    <path d="M24 20l-5 6 5 6M40 20l5 6-5 6M35 18l-6 16"/>
+    <path d="M20 42h24"/>
+  </g>
+</svg>

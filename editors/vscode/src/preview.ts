@@ -271,6 +271,11 @@ export class PosterPreviews implements vscode.Disposable {
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
     );
     panel.webview.html = createWebviewHtml(panel.webview, media);
+    // The tab shows the logo in the color of the icons in the current theme.
+    panel.iconPath = {
+      light: vscode.Uri.joinPath(media, "logo-for-light-theme.svg"),
+      dark: vscode.Uri.joinPath(media, "logo-for-dark-theme.svg"),
+    };
     return panel;
   }
 

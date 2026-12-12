@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-for-dark-theme.svg">
+  <img src="assets/logo-for-light-theme.svg" alt="" width="96" align="right">
+</picture>
+
 # presmod
 
 [![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
