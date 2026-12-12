@@ -261,11 +261,12 @@ jobs:
           name: extension
           path: packages
       # Each GitHub OIDC token can be exchanged one time, so each package has its own
-      # `vsce publish` call, which requests a new token.
+      # `vsce publish` call, which requests a new token. A package that is already
+      # published is skipped, so a re-run of this job uploads only the missing packages.
       - name: Publish on the Visual Studio Marketplace
         run: |
           for package in packages/*.vsix; do
-            npx --yes @vscode/vsce publish --oidc --packagePath "$package"
+            npx --yes @vscode/vsce publish --oidc --skip-duplicate --packagePath "$package"
           done
       # Open VSX publishing is off until the extension is on the Visual Studio
       # Marketplace. Remove the condition to turn it on.
