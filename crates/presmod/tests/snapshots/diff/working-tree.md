@@ -107,12 +107,7 @@ A value.
 
 The module was moved from `demo.renamed`.
 
-A module that moves.
-
-## Public interface
-
-> [!NOTE]
-> **PM002** This module has no `__all__`, so the poster has no public interface.
+*3 unchanged blocks*
 
 # `tokens`
 
@@ -301,29 +296,7 @@ assert True
 `demo.parse`\
 `src/demo/parse.py`
 
-Parses tokens.
-
-## Public interface
-
-### `parse` {#parse}
-
-```python
-def parse(text: str) -> list[str]
-```
-
-Parse the tokens from [`tokenize`](demo.tokens.md#tokenize).
-
-Re-exported as:
-
-- `demo.parse`
-- `demo.run_parse`
-
-Demonstrated in: [all](#demonstrations)
-
-### `missing` {#missing}
-
-> [!NOTE]
-> **PM004** This module does not define or import `missing`.
+*10 unchanged blocks*
 
 ## Demonstrations {#demonstrations}
 

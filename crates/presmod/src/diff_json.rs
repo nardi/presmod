@@ -1,20 +1,41 @@
 //! Contains `create_diff_json`, which converts a `ProjectDiff` to the JSON output of
 //! `presmod diff --format json`.
 //!
-//! The JSON output contains the same information as the markdown output in
-//! `diff_markdown`, for the VS Code extension and for CI scripts. The module paths
+//! The JSON output contains the structured poster changes, the code changes and the
+//! rule violation changes, for the VS Code extension and for CI scripts. The module paths
 //! replace the module IDs, because a module ID is only valid in the index of one
 //! revision. A list of changes contains only the items that changed.
+
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
 use crate::code_changes::{CodeChange, CodeLocation, DemonstrationState};
 use crate::diff::{
-    Change, ChapterContent, DemonstrationChange, DiffLine, EntryContent, ModuleChange, OrderChange,
-    PosterDiff, StorylineMark, ViolationChange, ViolationChangeKind, create_line_diff,
+    Change, ChapterContent, DemonstrationChange, DiffLine, EntryContent, ModuleChange, NewModuleId,
+    OrderChange, PosterDiff, ProjectDiff, StorylineMark, ViolationChange, ViolationChangeKind,
+    create_line_diff,
 };
-use crate::diff_markdown::DiffDocument;
+use crate::git::RevisionRange;
 use crate::index::{ModuleId, ProjectIndex};
+
+/// The inputs for the JSON output of a `ProjectDiff`.
+pub struct DiffDocument<'d> {
+    /// The revisions as the user typed them.
+    pub range: &'d RevisionRange,
+    /// The commit ID for the old revision.
+    pub old_commit: &'d str,
+    /// The commit ID for the new revision, or `None` for the working tree.
+    pub new_commit: Option<&'d str>,
+    /// The index for the old revision.
+    pub old: &'d ProjectIndex,
+    /// The index for the new revision.
+    pub new: &'d ProjectIndex,
+    /// The poster changes.
+    pub diff: &'d ProjectDiff,
+    /// The poster markdown for each added module.
+    pub added_posters: &'d HashMap<NewModuleId, String>,
+}
 
 /// Returns the name of the kind of a change.
 fn name_change<T>(change: &Change<T>) -> &'static str {

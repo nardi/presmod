@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
-import { createDiffArguments, findDiffBase, findModuleFile } from "../src/revisions.ts";
+import { createDiffArguments, findDiffBase, findModuleFile, findTopPackageFile } from "../src/revisions.ts";
 
 /** Runs `git` in `directory` with a fixed identity and returns the standard output. */
 function runGit(directory: string, args: string[]): string {
@@ -25,12 +25,14 @@ test("the diff arguments select the module file and the input", () => {
     "--print",
     "--format",
     "html",
+    "--context",
+    "all",
     "main",
     "--",
     "/p/a.py",
   ]);
   const withInput = createDiffArguments("main", "/p/a.py", true);
-  assert.deepEqual(withInput.slice(5), ["--stdin-filename", "/p/a.py", "main", "--", "/p/a.py"]);
+  assert.deepEqual(withInput.slice(7), ["--stdin-filename", "/p/a.py", "main", "--", "/p/a.py"]);
 });
 
 test("the module file comes from the new revision, else from the old revision", () => {
@@ -44,6 +46,17 @@ test("the module file comes from the new revision, else from the old revision", 
   assert.equal(findModuleFile(json, "demo.b"), "src/demo/b.py");
   assert.equal(findModuleFile(json, "demo.c"), "src/demo/c.py");
   assert.equal(findModuleFile(json, "demo.d"), undefined);
+});
+
+test("the top-level package file is the module without a dot in its path", () => {
+  const json = (modules: object[]): string => JSON.stringify({ modules });
+  const changed = json([
+    { new: { path: "demo.a", file: "src/demo/a.py" } },
+    { old: { path: "demo", file: "src/demo/__init__.py" }, new: { path: "demo", file: "src/demo/__init__.py" } },
+  ]);
+  assert.equal(findTopPackageFile(changed), "src/demo/__init__.py");
+  assert.equal(findTopPackageFile(json([{ old: { path: "demo", file: "src/demo.py" } }])), "src/demo.py");
+  assert.equal(findTopPackageFile(json([{ new: { path: "demo.a", file: "src/demo/a.py" } }])), undefined);
 });
 
 test("the old revision is the setting, the merge base with the origin branch or `HEAD`", async () => {

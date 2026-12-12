@@ -1356,6 +1356,7 @@ mod tests {
             paths: &[],
             coverage_path: None,
             format: DiffFormat::Markdown,
+            context: Some(3),
         };
         let mut output = Vec::new();
         print_diff(&mut output, options).unwrap();

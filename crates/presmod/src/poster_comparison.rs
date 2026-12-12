@@ -4,7 +4,9 @@
 //! A block is a top-level element of the markdown, such as a heading, a paragraph, a list
 //! or a code block. The comparison uses only the markdown text. The HTML writer in
 //! `diff_html` and the markdown writer in `diff_markdown` both write the result of
-//! `compare_posters`, so the two formats show the same changes.
+//! `compare_posters`, so the two formats show the same changes. The module also contains
+//! `fold_unchanged_blocks`, which selects the unchanged blocks that a page with a
+//! limited context leaves out, for both writers.
 
 use std::ops::Range;
 
@@ -421,6 +423,69 @@ pub fn compare_posters<'m>(old: &'m str, new: &'m str) -> Vec<BlockRun<'m>> {
     runs
 }
 
+/// A block on a module page, as far as the folding of unchanged blocks needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldableBlock {
+    /// Whether the block shows a change.
+    pub is_changed: bool,
+    /// The heading level for an unchanged heading, or `None` for all other blocks.
+    pub heading_level: Option<usize>,
+}
+
+/// An item on a module page after the folding of unchanged blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldedItem {
+    /// The block at this index in the input.
+    Block(usize),
+    /// A stretch of unchanged blocks that the page leaves out, with the number of blocks.
+    /// The number is always 2 or more.
+    Fold(usize),
+}
+
+/// Returns the items of a module page on which unchanged blocks are folded.
+///
+/// The blocks that are at most `context` blocks before or after a changed block stay.
+/// The nearest unchanged heading of each level above a changed block also stays, so
+/// that the reader sees the section and the chapter of the change. All other unchanged
+/// blocks are folded, but a single block is never folded, because the fold line would
+/// not make the page shorter.
+pub fn fold_unchanged_blocks(blocks: &[FoldableBlock], context: usize) -> Vec<FoldedItem> {
+    let mut is_kept = vec![false; blocks.len()];
+    for (index, block) in blocks.iter().enumerate() {
+        if !block.is_changed {
+            continue;
+        }
+        let end = index
+            .saturating_add(context)
+            .saturating_add(1)
+            .min(blocks.len());
+        is_kept[index.saturating_sub(context)..end].fill(true);
+        // The heading levels above the change decrease towards the start of the page.
+        let mut level_limit = usize::MAX;
+        for (earlier, earlier_block) in blocks[..index].iter().enumerate().rev() {
+            if let Some(level) = earlier_block.heading_level
+                && level < level_limit
+            {
+                is_kept[earlier] = true;
+                level_limit = level;
+            }
+        }
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < blocks.len() {
+        let folded_count = is_kept[index..].iter().take_while(|kept| !**kept).count();
+        if folded_count >= 2 {
+            items.push(FoldedItem::Fold(folded_count));
+            index += folded_count;
+        } else {
+            items.push(FoldedItem::Block(index));
+            index += 1;
+        }
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +653,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Returns the foldable blocks for a page that the characters in `layout` describe:
+    /// `c` is a changed block, a digit is an unchanged heading of that level, and `.` is
+    /// another unchanged block.
+    fn create_foldable_blocks(layout: &str) -> Vec<FoldableBlock> {
+        layout
+            .chars()
+            .map(|character| FoldableBlock {
+                is_changed: character == 'c',
+                heading_level: character.to_digit(10).map(|level| level as usize),
+            })
+            .collect()
+    }
+
+    /// Returns the folded page for `layout` as text, with each fold as its count in
+    /// brackets.
+    fn fold_layout(layout: &str, context: usize) -> String {
+        let characters: Vec<char> = layout.chars().collect();
+        fold_unchanged_blocks(&create_foldable_blocks(layout), context)
+            .into_iter()
+            .map(|item| match item {
+                FoldedItem::Block(index) => characters[index].to_string(),
+                FoldedItem::Fold(count) => format!("[{count}]"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unchanged_blocks_far_from_a_change_are_folded() {
+        // A change at the start, in the middle and at the end of the page.
+        assert_eq!(fold_layout("c.......", 1), "c.[6]");
+        assert_eq!(fold_layout("....c....", 1), "[3].c.[3]");
+        assert_eq!(fold_layout(".......c", 2), "[5]..c");
+        // A single block is written in place of a fold line.
+        assert_eq!(fold_layout(".c...c.", 1), ".c...c.");
+        assert_eq!(fold_layout("cc", 0), "cc");
+        assert_eq!(fold_layout("....", 3), "[4]");
+    }
+
+    #[test]
+    fn the_enclosing_headings_of_a_change_stay() {
+        assert_eq!(fold_layout("2..3..3....c..", 1), "2[5]3[3].c..");
+        assert_eq!(fold_layout("2..2...3..c", 0), "[3]2[3]3[2]c");
     }
 }

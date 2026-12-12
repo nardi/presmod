@@ -11,8 +11,9 @@ use crate::diff::{DiffLine, create_line_diff};
 use crate::highlighting::{write_escaped_html, write_highlighted_python};
 use crate::html::PosterRenderer;
 use crate::poster_comparison::{
-    BlockKind, BlockRun, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun, compare_posters,
-    compare_tokens, split_heading, split_markdown_blocks,
+    BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun,
+    compare_posters, compare_tokens, fold_unchanged_blocks, measure_heading_level, split_heading,
+    split_markdown_blocks,
 };
 
 /// The stylesheet for the diff pages, which follows the poster stylesheet.
@@ -186,6 +187,49 @@ fn write_block_runs<W: Write>(
     write_block_run(output, &inserted, new_renderer, BlockSide::Inserted)
 }
 
+/// Writes the runs of a poster body, with each stretch of unchanged runs that
+/// `fold_unchanged_blocks` selects as one `<p class="folded">`.
+fn write_folded_runs<W: Write>(
+    output: &mut W,
+    runs: &[BlockRun<'_>],
+    context: usize,
+    old_renderer: &PosterRenderer,
+    new_renderer: &PosterRenderer,
+) -> fmt::Result {
+    let foldable_blocks: Vec<FoldableBlock> = runs
+        .iter()
+        .map(|run| match run {
+            BlockRun::Unchanged(block) => FoldableBlock {
+                is_changed: false,
+                heading_level: (block.kind == BlockKind::Heading)
+                    .then(|| measure_heading_level(block.text)),
+            },
+            _ => FoldableBlock {
+                is_changed: true,
+                heading_level: None,
+            },
+        })
+        .collect();
+    // The runs between two folds are written together, so that the changed runs in
+    // them form one replaced run.
+    let mut segment_start = 0;
+    let mut segment_end = 0;
+    for item in fold_unchanged_blocks(&foldable_blocks, context) {
+        match item {
+            FoldedItem::Block(index) => segment_end = index + 1,
+            FoldedItem::Fold(count) => {
+                let segment = &runs[segment_start..segment_end];
+                write_block_runs(output, segment, old_renderer, new_renderer)?;
+                writeln!(output, "<p class=\"folded\">{count} unchanged blocks</p>")?;
+                segment_start = segment_end + count;
+                segment_end = segment_start;
+            }
+        }
+    }
+    let segment = &runs[segment_start..segment_end];
+    write_block_runs(output, segment, old_renderer, new_renderer)
+}
+
 /// Returns the blocks of a poster as unchanged runs.
 fn create_unchanged_runs(markdown: &str) -> Vec<BlockRun<'_>> {
     split_markdown_blocks(markdown)
@@ -200,32 +244,41 @@ fn create_unchanged_runs(markdown: &str) -> Vec<BlockRun<'_>> {
 /// contains the module, and `moved_from` is the old module path of a moved module. An
 /// added or a removed module is the plain poster with a sentence after the header,
 /// such as "The module was added.". A moved module has a sentence in the same place.
+///
+/// With `context` set to a number, the page keeps that many unchanged blocks before
+/// and after each changed block, and the other unchanged blocks are folded, as
+/// `fold_unchanged_blocks` describes. The pages for added and removed modules are
+/// always whole.
 pub fn write_poster_diff_html<W: Write>(
     output: &mut W,
     old: Option<(&str, &PosterRenderer)>,
     new: Option<(&str, &PosterRenderer)>,
     moved_from: Option<&str>,
+    context: Option<usize>,
 ) -> fmt::Result {
     let empty_renderer = PosterRenderer::without_sources();
     let (old_markdown, old_renderer) = old.unwrap_or(("", &empty_renderer));
     let (new_markdown, new_renderer) = new.unwrap_or(("", &empty_renderer));
     output.write_str("<article class=\"poster diff\">\n")?;
     // The renderer for the unchanged blocks is the renderer for the poster that is shown.
-    let (runs, sentence, unchanged_renderer) = match (old, new) {
+    let (runs, sentence, unchanged_renderer, context) = match (old, new) {
         (Some(_), Some(_)) => (
             compare_posters(old_markdown, new_markdown),
             moved_from.map(|path| format!("The module was moved from `{path}`.")),
             new_renderer,
+            context,
         ),
         (_, Some(_)) => (
             create_unchanged_runs(new_markdown),
             Some("The module was added.".to_owned()),
             new_renderer,
+            None,
         ),
         _ => (
             create_unchanged_runs(old_markdown),
             Some("The module was removed.".to_owned()),
             old_renderer,
+            None,
         ),
     };
     let (header, body) = runs.split_at(HEADER_BLOCK_COUNT.min(runs.len()));
@@ -233,7 +286,12 @@ pub fn write_poster_diff_html<W: Write>(
     if let Some(sentence) = sentence {
         unchanged_renderer.write_html(output, &sentence)?;
     }
-    write_block_runs(output, body, old_renderer, unchanged_renderer)?;
+    match context {
+        Some(context) => {
+            write_folded_runs(output, body, context, old_renderer, unchanged_renderer)?;
+        }
+        None => write_block_runs(output, body, old_renderer, unchanged_renderer)?,
+    }
     output.write_str("</article>\n")
 }
 
@@ -252,6 +310,7 @@ mod tests {
             &mut output,
             old.map(|markdown| (markdown, &renderer)),
             new.map(|markdown| (markdown, &renderer)),
+            None,
             None,
         )
         .unwrap();
@@ -344,7 +403,7 @@ mod tests {
         let renderer = PosterRenderer::without_sources();
         let mut moved = String::new();
         let input = Some((poster.as_str(), &renderer));
-        write_poster_diff_html(&mut moved, input, input, Some("old.m")).unwrap();
+        write_poster_diff_html(&mut moved, input, input, Some("old.m"), None).unwrap();
         assert_eq!(moved, page("The module was moved from <code>old.m</code>."));
         let unchanged = render_diff(Some("Text.\n"), Some("Text.\n"));
         assert_eq!(

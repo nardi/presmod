@@ -1,5 +1,4 @@
-//! Contains `write_diff_markdown`, which writes the changed module posters as markdown,
-//! and the summary page for the diff pages.
+//! Contains `write_diff_markdown`, which writes the changed module posters as markdown.
 //!
 //! A module page is the poster as `presmod show --print` writes it, with the changes
 //! from `compare_posters` marked. Each stretch of changed blocks is a blockquote, in
@@ -8,125 +7,15 @@
 //! can be a comment on a pull request. The caller creates the poster markdown, so this
 //! module does not load projects.
 
-use std::collections::HashMap;
 use std::fmt::{self, Write};
 
-use crate::code_changes::{CodeChange, CodeLocation, DemonstrationState};
-use crate::diff::{
-    DiffLine, ModuleChange, NewModuleId, ProjectDiff, StorylineMark, ViolationChange,
-    ViolationChangeKind, create_line_diff,
-};
+use crate::diff::{DiffLine, create_line_diff};
 use crate::git::RevisionRange;
-use crate::index::ProjectIndex;
 use crate::poster_comparison::{
-    BlockKind, BlockRun, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun, compare_posters,
-    compare_tokens, measure_heading_level, split_heading, split_markdown_blocks,
+    BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun,
+    compare_posters, compare_tokens, fold_unchanged_blocks, measure_heading_level, split_heading,
+    split_markdown_blocks,
 };
-
-/// The inputs for the markdown output of a `ProjectDiff`.
-pub struct DiffDocument<'d> {
-    /// The revisions as the user typed them.
-    pub range: &'d RevisionRange,
-    /// The commit ID for the old revision.
-    pub old_commit: &'d str,
-    /// The commit ID for the new revision, or `None` for the working tree.
-    pub new_commit: Option<&'d str>,
-    /// The index for the old revision.
-    pub old: &'d ProjectIndex,
-    /// The index for the new revision.
-    pub new: &'d ProjectIndex,
-    /// The poster changes.
-    pub diff: &'d ProjectDiff,
-    /// The poster markdown for each added module.
-    pub added_posters: &'d HashMap<NewModuleId, String>,
-}
-
-/// Writes a list of phrases, with commas and "and" before the last phrase.
-fn write_phrase_list<W: Write>(output: &mut W, phrases: &[String]) -> fmt::Result {
-    for (position, phrase) in phrases.iter().enumerate() {
-        if position > 0 {
-            let separator = if position + 1 == phrases.len() {
-                " and "
-            } else {
-                ", "
-            };
-            output.write_str(separator)?;
-        }
-        output.write_str(phrase)?;
-    }
-    Ok(())
-}
-
-/// Returns a count with the noun in the singular or the plural form.
-fn format_count(count: usize, singular: &str, plural: &str) -> String {
-    let noun = if count == 1 { singular } else { plural };
-    format!("{count} {noun}")
-}
-
-/// Writes the summary line, which counts the module, storyline and rule violation
-/// changes.
-fn write_summary<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
-    let mut counts = [0; 4];
-    for change in &document.diff.modules {
-        let position = match change {
-            ModuleChange::Matched { old, new, .. }
-                if document.old.module_path(old.0) == document.new.module_path(new.0) =>
-            {
-                0
-            }
-            ModuleChange::Matched { .. } => 1,
-            ModuleChange::Added { .. } => 2,
-            ModuleChange::Removed { .. } => 3,
-        };
-        counts[position] += 1;
-    }
-    let verbs = ["changed", "moved", "added", "removed"];
-    let mut phrases: Vec<String> = counts
-        .iter()
-        .zip(verbs)
-        .filter(|(count, _)| **count > 0)
-        .map(|(count, verb)| format!("{} {verb}", format_count(*count, "module", "modules")))
-        .collect();
-    let storyline_count = document.diff.storylines.len();
-    if storyline_count > 0 {
-        let storylines = format_count(storyline_count, "storyline", "storylines");
-        phrases.push(format!("{storylines} changed"));
-    }
-    if phrases.is_empty() {
-        output.write_str("No poster changed.")?;
-    } else {
-        write_phrase_list(output, &phrases)?;
-        output.write_char('.')?;
-    }
-    let violations = &document.diff.violations;
-    let introduced = violations
-        .iter()
-        .filter(|violation| violation.kind == ViolationChangeKind::Introduced)
-        .count();
-    let resolved = violations.len() - introduced;
-    let mut phrases = Vec::new();
-    if introduced > 0 {
-        let count = format_count(introduced, "rule violation", "rule violations");
-        phrases.push(format!("{count} introduced"));
-    }
-    if resolved > 0 && introduced > 0 {
-        phrases.push(format!("{resolved} resolved"));
-    } else if resolved > 0 {
-        let count = format_count(resolved, "rule violation", "rule violations");
-        phrases.push(format!("{count} resolved"));
-    }
-    if !phrases.is_empty() {
-        output.write_char(' ')?;
-        write_phrase_list(output, &phrases)?;
-        output.write_char('.')?;
-    }
-    if document.diff.lint_changed {
-        let note = "The `[tool.presmod.lint]` table changed. Both revisions are checked with \
-                    the new table.";
-        write!(output, " {note}")?;
-    }
-    output.write_str("\n\n")
-}
 
 /// Writes the fence for a code block that does not occur in `texts`.
 fn create_fence(texts: &[&str]) -> String {
@@ -137,162 +26,6 @@ fn create_fence(texts: &[&str]) -> String {
         .max()
         .unwrap_or(0);
     "`".repeat(longest_run.max(2) + 1)
-}
-
-/// The number of unchanged demonstrations in a code change row above which the row
-/// shows only their count.
-const UNCHANGED_DEMONSTRATION_LIMIT: usize = 3;
-
-/// Writes the demonstrations cell for a code change.
-fn write_related_demonstrations<W: Write>(output: &mut W, change: &CodeChange) -> fmt::Result {
-    if change.demonstrations.is_empty() {
-        return output.write_str("none");
-    }
-    if !change.is_on_poster() {
-        output.write_str("Not on the poster: ")?;
-    }
-    let unchanged_count = change
-        .demonstrations
-        .iter()
-        .filter(|demonstration| demonstration.state == DemonstrationState::Unchanged)
-        .count();
-    let shows_count = unchanged_count > UNCHANGED_DEMONSTRATION_LIMIT;
-    let mut items: Vec<String> = change
-        .demonstrations
-        .iter()
-        .filter(|demonstration| {
-            !shows_count || demonstration.state != DemonstrationState::Unchanged
-        })
-        .map(|demonstration| {
-            let state = match demonstration.state {
-                DemonstrationState::Unchanged => "unchanged",
-                DemonstrationState::Changed => "changed",
-                DemonstrationState::Added => "added",
-            };
-            format!("{} ({state})", demonstration.number)
-        })
-        .collect();
-    if shows_count {
-        items.push(format!("{unchanged_count} unchanged"));
-    }
-    output.write_str(&items.join(", "))
-}
-
-/// Writes the table with the code changes in a source module, if it has any.
-fn write_code_changes<W: Write>(output: &mut W, changes: &[CodeChange]) -> fmt::Result {
-    if changes.is_empty() {
-        return Ok(());
-    }
-    output.write_str("### Code changes\n\n")?;
-    output.write_str("| Location | Lines | Demonstrations |\n| --- | --- | --- |\n")?;
-    for change in changes {
-        match &change.location {
-            CodeLocation::Definition { name } => write!(output, "| `{name}` ")?,
-            CodeLocation::ModuleLevel => output.write_str("| Module level ")?,
-        }
-        let lines = format!("+{} -{}", change.inserted_lines, change.deleted_lines);
-        write!(output, "| {lines} | ")?;
-        write_related_demonstrations(output, change)?;
-        output.write_str(" |\n")?;
-    }
-    output.write_char('\n')
-}
-
-/// Writes the table with the introduced and resolved rule violations, if there are any.
-fn write_violation_changes<W: Write>(
-    output: &mut W,
-    violations: &[ViolationChange],
-) -> fmt::Result {
-    if violations.is_empty() {
-        return Ok(());
-    }
-    output.write_str("## Rule violations\n\n")?;
-    output.write_str("| Change | Code | Severity | Module | Subject |\n")?;
-    output.write_str("| --- | --- | --- | --- | --- |\n")?;
-    for violation in violations {
-        let change = match violation.kind {
-            ViolationChangeKind::Introduced => "Introduced",
-            ViolationChangeKind::Resolved => "Resolved",
-        };
-        let code = violation.rule.code();
-        let severity = violation.severity.name();
-        let module = &violation.module;
-        write!(output, "| {change} | `{code}` | {severity} | `{module}` | ")?;
-        match &violation.subject {
-            Some(subject) => write!(output, "`{}`", subject.replace('|', "\\|"))?,
-            None => output.write_str("none")?,
-        }
-        output.write_str(" |\n")?;
-    }
-    output.write_char('\n')
-}
-
-/// Writes the title, the summary line and the storyline changes.
-fn write_diff_start<W: Write>(output: &mut W, document: &DiffDocument<'_>) -> fmt::Result {
-    let range = document.range;
-    if range.ends_in_working_tree() {
-        writeln!(output, "# Poster changes since `{range}`\n")?;
-    } else {
-        writeln!(output, "# Poster changes for `{range}`\n")?;
-    }
-    write_summary(output, document)?;
-    for storyline in &document.diff.storylines {
-        let package = document.new.module_path(storyline.package.0);
-        writeln!(output, "## Storyline of `{package}`\n")?;
-        for (position, entry) in storyline.entries.iter().enumerate() {
-            let name = document.new.module_name(entry.module.0);
-            write!(output, "{}. `{name}`", position + 1)?;
-            match entry.mark {
-                StorylineMark::Unchanged => {}
-                StorylineMark::Added => output.write_str(" (added)")?,
-                StorylineMark::Moved => output.write_str(" (moved)")?,
-            }
-            output.write_char('\n')?;
-        }
-        output.write_char('\n')?;
-        for module in &storyline.removed {
-            let name = document.old.module_name(module.0);
-            writeln!(output, "- `{name}` (removed)")?;
-        }
-        if !storyline.removed.is_empty() {
-            output.write_char('\n')?;
-        }
-    }
-    Ok(())
-}
-
-/// Writes the markdown for the summary page of the diff pages.
-///
-/// The summary page lists each changed module with a link to its diff page and with its
-/// code changes, in place of the poster changes. `document.added_posters` is not used.
-pub fn write_diff_summary_markdown<W: Write>(
-    output: &mut W,
-    document: &DiffDocument<'_>,
-) -> fmt::Result {
-    write_diff_start(output, document)?;
-    for change in &document.diff.modules {
-        let (index, module, sentence, code) = match change {
-            ModuleChange::Added { new } => (document.new, new.0, "The module was added.", None),
-            ModuleChange::Removed { old, .. } => {
-                (document.old, old.0, "The module was removed.", None)
-            }
-            ModuleChange::Matched { old, new, code, .. } => {
-                let is_moved = document.old.module_path(old.0) != document.new.module_path(new.0);
-                let sentence = if is_moved {
-                    "The module was moved."
-                } else {
-                    "The module was changed."
-                };
-                (document.new, new.0, sentence, Some(code))
-            }
-        };
-        let name = index.module_name(module);
-        let path = index.module_path(module);
-        let heading = format!("## [`{name}`]({path}.md)\n\n`{path}`\n\n{sentence}\n");
-        writeln!(output, "{heading}")?;
-        write_code_changes(output, code.map_or(&[], Vec::as_slice))?;
-    }
-    write_violation_changes(output, &document.diff.violations)
 }
 
 /// The posters for one module page, with the poster markdown of each revision.
@@ -326,6 +59,30 @@ pub struct PageBlock {
     pub text: String,
     /// Whether the block is a blockquote with changed blocks.
     pub is_changed: bool,
+    /// The heading level for an unchanged heading, or `None` for all other blocks.
+    pub heading_level: Option<usize>,
+}
+
+impl PageBlock {
+    /// Returns the page block for an unchanged block in a poster.
+    fn from_unchanged(block: &MarkdownBlock<'_>) -> Self {
+        let heading_level =
+            (block.kind == BlockKind::Heading).then(|| measure_heading_level(block.text));
+        PageBlock {
+            text: block.text.to_owned(),
+            is_changed: false,
+            heading_level,
+        }
+    }
+
+    /// Returns the page block for a sentence that the page adds after the header.
+    fn from_sentence(text: String) -> Self {
+        PageBlock {
+            text,
+            is_changed: false,
+            heading_level: None,
+        }
+    }
 }
 
 /// The side of a change for a block that is only in one poster.
@@ -618,6 +375,7 @@ impl ChangedBlocks {
         Some(PageBlock {
             text,
             is_changed: true,
+            heading_level: None,
         })
     }
 }
@@ -626,16 +384,10 @@ impl ChangedBlocks {
 /// the header.
 fn create_whole_poster_blocks(markdown: &str, sentence: &str) -> Vec<PageBlock> {
     let mut blocks: Vec<PageBlock> = split_markdown_blocks(markdown)
-        .into_iter()
-        .map(|block| PageBlock {
-            text: block.text.to_owned(),
-            is_changed: false,
-        })
+        .iter()
+        .map(PageBlock::from_unchanged)
         .collect();
-    let sentence = PageBlock {
-        text: sentence.to_owned(),
-        is_changed: false,
-    };
+    let sentence = PageBlock::from_sentence(sentence.to_owned());
     blocks.insert(HEADER_BLOCK_COUNT.min(blocks.len()), sentence);
     blocks
 }
@@ -667,36 +419,73 @@ pub fn create_page_blocks(posters: &ModulePosters) -> Vec<PageBlock> {
             continue;
         };
         blocks.extend(changed_blocks.take_quote());
-        blocks.push(PageBlock {
-            text: block.text.to_owned(),
-            is_changed: false,
-        });
+        blocks.push(PageBlock::from_unchanged(&block));
     }
     blocks.extend(changed_blocks.take_quote());
     if let Some(old_path) = moved_from {
-        let sentence = PageBlock {
-            text: format!("The module was moved from `{old_path}`."),
-            is_changed: false,
-        };
+        let sentence = PageBlock::from_sentence(format!("The module was moved from `{old_path}`."));
         blocks.insert(HEADER_BLOCK_COUNT.min(blocks.len()), sentence);
     }
     blocks
 }
 
+/// Returns the blocks of a module page on which unchanged blocks are folded, as
+/// `fold_unchanged_blocks` describes.
+///
+/// The first `header_count` blocks always stay. A fold is a paragraph such as
+/// `*14 unchanged blocks*`.
+fn fold_page_blocks(blocks: Vec<PageBlock>, header_count: usize, context: usize) -> Vec<PageBlock> {
+    let mut blocks = blocks;
+    let body = blocks.split_off(header_count.min(blocks.len()));
+    let foldable_blocks: Vec<FoldableBlock> = body
+        .iter()
+        .map(|block| FoldableBlock {
+            is_changed: block.is_changed,
+            heading_level: block.heading_level,
+        })
+        .collect();
+    for item in fold_unchanged_blocks(&foldable_blocks, context) {
+        let block = match item {
+            FoldedItem::Block(index) => body[index].clone(),
+            FoldedItem::Fold(count) => {
+                PageBlock::from_sentence(format!("*{count} unchanged blocks*"))
+            }
+        };
+        blocks.push(block);
+    }
+    blocks
+}
+
 /// Writes the module page for `posters`, with a blank line between the blocks.
-pub fn write_module_page<W: Write>(output: &mut W, posters: &ModulePosters) -> fmt::Result {
-    for block in create_page_blocks(posters) {
+///
+/// With `context` set to a number, the page keeps that many unchanged blocks before
+/// and after each changed block, and the other unchanged blocks are folded, as
+/// `fold_unchanged_blocks` describes. The pages for added and removed modules are
+/// always whole.
+pub fn write_module_page<W: Write>(
+    output: &mut W,
+    posters: &ModulePosters,
+    context: Option<usize>,
+) -> fmt::Result {
+    let mut blocks = create_page_blocks(posters);
+    if let (Some(context), ModulePosters::Matched { moved_from, .. }) = (context, posters) {
+        // The header and the sentence for a moved module always stay.
+        let header_count = HEADER_BLOCK_COUNT + usize::from(moved_from.is_some());
+        blocks = fold_page_blocks(blocks, header_count, context);
+    }
+    for block in blocks {
         writeln!(output, "{}\n", block.text)?;
     }
     Ok(())
 }
 
 /// Writes the poster changes for `range`: a line with the range, followed by the page
-/// of each module in `pages`.
+/// of each module in `pages`, as `write_module_page` describes.
 pub fn write_diff_markdown<W: Write>(
     output: &mut W,
     range: &RevisionRange,
     pages: &[ModulePosters],
+    context: Option<usize>,
 ) -> fmt::Result {
     if range.ends_in_working_tree() {
         writeln!(output, "Poster changes since `{range}`.\n")?;
@@ -707,7 +496,7 @@ pub fn write_diff_markdown<W: Write>(
         output.write_str("No poster changed.\n")?;
     }
     for posters in pages {
-        write_module_page(output, posters)?;
+        write_module_page(output, posters, context)?;
     }
     Ok(())
 }
@@ -715,7 +504,6 @@ pub fn write_diff_markdown<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_changes::RelatedDemonstration;
     use crate::testing::assert_write_errors_are_returned;
 
     /// The header blocks that each test poster starts with.
@@ -851,9 +639,27 @@ mod tests {
         ];
         for (posters, sentence) in pages.iter().zip(sentences) {
             let mut page = String::new();
-            write_module_page(&mut page, posters).unwrap();
+            write_module_page(&mut page, posters, Some(0)).unwrap();
             assert_eq!(page, format!("{HEADER}{sentence}\n\nText.\n\n"));
         }
+    }
+
+    #[test]
+    fn unchanged_blocks_are_folded_after_the_header() {
+        let old = "## Section\n\nOne.\n\nTwo.\n\nThree.\n\nOld.\n";
+        let new = "## Section\n\nOne.\n\nTwo.\n\nThree.\n\nNew.\n";
+        let posters = ModulePosters::Matched {
+            old: format!("{HEADER}{old}"),
+            new: format!("{HEADER}{new}"),
+            moved_from: Some("demo.old".to_owned()),
+        };
+        let mut page = String::new();
+        write_module_page(&mut page, &posters, Some(1)).unwrap();
+        let expected = format!(
+            "{HEADER}The module was moved from `demo.old`.\n\n## Section\n\n\
+             *2 unchanged blocks*\n\nThree.\n\n> ~~Old~~ <ins>New</ins>.\n\n"
+        );
+        assert_eq!(page, expected);
     }
 
     #[test]
@@ -862,47 +668,15 @@ mod tests {
         let pages = [ModulePosters::Added {
             new: format!("{HEADER}Text.\n"),
         }];
-        assert_write_errors_are_returned(|output| write_diff_markdown(output, &range, &pages));
+        assert_write_errors_are_returned(|output| {
+            write_diff_markdown(output, &range, &pages, None)
+        });
         let range = RevisionRange::parse(None);
         let mut markdown = String::new();
-        write_diff_markdown(&mut markdown, &range, &[]).unwrap();
+        write_diff_markdown(&mut markdown, &range, &[], Some(3)).unwrap();
         assert_eq!(
             markdown,
             "Poster changes since `HEAD`.\n\nNo poster changed.\n"
-        );
-    }
-
-    /// Returns the demonstrations cell for demonstrations with the given states.
-    fn write_cell(states: &[DemonstrationState]) -> String {
-        let change = CodeChange {
-            location: CodeLocation::ModuleLevel,
-            inserted_lines: 1,
-            deleted_lines: 0,
-            demonstrations: states
-                .iter()
-                .enumerate()
-                .map(|(index, state)| RelatedDemonstration {
-                    number: format!("1.{}", index + 1),
-                    state: *state,
-                })
-                .collect(),
-        };
-        let mut cell = String::new();
-        write_related_demonstrations(&mut cell, &change).unwrap();
-        cell
-    }
-
-    #[test]
-    fn many_unchanged_demonstrations_appear_as_a_count() {
-        use DemonstrationState::{Added, Unchanged};
-        assert_eq!(write_cell(&[]), "none");
-        assert_eq!(
-            write_cell(&[Unchanged, Unchanged]),
-            "Not on the poster: 1.1 (unchanged), 1.2 (unchanged)"
-        );
-        assert_eq!(
-            write_cell(&[Unchanged, Added, Unchanged, Unchanged, Unchanged]),
-            "1.2 (added), 4 unchanged"
         );
     }
 }

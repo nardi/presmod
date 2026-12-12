@@ -73,6 +73,15 @@ html {
 .diff-block h1, .diff-block h2, .diff-block h3, .diff-block h4 { margin-top: 0; }
 
 /* Changed words in a changed paragraph, as in the VS Code diff editor. */
+/* A line in place of a stretch of unchanged blocks, on a page with a limited context. */
+p.folded {
+    color: var(--muted);
+    font-style: italic;
+    text-align: center;
+    border-top: 1px dashed var(--muted);
+    border-bottom: 1px dashed var(--muted);
+    padding: 2px 0;
+}
 .diff-block del, .diff-block ins { text-decoration: none; border-radius: 2px; }
 .diff-block del { background: var(--removed-text); }
 .diff-block ins { background: var(--inserted-text); }

@@ -63,16 +63,6 @@ pub struct CodeChange {
     pub demonstrations: Vec<RelatedDemonstration>,
 }
 
-impl CodeChange {
-    /// Returns whether a related demonstration is changed or added, so that the poster
-    /// shows a change for the location.
-    pub fn is_on_poster(&self) -> bool {
-        self.demonstrations
-            .iter()
-            .any(|demonstration| demonstration.state != DemonstrationState::Unchanged)
-    }
-}
-
 /// The data that relates the demonstrations in the new poster to a code change.
 pub struct DemonstrationSources<'a> {
     /// The indexes in the new demonstration order of the demonstrations that refer to

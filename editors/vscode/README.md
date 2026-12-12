@@ -26,12 +26,12 @@ opens the file at its line.
 | Command | Result |
 | --- | --- |
 | presmod: Toggle Poster Changes | Switches the preview between the poster and the diff page for the module. |
-| presmod: Show Poster Changes | Opens the summary page for the changes in the project in a new tab. |
+| presmod: Show Poster Changes | Opens the diff page for the top-level package in the preview. |
 
 The preview toolbar also contains a button for "presmod: Toggle Poster Changes". In the
 changes mode, the preview shows the output of `presmod diff` for the module, with the
-same updates, scrolling and double-clicks as the poster. A link on the summary page
-opens the diff page for its module in the preview.
+same updates, scrolling and double-clicks as the poster. The diff page shows all
+unchanged blocks. A link to another module opens the diff page for that module.
 
 The setting `presmod.diffBase` contains the old revision, such as `main`. When it is
 empty, the old revision is the merge base of `HEAD` and the default branch of the

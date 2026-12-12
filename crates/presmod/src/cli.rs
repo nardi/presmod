@@ -217,12 +217,44 @@ struct DiffArguments {
     /// The output format for `--print`. The default is markdown.
     #[arg(long, value_enum, conflicts_with = "serve")]
     format: Option<DiffFormatArgument>,
+    /// The number of unchanged blocks to keep before and after each change, or `all`
+    /// for whole posters. The other unchanged blocks become one line. The default is 3.
+    #[arg(
+        long,
+        value_name = "N|all",
+        value_parser = parse_context,
+        conflicts_with_all = ["serve", "port", "no_browser"]
+    )]
+    context: Option<ContextArgument>,
     /// The server port. The default is a port that the operating system selects.
     #[arg(long, conflicts_with = "print")]
     port: Option<u16>,
     /// Does not open the browser in server mode.
     #[arg(long, conflicts_with = "print")]
     no_browser: bool,
+}
+
+/// The values of `presmod diff --context`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContextArgument {
+    /// The number of unchanged blocks before and after each change.
+    Blocks(usize),
+    /// The whole posters.
+    All,
+}
+
+/// The number of unchanged blocks before and after each change without `--context`.
+const DEFAULT_CONTEXT: usize = 3;
+
+/// Parses the value of `presmod diff --context`.
+fn parse_context(value: &str) -> Result<ContextArgument, String> {
+    if value == "all" {
+        return Ok(ContextArgument::All);
+    }
+    value
+        .parse()
+        .map(ContextArgument::Blocks)
+        .map_err(|_| "The value must be a number or `all`.".to_owned())
 }
 
 /// The values of `presmod diff --format`.
@@ -232,8 +264,8 @@ enum DiffFormatArgument {
     Markdown,
     /// One JSON object.
     Json,
-    /// The HTML fragment for the summary page, or for the diff page of the one module
-    /// that the paths select.
+    /// The HTML fragment for the diff page of each module whose poster changed, or for
+    /// the one module that the paths select.
     Html,
 }
 
@@ -502,8 +534,8 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
 
     /// Runs `presmod diff` in print mode or in server mode and returns the exit status.
     ///
-    /// The mode follows the options as in `run_show`. `--check` and `--exit-code` also
-    /// select print mode.
+    /// The mode follows the options as in `run_show`. `--check`, `--exit-code` and
+    /// `--context` also select print mode.
     fn run_diff(
         &mut self,
         arguments: DiffArguments,
@@ -514,7 +546,8 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
         let has_print_option = arguments.format.is_some()
             || arguments.stdin_filename.is_some()
             || arguments.check
-            || arguments.exit_code;
+            || arguments.exit_code
+            || arguments.context.is_some();
         let has_serve_option = arguments.port.is_some() || arguments.no_browser;
         let serves = arguments.serve
             || has_serve_option
@@ -548,6 +581,11 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
                 Some(DiffFormatArgument::Markdown) | None => DiffFormat::Markdown,
                 Some(DiffFormatArgument::Json) => DiffFormat::Json,
                 Some(DiffFormatArgument::Html) => DiffFormat::Html,
+            },
+            context: match arguments.context {
+                Some(ContextArgument::Blocks(count)) => Some(count),
+                Some(ContextArgument::All) => None,
+                None => Some(DEFAULT_CONTEXT),
             },
         };
         let outcome = print_diff(self.output, options)?;
@@ -772,6 +810,20 @@ mod tests {
             error_output.starts_with("error: Cannot start the server:"),
             "{error_output}"
         );
+    }
+
+    #[test]
+    fn the_context_is_a_number_or_all() {
+        assert_eq!(parse_context("all"), Ok(ContextArgument::All));
+        assert_eq!(parse_context("2"), Ok(ContextArgument::Blocks(2)));
+        assert!(parse_context("many").is_err());
+        let directory = crate::git::testing::create_repository(DEMO_FILES);
+        for context in ["0", "all"] {
+            let arguments = ["--color", "never", "diff", "--context", context];
+            let (exit_status, output, _) = run_command(&arguments, directory.path());
+            assert_eq!(exit_status, 0);
+            assert!(output.ends_with("No poster changed.\n"), "{output}");
+        }
     }
 
     #[test]

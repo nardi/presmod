@@ -35,13 +35,14 @@ export async function findDiffBase(root: string, configuredBase: string): Promis
 }
 
 /**
- * Returns the arguments for the HTML diff page of the module in `filePath`.
+ * Returns the arguments for the HTML diff page of the module in `filePath`. The page shows
+ * all unchanged blocks, as the poster does.
  *
  * With `hasInput` set, `presmod` reads the content of `filePath` from standard input. A
  * single revision as `base` compares that revision with the working tree.
  */
 export function createDiffArguments(base: string, filePath: string, hasInput: boolean): string[] {
-  const args = ["--quiet", "diff", "--print", "--format", "html"];
+  const args = ["--quiet", "diff", "--print", "--format", "html", "--context", "all"];
   if (hasInput) {
     args.push("--stdin-filename", filePath);
   }
@@ -75,4 +76,17 @@ export function findModuleFile(json: string, module: string): string | undefined
     }
   }
   return diff.modules.find((change) => change.old?.path === module)?.old?.file;
+}
+
+/**
+ * Returns the file for the top-level package in the output of
+ * `presmod diff --format json`, or `undefined` when the package did not change. The
+ * top-level package is the module whose dotted path has no dot.
+ */
+export function findTopPackageFile(json: string): string | undefined {
+  const diff = JSON.parse(json) as DiffJson;
+  const change = diff.modules.find(
+    (candidate) => !(candidate.new?.path ?? candidate.old?.path ?? ".").includes("."),
+  );
+  return change?.new?.file ?? change?.old?.file;
 }

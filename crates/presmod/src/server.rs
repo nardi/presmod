@@ -32,7 +32,7 @@ use crate::commands::{
     CommandError, LoadOptions, load_diff, load_project, render_poster, resolve_module,
 };
 use crate::diff::RevisionOptions;
-use crate::diff_pages::write_diff_page;
+use crate::diff_pages::{find_first_page_path, write_diff_page};
 use crate::git::RevisionRange;
 use crate::html::{PageTheme, write_error_page_html};
 use crate::project::ProjectError;
@@ -72,7 +72,8 @@ pub struct DiffSource {
 }
 
 impl DiffSource {
-    /// Writes the full diff page for the summary or for a module path.
+    /// Writes the full diff page for a module path, or for the top-level package without
+    /// a path.
     fn write_page(
         &self,
         current_directory: &Path,
@@ -112,7 +113,7 @@ pub fn create_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
-/// Returns the page for the top-level package, or the summary page for the diff pages.
+/// Returns the page for the top-level package.
 async fn show_top_package(
     State(state): State<ServerState>,
     Query(query): Query<PageQuery>,
@@ -288,7 +289,8 @@ pub type BrowserOpener = fn(String) -> io::Result<()>;
 pub enum ServedPages {
     /// The posters, with the target for the first page.
     Posters { target: Option<String> },
-    /// The diff pages. The first page is the summary page.
+    /// The diff pages. The first page is the page for the top-level package, or for the
+    /// module that the paths select.
     Diff(DiffSource),
 }
 
@@ -339,9 +341,10 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
                 override_file: None,
             };
             let loaded = load_diff(revisions, &source.paths, source.coverage_path.as_deref())?;
+            let first_path = find_first_page_path(&loaded);
             let settings = loaded.revisions.new.project.settings;
             let watches = source.range.ends_in_working_tree();
-            (String::new(), settings, watches, Some(Arc::new(source)))
+            (first_path, settings, watches, Some(Arc::new(source)))
         }
     };
     let project_root = project_settings.project_root;
@@ -615,14 +618,14 @@ mod tests {
             paths: Vec::new(),
             coverage_path: None,
         }));
-        let (status, summary, _) = request(&state, "/").await;
+        let (status, package, _) = request(&state, "/").await;
         assert_eq!(status, StatusCode::OK);
         for letter in ["Added\">A", "Moved\">R", "Modified\">M", "Deleted\">D"] {
-            assert!(summary.contains(letter), "{summary}");
+            assert!(package.contains(letter), "{package}");
         }
         // A module in a removed package appears in the nearest package that remains.
-        assert!(summary.contains("<del>old</del>"), "{summary}");
-        assert!(summary.contains("<del>dropped</del>"), "{summary}");
+        assert!(package.contains("<del>old</del>"), "{package}");
+        assert!(package.contains("<del>dropped</del>"), "{package}");
         let (_, tokens, _) = request(&state, "/demo.tokens?theme=dark").await;
         assert!(tokens.contains("<ins>each</ins>"), "{tokens}");
         let (_, gone, _) = request(&state, "/demo.gone").await;
@@ -636,9 +639,23 @@ mod tests {
     }
 
     #[test]
-    fn the_diff_server_writes_the_summary_address() {
+    fn the_diff_server_writes_the_package_address() {
         let directory = create_diff_directory();
-        for range in [None, Some("HEAD..HEAD")] {
+        let cases = [
+            (None, Vec::new(), "/\n"),
+            (Some("HEAD..HEAD"), Vec::new(), "/\n"),
+            (
+                None,
+                vec![PathBuf::from("src/demo/tokens.py")],
+                "/demo.tokens\n",
+            ),
+            (
+                None,
+                vec![PathBuf::from("src/demo/gone.py")],
+                "/demo.gone\n",
+            ),
+        ];
+        for (range, paths, url_end) in cases {
             let mut output = Vec::new();
             let mut status = status_writer();
             let options = ServeOptions {
@@ -646,7 +663,7 @@ mod tests {
                 uses_cache: false,
                 pages: ServedPages::Diff(DiffSource {
                     range: RevisionRange::parse(range),
-                    paths: Vec::new(),
+                    paths,
                     coverage_path: None,
                 }),
                 port: None,
@@ -655,7 +672,7 @@ mod tests {
             let result = serve_pages(&mut output, &mut status, options, std::future::ready(()));
             assert!(result.is_ok());
             let output = String::from_utf8(output).unwrap();
-            assert!(output.ends_with("/\n"), "{output}");
+            assert!(output.ends_with(url_end), "{output}");
             let status = String::from_utf8(status.stream.into_inner()).unwrap();
             assert!(status.contains("diff pages at"), "{status}");
         }

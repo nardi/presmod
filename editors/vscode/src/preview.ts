@@ -1,7 +1,6 @@
 /**
  * Contains the poster preview, a webview that shows the poster for a Python module or,
- * in the changes mode, the diff page for the module. Also contains the summary preview,
- * which shows the summary page for `presmod diff`.
+ * in the changes mode, the diff page for the module.
  */
 
 import { randomBytes } from "node:crypto";
@@ -10,7 +9,7 @@ import * as vscode from "vscode";
 
 import type { BinaryLocator } from "./binary.ts";
 import { createProjectPath, findProjectRoot } from "./projects.ts";
-import { createDiffArguments, findDiffBase, findModuleFile } from "./revisions.ts";
+import { createDiffArguments, findDiffBase, findModuleFile, findTopPackageFile } from "./revisions.ts";
 import { runProcess } from "./runner.ts";
 
 /** The time without a change before the preview renders the poster again. */
@@ -21,7 +20,9 @@ type PosterSource =
   /** The poster for a source module or test file, which can have unsaved content. */
   | { kind: "file"; root: string; filePath: string }
   /** The poster for a dotted module path, from a link in another poster. */
-  | { kind: "module"; root: string; module: string };
+  | { kind: "module"; root: string; module: string }
+  /** The poster for the top-level package of the project. */
+  | { kind: "package"; root: string };
 
 /** A message from the webview script. */
 type WebviewMessage =
@@ -62,7 +63,11 @@ class PosterPreview {
   /** Sets the panel title from the module and the lock state. */
   updateTitle(): void {
     const name =
-      this.source.kind === "file" ? path.basename(this.source.filePath, ".py") : this.source.module;
+      this.source.kind === "file"
+        ? path.basename(this.source.filePath, ".py")
+        : this.source.kind === "module"
+          ? this.source.module
+          : path.basename(this.source.root);
     const kind = this.changes ? "Changes" : "Poster";
     this.panel.title = `${this.locked ? "[Locked] " : ""}${kind} ${name}`;
   }
@@ -92,6 +97,9 @@ class PosterPreview {
   /** Returns the arguments and the standard input for `presmod show`. */
   private createShowCommand(): { args: string[]; input?: string } {
     const args = ["show", "--print", "--format", "html", "--quiet"];
+    if (this.source.kind === "package") {
+      return { args };
+    }
     if (this.source.kind === "module") {
       return { args: [...args, this.source.module] };
     }
@@ -104,8 +112,8 @@ class PosterPreview {
 
   /**
    * Returns the arguments and the standard input for `presmod diff`. A dotted module path
-   * is converted to the module file through the JSON output, because `presmod diff`
-   * selects modules by path.
+   * or the top-level package is converted to the module file through the JSON output,
+   * because `presmod diff` selects modules by path.
    */
   private async createDiffCommand(binary: string): Promise<{ args: string[]; input?: string }> {
     const root = this.source.root;
@@ -115,7 +123,10 @@ class PosterPreview {
       filePath = this.source.filePath;
     } else {
       const json = await runProcess(binary, ["--quiet", "diff", "--print", "--format", "json", base], root);
-      const file = json.status === 0 ? findModuleFile(json.stdout, this.source.module) : undefined;
+      const source = this.source;
+      const findFile = (output: string): string | undefined =>
+        source.kind === "module" ? findModuleFile(output, source.module) : findTopPackageFile(output);
+      const file = json.status === 0 ? findFile(json.stdout) : undefined;
       if (file === undefined) {
         // An unchanged module has the same poster in both revisions.
         return this.createShowCommand();
@@ -137,51 +148,6 @@ function findOpenDocument(filePath: string): vscode.TextDocument | undefined {
   return vscode.workspace.textDocuments.find((candidate) => candidate.uri.fsPath === filePath);
 }
 
-/** One webview panel that shows the summary page for `presmod diff`. */
-class SummaryPreview {
-  /** The number of the last render request. An older result is ignored. */
-  private request = 0;
-  /** The last rendered HTML, which the webview receives when it is ready. */
-  private html = "";
-  /** The webview panel. */
-  readonly panel: vscode.WebviewPanel;
-  /** The project root. */
-  readonly root: string;
-  /** The binary selection. */
-  private readonly binaries: BinaryLocator;
-
-  constructor(panel: vscode.WebviewPanel, root: string, binaries: BinaryLocator) {
-    this.panel = panel;
-    this.root = root;
-    this.binaries = binaries;
-  }
-
-  /** Renders the summary page for the changes in the project and sends it to the webview. */
-  async render(): Promise<void> {
-    const request = ++this.request;
-    let html: string;
-    try {
-      const binary = await this.binaries.locateBinary();
-      const base = await findConfiguredBase(this.root);
-      this.panel.title = `Poster Changes since ${base.slice(0, 12)}`;
-      const args = ["--quiet", "diff", "--print", "--format", "html", base];
-      const result = await runProcess(binary, args, this.root);
-      html = result.status === 0 ? result.stdout : createErrorHtml(result.stderr);
-    } catch (error) {
-      html = createErrorHtml(String(error));
-    }
-    if (request === this.request) {
-      this.html = html;
-      void this.panel.webview.postMessage({ type: "update", html });
-    }
-  }
-
-  /** Sends the last rendered HTML to a webview that just loaded its script. */
-  sendCurrentHtml(): void {
-    void this.panel.webview.postMessage({ type: "update", html: this.html });
-  }
-}
-
 /** Returns the HTML for an error message from `presmod`. */
 function createErrorHtml(message: string): string {
   const escaped = message.trim().replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -195,8 +161,6 @@ function createErrorHtml(message: string): string {
 export class PosterPreviews implements vscode.Disposable {
   /** The open previews. */
   private readonly previews = new Set<PosterPreview>();
-  /** The open summary previews. */
-  private readonly summaries = new Set<SummaryPreview>();
   /** The preview that was active last, which the lock command toggles. */
   private lastActive: PosterPreview | undefined;
   /** The pending render timer for each document. */
@@ -269,7 +233,10 @@ export class PosterPreviews implements vscode.Disposable {
     void preview.render();
   }
 
-  /** Opens the summary page for the changes in the project of the active editor. */
+  /**
+   * Opens the diff page for the top-level package of the project of the active editor in
+   * the poster preview.
+   */
   showPosterChanges(): void {
     const filePath =
       vscode.window.activeTextEditor?.document.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -281,12 +248,7 @@ export class PosterPreviews implements vscode.Disposable {
       void vscode.window.showErrorMessage("Open a file in a directory with a `pyproject.toml` file.");
       return;
     }
-    const panel = this.createPanel("presmod.changes", vscode.ViewColumn.Active);
-    const summary = new SummaryPreview(panel, root, this.binaries);
-    this.summaries.add(summary);
-    panel.onDidDispose(() => this.summaries.delete(summary));
-    panel.webview.onDidReceiveMessage((message: WebviewMessage) => this.handleSummaryMessage(summary, message));
-    void summary.render();
+    this.showInPreview({ kind: "package", root }, vscode.ViewColumn.Beside, true);
   }
 
   /** Locks or unlocks the preview that was active last. */
@@ -334,24 +296,6 @@ export class PosterPreviews implements vscode.Disposable {
     panel.webview.onDidReceiveMessage((message: WebviewMessage) => this.handleMessage(preview, message));
     void preview.render();
     return preview;
-  }
-
-  /**
-   * Handles a message from the webview script of a summary preview. A link to a module
-   * opens its diff page in the poster preview.
-   */
-  private async handleSummaryMessage(summary: SummaryPreview, message: WebviewMessage): Promise<void> {
-    if (message.type === "ready") {
-      summary.sendCurrentHtml();
-    } else if (message.type === "openPoster") {
-      const source: PosterSource = { kind: "module", root: summary.root, module: message.module };
-      const preview = this.showInPreview(source, vscode.ViewColumn.Beside, true);
-      // The new page is not rendered yet, so the scroll target is sent after the render.
-      await preview.render();
-      void preview.panel.webview.postMessage({ type: "scrollToId", id: message.id });
-    } else if (message.type === "openFile") {
-      await openFileAtLine(path.join(summary.root, message.file), message.line);
-    }
   }
 
   /** Handles a message from the webview script of `preview`. */
@@ -430,9 +374,8 @@ export class PosterPreviews implements vscode.Disposable {
    */
   private renderProject(document: vscode.TextDocument): void {
     const root = findProjectRoot(document.uri.fsPath);
-    for (const preview of [...this.previews, ...this.summaries]) {
-      const previewRoot = preview instanceof SummaryPreview ? preview.root : preview.source.root;
-      if (previewRoot === root) {
+    for (const preview of this.previews) {
+      if (preview.source.root === root) {
         void preview.render();
       }
     }
@@ -442,7 +385,6 @@ export class PosterPreviews implements vscode.Disposable {
     this.timers.forEach((timer) => clearTimeout(timer));
     this.subscriptions.forEach((subscription) => subscription.dispose());
     this.previews.forEach((preview) => preview.panel.dispose());
-    this.summaries.forEach((summary) => summary.panel.dispose());
   }
 }
 
