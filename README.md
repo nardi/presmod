@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-for-dark-theme.svg">
-  <img src="assets/logo-for-light-theme.svg" alt="" width="96" align="right">
+  <img src="assets/logo-for-light-theme.svg" alt="" width="64" align="right">
 </picture>
 
 # presmod
