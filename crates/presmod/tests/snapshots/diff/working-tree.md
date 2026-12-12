@@ -1,75 +1,93 @@
-# Poster changes since `HEAD`
+Poster changes since `HEAD`.
 
-5 modules changed, 1 module moved, 1 module added, 1 module removed and 2 storylines changed. 6 rule violations introduced and 3 resolved. The `[tool.presmod.lint]` table changed. Both revisions are checked with the new table.
-
-## Storyline of `demo`
-
-1. `added` (added)
-2. `moved` (moved)
-3. `sub`
-4. `tokens`
-5. `parse`
-
-- `removed` (removed)
-
-## Storyline of `demo.sub`
-
-1. `second`
-2. `first`
-
-## `demo`
+# `demo`
 
 `demo`\
 `src/demo/__init__.py`
 
-### Overview
+Turns text into a syntax tree.
 
-```diff
- Turns text into a syntax tree.
-+
-+Now with more modules.
-```
+> <ins>Now with more modules.</ins>
 
-### Public interface
+## Public interface
 
-`moved`: added.
+> ### ~~`tokenize`~~ {#tokenize}
+>
+> ~~Re-exported from [`demo.tokens.tokenize`](demo.tokens.md#tokenize).~~
+>
+> ~~Split `text` at whitespace.~~
 
-`renamed`: removed.
+### `parse` {#parse}
 
-The order in `__all__` changed. The new order is `parse`, `tokenize`, `run_parse` and `moved`.
+Re-exported from [`demo.parse.parse`](demo.parse.md#parse).
 
-### Code changes
+Parse the tokens from [`tokenize`](#tokenize).
 
-| Location | Lines | Demonstrations |
-| --- | --- | --- |
-| Module level | +5 -3 | none |
+> ### <ins>`tokenize`</ins> {#tokenize}
+>
+> <ins>Re-exported from [`demo.tokens.tokenize`](demo.tokens.md#tokenize).</ins>
+>
+> <ins>Split `text` at whitespace.</ins>
 
-## `removed`
+### `run_parse` {#run_parse}
+
+Re-exported from [`demo.parse.parse`](demo.parse.md#parse).
+
+Parse the tokens from [`tokenize`](#tokenize).
+
+> ### ~~`renamed`~~ <ins>`moved`</ins> {#moved}
+>
+> Re-exported from ~~[`demo.renamed`](demo.renamed.md)~~ <ins>[`demo.moved`](demo.moved.md)</ins>.
+
+A module that moves.
+
+## Contents
+
+> - ~~[`removed`](demo.removed.md): A module that goes away.~~
+> - ~~[`renamed`](demo.renamed.md): A module that moves.~~
+> - ~~[`sub`](demo.sub.md): A subpackage.~~
+> - ~~[`tokens`](demo.tokens.md): Splits text into tokens.~~
+> - ~~[`parse`](demo.parse.md): Parses tokens.~~
+>
+> - <ins>[`added`](demo.added.md): A new module.</ins>
+> - <ins>[`moved`](demo.moved.md): A module that moves.</ins>
+> - <ins>[`sub`](demo.sub.md): A subpackage.</ins>
+> - <ins>[`tokens`](demo.tokens.md): Splits text into tokens.</ins>
+> - <ins>[`parse`](demo.parse.md): Parses tokens.</ins>
+
+# `removed`
 
 `demo.removed`\
 `src/demo/removed.py`
 
 The module was removed.
 
-## `added`
+A module that goes away.
+
+## Public interface
+
+> [!NOTE]
+> **PM002** This module has no `__all__`, so the poster has no public interface.
+
+# `added`
 
 `demo.added`\
 `src/demo/added.py`
 
-The module was added. Its full poster follows.
+The module was added.
 
 A new module.
 
-### Not a heading
+## Not a heading
 
 ```python
 # A comment
 x = 1
 ```
 
-### Public interface
+## Public interface
 
-#### `VALUE` {#VALUE}
+### `VALUE` {#VALUE}
 
 ```python
 VALUE: int
@@ -77,207 +95,256 @@ VALUE: int
 
 A value.
 
-### Demonstrations {#demonstrations}
+## Demonstrations {#demonstrations}
 
 > [!NOTE]
 > **PM005** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.
 
-## `moved`
+# `moved`
 
 `demo.moved`\
 `src/demo/moved.py`
 
-The module was moved from `demo.renamed` in `src/demo/renamed.py`.
+The module was moved from `demo.renamed`.
 
-## `second`
+A module that moves.
 
-`demo.sub.second`\
-`src/demo/sub/second.py`
+## Public interface
 
-### Code changes
+> [!NOTE]
+> **PM002** This module has no `__all__`, so the poster has no public interface.
 
-| Location | Lines | Demonstrations |
-| --- | --- | --- |
-| Module level | +1 -1 | none |
-
-## `first`
-
-`demo.sub.first`\
-`src/demo/sub/first.py`
-
-### Code changes
-
-| Location | Lines | Demonstrations |
-| --- | --- | --- |
-| Module level | +1 -1 | none |
-
-## `tokens`
+# `tokens`
 
 `demo.tokens`\
 `src/demo/tokens.py`
 
-### Public interface
+Splits text into tokens.
 
-`tokenize`: the signature changed.
+## Public interface
 
-```diff
--def tokenize(text: str) -> list[str]
-+def tokenize(text: str, limit: int = 3) -> list[str]
+### `tokenize` {#tokenize}
+
+> ```diff
+> -def tokenize(text: str) -> list[str]
+> +def tokenize(text: str, limit: int = 3) -> list[str]
+> ```
+
+Split `text` at whitespace.
+
+Re-exported as:
+
+- `demo.tokenize`
+
+> Demonstrated in: ~~[1.1](#test_words)~~ <ins>[1.1](#test_last)</ins>, ~~[1.2](#test_old_name)~~ <ins>[1.2](#test_words)</ins>, ~~[1.4](#test_last)~~ <ins>[1.3](#test_new_name)</ins>, ~~[1.6](#test_unnamed)~~ <ins>[1.4](#test_added), [1.6](#test_renamed)</ins>, [2](#TestEdges)
+
+### `Token` {#Token}
+
+```python
+class Token
 ```
 
-`Token`: the docstring changed.
+> A token <ins>of text</ins>.
 
-```diff
--A token.
-+A token of text.
+### `LIMIT` {#LIMIT}
+
+> ~~The limit.~~
+>
+> ```diff
+> +LIMIT: int
+> ```
+>
+> <ins>The new limit.</ins>
+
+### `path` {#path}
+
+Import path: `os.path`
+
+> ~~Import path: `re`~~
+>
+> ### ~~`old_name`~~ {#old_name}
+>
+> ```diff
+> -def old_name()
+> ```
+>
+> ~~Old.~~
+>
+> ### ~~`re`~~ <ins>`new_name`</ins> {#new_name}
+>
+> ```diff
+> +def new_name()
+> ```
+>
+> <ins>New.</ins>
+
+### `tokenize` {#tokenize}
+
+> ```diff
+> -def tokenize(text: str) -> list[str]
+> +def tokenize(text: str, limit: int = 3) -> list[str]
+> ```
+
+Split `text` at whitespace.
+
+Re-exported as:
+
+- `demo.tokenize`
+
+## Demonstrations {#demonstrations}
+
+> ```diff
+> -from demo.tokens import tokenize
+> -
+> -ONE = 1
+> -TWO = 2
+> -THREE = 3
+> -FOUR = 4
+> -FIVE = 5
+> -SIX = 6
+> -SEVEN = 7
+> -EIGHT = 8
+> -NINE = 9
+> ```
+>
+> Demonstrations for [`tokenize`](#tokenize) <ins>with a limit</ins>.
+>
+> ```diff
+> +tokenize("a b", limit=1)
+> ```
+>
+> ```diff
+> +from demo.tokens import tokenize
+> +
+> +ONE = 1.0
+> +TWO = 2
+> +THREE = 3
+> +FOUR = 4
+> +FIVE = 5
+> +SIX = 6
+> +SEVEN = 7
+> +EIGHT = 8
+> +NINE = 9
+> +TEN = 10
+> ```
+>
+> ### <ins>1.1. Last</ins> {#test_last}
+>
+> ```diff
+> +assert tokenize(" ") == ["", ""]
+> ```
+
+### 1.2. Words become tokens {#test_words}
+
+> <ins>Each word is one token.</ins>
+
+```python
+assert tokenize("a b") == ["a", "b"]
 ```
 
-`LIMIT`: the declaration and the docstring changed.
+> ### 1.3. Spaces split {#test_new_name}
 
-```diff
-+LIMIT: int
+More text.
+
+```python
+assert tokenize("a  b") == ["a", "b"]
 ```
 
-```diff
--The limit.
-+The new limit.
+> ```diff
+> -assert True
+> ```
+>
+> ### ~~1.4. Last~~ {#test_last}
+>
+> ```diff
+> -assert tokenize("") == [""]
+> ```
+>
+> ### 1.4. ~~Gone~~ <ins>Added</ins> {#test_added}
+>
+> ```diff
+> +assert tokenize("c") == ["c"]
+> ```
+
+### 1.5. Only a docstring {#test_only_docstring}
+
+> ### 1.6. ~~Unnamed~~ <ins>Renamed</ins> {#test_renamed}
+
+```python
+assert tokenize("x") == ["x"]
 ```
 
-`path`: the import changed.
+> ### 2. Edge cases <ins>of `tokenize`</ins> {#TestEdges}
 
-```diff
--from os import path
-+import os.path
+Some edges.
+
+```python
+CASE = ""
 ```
 
-`new_name`: added.
+#### 2.1. Empty text {#TestEdges.test_empty}
 
-`tokenize`: the signature changed.
-
-```diff
--def tokenize(text: str) -> list[str]
-+def tokenize(text: str, limit: int = 3) -> list[str]
+```python
+assert tokenize("") == [""]
 ```
 
-`re`: removed.
+> ### 3. ~~Removed cases~~ <ins>Added</ins> {#TestAdded}
+>
+> #### 3.1. Any {#TestAdded.test_any}
 
-`old_name`: removed.
-
-### Test file introduction
-
-````diff
--Demonstrations for `tokenize`.
-+Demonstrations for `tokenize` with a limit.
-+
-+```python
-+tokenize("a b", limit=1)
-+```
-````
-
-### Chapters
-
-2. Edge cases of `tokenize`: the title changed.
-
-```diff
--Edge cases
-+Edge cases of `tokenize`
+```python
+assert True
 ```
 
-3. Added: added.
-
-was 3. Removed cases: removed.
-
-### Demonstrations
-
-1.1. Last: the body changed.
-
-```diff
--assert tokenize("") == [""]
-+assert tokenize(" ") == ["", ""]
-```
-
-1.2. Words become tokens: the description changed.
-
-```diff
-+Each word is one token.
-```
-
-1.3. Spaces split: renamed from `test_old_name`.
-
-1.4. Added: added.
-
-1.6. Renamed: renamed from `test_unnamed` and the title changed.
-
-```diff
--Unnamed
-+Renamed
-```
-
-3.1. Any: renamed from `TestRemoved.test_any`.
-
-was 1.3. Gone: removed.
-
-The order of the demonstrations changed. The new order is `test_last`, `test_words`, `test_new_name`, `test_added`, `test_only_docstring`, `test_renamed`, `TestEdges.test_empty` and `TestAdded.test_any`.
-
-The code between the demonstrations changed.
-
-```diff
- from demo.tokens import tokenize
- 
--ONE = 1
-+ONE = 1.0
- TWO = 2
- THREE = 3
- FOUR = 4
-@@
- SEVEN = 7
- EIGHT = 8
- NINE = 9
-+TEN = 10
- CASE = ""
-```
-
-### Code changes
-
-| Location | Lines | Demonstrations |
-| --- | --- | --- |
-| `LIMIT` | +2 -2 | none |
-| `Token` | +1 -1 | none |
-| `tokenize` | +1 -1 | 1.1 (changed), 1.2 (changed), 1.3 (changed), 1.4 (added), 1.6 (changed), 2.1 (unchanged) |
-| `old_name` | +0 -2 | none |
-| `new_name` | +2 -0 | none |
-| Module level | +5 -2 | none |
-
-## `parse`
+# `parse`
 
 `demo.parse`\
 `src/demo/parse.py`
 
-### Chapters
+Parses tokens.
 
-1. The tests outside a class: added.
+## Public interface
 
-2. Parsing: the introduction changed.
+### `parse` {#parse}
 
-```diff
--Old introduction.
-+New introduction.
+```python
+def parse(text: str) -> list[str]
 ```
 
-### Demonstrations
+Parse the tokens from [`tokenize`](demo.tokens.md#tokenize).
 
-1.1. Empty: added.
+Re-exported as:
 
-## Rule violations
+- `demo.parse`
+- `demo.run_parse`
 
-| Change | Code | Severity | Module | Subject |
-| --- | --- | --- | --- | --- |
-| Introduced | `PM005` | error | `demo.added` | none |
-| Introduced | `PM012` | warning | `demo.tokens` | `new_name` |
-| Introduced | `PM006` | error | `tests/test_orphan.py` | none |
-| Introduced | `PM009` | warning | `demo.parse` | `test_empty` |
-| Introduced | `PM009` | warning | `demo.tokens` | `test_renamed` |
-| Introduced | `PM009` | warning | `demo.tokens` | `TestAdded` |
-| Resolved | `PM002` | error | `demo.removed` | none |
-| Resolved | `PM012` | warning | `demo.tokens` | `old_name` |
-| Resolved | `PM009` | warning | `demo.tokens` | `test_unnamed` |
+Demonstrated in: [all](#demonstrations)
+
+### `missing` {#missing}
+
+> [!NOTE]
+> **PM004** This module does not define or import `missing`.
+
+## Demonstrations {#demonstrations}
+
+Demonstrations for [`parse`](#parse).
+
+```python
+from demo.parse import parse
+```
+
+> ### <ins>1.1. Empty</ins> {#test_empty}
+>
+> ```diff
+> +assert parse("") == [""]
+> ```
+
+### 2. Parsing {#TestParse}
+
+> ~~Old~~ <ins>New</ins> introduction.
+
+#### 2.1. Words {#TestParse.test_words}
+
+```python
+assert parse("a b") == ["a", "b"]
+```

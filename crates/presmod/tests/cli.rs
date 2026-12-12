@@ -446,10 +446,11 @@ fn run_git(directory: &Path, arguments: &[&str]) {
     assert!(output.status.success(), "{}", read_stderr(&output));
 }
 
-/// Creates a repository with the project in `tests/fixtures/diff/old` in a commit, and
-/// the project in `tests/fixtures/diff/new` in the working tree with all changes staged.
-fn create_diff_repository() -> TempDir {
-    let directory = copy_fixture("diff/old");
+/// Creates a repository with the project in `tests/fixtures/<fixture>/old` in a commit,
+/// and the project in `tests/fixtures/<fixture>/new` in the working tree with all
+/// changes staged.
+fn create_fixture_repository(fixture: &str) -> TempDir {
+    let directory = copy_fixture(&format!("{fixture}/old"));
     run_git(directory.path(), &["init", "-q", "-b", "main"]);
     run_git(directory.path(), &["add", "-A"]);
     run_git(
@@ -460,16 +461,21 @@ fn create_diff_repository() -> TempDir {
         let path = directory.path().join(name);
         if path.is_dir() {
             fs::remove_dir_all(path).unwrap();
-        } else {
+        } else if path.exists() {
             fs::remove_file(path).unwrap();
         }
     }
     copy_directory(
-        &find_crate_path("tests/fixtures/diff/new"),
+        &find_crate_path(&format!("tests/fixtures/{fixture}/new")),
         directory.path(),
     );
     run_git(directory.path(), &["add", "-A"]);
     directory
+}
+
+/// Creates the repository for `create_fixture_repository` with the `diff` fixture.
+fn create_diff_repository() -> TempDir {
+    create_fixture_repository("diff")
 }
 
 #[test]
@@ -488,7 +494,7 @@ fn diff_prints_the_poster_changes() {
     let expected = working_tree.replace("since `HEAD`", "for `HEAD~1..HEAD`");
     assert_eq!(read_stdout(&output), expected);
     let output = run_presmod(directory.path(), &["diff", "HEAD..HEAD"]);
-    let expected = "# Poster changes for `HEAD..HEAD`\n\nNo poster changed.\n";
+    let expected = "Poster changes for `HEAD..HEAD`.\n\nNo poster changed.\n";
     assert_eq!(read_stdout(&output), expected);
 }
 
@@ -555,9 +561,14 @@ fn diff_colors_the_line_diffs_and_the_headings() {
         &["--color", "always", "diff", "--", "src/demo/tokens.py"],
     );
     let markdown = read_stdout(&output);
-    assert!(markdown.contains("\x1b[1m# Poster changes"), "{markdown}");
-    assert!(markdown.contains("\x1b[32m+"), "{markdown}");
-    assert!(markdown.contains("\x1b[31m-"), "{markdown}");
+    assert!(markdown.contains("\x1b[1m# `tokens`"), "{markdown}");
+    assert!(markdown.contains("\x1b[32m> +"), "{markdown}");
+    assert!(markdown.contains("\x1b[31m> -"), "{markdown}");
+    assert!(
+        markdown.contains("\x1b[32m<ins>of text</ins>"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("\x1b[31m~~The limit.~~"), "{markdown}");
 }
 
 #[test]
@@ -578,16 +589,23 @@ fn diff_relates_the_demonstrations_that_execute_an_inserted_line() {
     fs::write(directory.path().join("coverage.json"), report).unwrap();
     let arguments = [
         "diff",
+        "--format",
+        "json",
         "--coverage",
         "coverage.json",
         "--",
         "src/demo/tokens.py",
     ];
-    let markdown = read_stdout(&run_presmod(directory.path(), &arguments));
-    assert!(
-        markdown.contains("| Module level | +5 -2 | 1.1 (changed) |"),
-        "{markdown}"
-    );
+    let output = read_stdout(&run_presmod(directory.path(), &arguments));
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let module_level = serde_json::json!({
+        "deleted_lines": 2,
+        "demonstrations": [{"number": "1.1", "state": "changed"}],
+        "inserted_lines": 5,
+        "location": null,
+    });
+    let code = json["modules"][0]["code"].as_array().unwrap();
+    assert!(code.contains(&module_level), "{output}");
 }
 
 #[test]
@@ -595,15 +613,21 @@ fn diff_limits_the_output_to_the_given_paths() {
     let directory = create_diff_repository();
     let output = run_presmod(directory.path(), &["diff", "--", "tests/test_parse.py"]);
     let markdown = read_stdout(&output);
-    assert!(
-        markdown.contains("\n1 module changed. 1 rule violation introduced. "),
-        "{markdown}"
-    );
-    assert!(markdown.contains("\n## `parse`\n"), "{markdown}");
+    assert!(markdown.contains("\n# `parse`\n"), "{markdown}");
+    assert!(!markdown.contains("\n# `tokens`\n"), "{markdown}");
     let output = run_presmod(directory.path(), &["diff", "--", "src/demo/removed.py"]);
     let markdown = read_stdout(&output);
-    let summary = "\n1 module removed. 1 rule violation resolved. The `[tool.presmod.lint]`";
-    assert!(markdown.contains(summary), "{markdown}");
+    let start = "Poster changes since `HEAD`.\n\n# `removed`\n\n`demo.removed`\\\n\
+                 `src/demo/removed.py`\n\nThe module was removed.\n";
+    assert!(markdown.starts_with(start), "{markdown}");
+}
+
+#[test]
+fn diff_marks_the_changes_on_the_poster() {
+    let directory = create_fixture_repository("separator");
+    let output = run_presmod(directory.path(), &["diff"]);
+    assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+    assert_snapshot("diff/separator.md", &read_stdout(&output));
 }
 
 #[test]
@@ -718,5 +742,15 @@ fn the_server_shows_the_diff_pages() {
     assert_eq!(port, free_port);
     let (_, summary) = send_request(port, "/");
     assert!(summary.contains("<code>HEAD~1..HEAD</code>"), "{summary}");
+    assert_eq!(stop_server(&mut child), Some(0));
+
+    let (mut child, port) = start_diff_server(directory.path(), &["HEAD..HEAD"]);
+    let (_, summary) = send_request(port, "/");
+    assert!(summary.contains("No poster changed."), "{summary}");
+    assert_eq!(stop_server(&mut child), Some(0));
+    let arguments = ["HEAD~1..HEAD", "--", "src/demo/removed.py"];
+    let (mut child, port) = start_diff_server(directory.path(), &arguments);
+    let (_, summary) = send_request(port, "/");
+    assert!(summary.contains("1 rule violation resolved."), "{summary}");
     assert_eq!(stop_server(&mut child), Some(0));
 }

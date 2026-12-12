@@ -24,11 +24,11 @@ use crate::checks::{
 };
 use crate::coverage::{CoverageError, CoverageReport};
 use crate::diff::{
-    LoadedRevisions, ModuleChange, NewModuleId, ProjectDiff, RevisionOptions, create_project_diff,
-    load_revisions,
+    LoadedRevisions, ModuleChange, NewModuleId, ProjectDiff, RevisionOptions, RevisionProject,
+    create_project_diff, load_revisions,
 };
 use crate::diff_json::create_diff_json;
-use crate::diff_markdown::{DiffDocument, write_diff_markdown};
+use crate::diff_markdown::{DiffDocument, ModulePosters, write_diff_markdown};
 use crate::diff_pages::write_diff_fragment;
 use crate::git::{GitError, RevisionRange};
 use crate::html::{PageTheme, write_page_html, write_poster_html};
@@ -612,20 +612,65 @@ pub fn load_diff(
     })
 }
 
+/// Returns the poster markdown for a module in one revision.
+fn create_revision_markdown(
+    revision: &mut RevisionProject,
+    module: ModuleId,
+) -> Result<String, CommandError> {
+    revision.parse_module(module)?;
+    let (_, markdown) = create_poster_markdown(&revision.project, module)?;
+    Ok(markdown)
+}
+
 /// Returns the poster markdown for each added module.
 fn create_added_posters(
     loaded: &mut LoadedDiff,
 ) -> Result<HashMap<NewModuleId, String>, CommandError> {
-    let new = &mut loaded.revisions.new;
     let mut added_posters = HashMap::new();
     for change in &loaded.diff.modules {
         if let ModuleChange::Added { new: module } = change {
-            new.parse_module(module.0)?;
-            let (_, markdown) = create_poster_markdown(&new.project, module.0)?;
+            let markdown = create_revision_markdown(&mut loaded.revisions.new, module.0)?;
             added_posters.insert(*module, markdown);
         }
     }
     Ok(added_posters)
+}
+
+/// Returns the posters for the page of each module whose poster changed, in the order
+/// of `ProjectDiff::modules`.
+///
+/// A module counts when it was added, removed or moved, or when its `PosterDiff` is not
+/// empty. A module with only code changes does not count.
+fn create_module_posters(loaded: &mut LoadedDiff) -> Result<Vec<ModulePosters>, CommandError> {
+    let revisions = &mut loaded.revisions;
+    let mut pages = Vec::new();
+    for change in &loaded.diff.modules {
+        let posters = match change {
+            ModuleChange::Added { new } => ModulePosters::Added {
+                new: create_revision_markdown(&mut revisions.new, new.0)?,
+            },
+            ModuleChange::Removed { old, .. } => ModulePosters::Removed {
+                old: create_revision_markdown(&mut revisions.old, old.0)?,
+            },
+            ModuleChange::Matched {
+                old, new, poster, ..
+            } => {
+                let old_path = revisions.old.project.index.module_path(old.0);
+                let new_path = revisions.new.project.index.module_path(new.0);
+                let moved_from = (old_path != new_path).then(|| old_path.to_owned());
+                if poster.is_empty() && moved_from.is_none() {
+                    continue;
+                }
+                ModulePosters::Matched {
+                    old: create_revision_markdown(&mut revisions.old, old.0)?,
+                    new: create_revision_markdown(&mut revisions.new, new.0)?,
+                    moved_from,
+                }
+            }
+        };
+        pages.push(posters);
+    }
+    Ok(pages)
 }
 
 /// Writes the poster changes between two revisions to `output`, for
@@ -640,8 +685,8 @@ pub fn print_diff<W: Write>(
     let range = options.revisions.range;
     let mut loaded = load_diff(options.revisions, options.paths, options.coverage_path)?;
     let added_posters = match options.format {
-        DiffFormat::Html => HashMap::new(),
-        DiffFormat::Markdown | DiffFormat::Json => create_added_posters(&mut loaded)?,
+        DiffFormat::Json => create_added_posters(&mut loaded)?,
+        DiffFormat::Markdown | DiffFormat::Html => HashMap::new(),
     };
     let outcome = DiffOutcome {
         has_poster_change: loaded.diff.has_poster_change(
@@ -652,10 +697,10 @@ pub fn print_diff<W: Write>(
     };
     match options.format {
         DiffFormat::Markdown => {
-            let document = loaded.create_document(range, &added_posters);
+            let pages = create_module_posters(&mut loaded)?;
             let mut markdown = String::new();
             // Writing into a `String` never returns an error.
-            let _ = write_diff_markdown(&mut markdown, &document);
+            let _ = write_diff_markdown(&mut markdown, range, &pages);
             write_styled_markdown(output, markdown.trim_end()).map_err(CommandError::Output)?;
         }
         DiffFormat::Json => {

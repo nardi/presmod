@@ -2,8 +2,8 @@
 //! the functions that load the revisions and match their modules and poster items.
 //!
 //! The comparison works on `PosterContent`, a text form of a poster that owns its
-//! strings. The two revisions then need no shared lifetime, and the markdown output in
-//! `diff_markdown.rs` needs only the text and the two project indexes.
+//! strings. The two revisions then need no shared lifetime, and the JSON output in
+//! `diff_json.rs` needs only the text and the two project indexes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
@@ -1361,7 +1361,8 @@ mod tests {
         print_diff(&mut output, options).unwrap();
         let markdown = String::from_utf8(output).unwrap();
         // The output is not an `AutoStream`, so it contains the color codes.
-        let line = "\x1b[32m+Splits text into words.\x1b[0m\n";
+        let line =
+            "> Splits text into \x1b[31m~~tokens~~\x1b[0m \x1b[32m<ins>words</ins>\x1b[0m.\n";
         assert!(markdown.contains(line), "{markdown}");
     }
 

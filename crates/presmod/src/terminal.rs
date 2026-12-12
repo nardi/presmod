@@ -205,30 +205,85 @@ const DELETED_STYLE: Style = Style::new().fg_color(Some(anstyle::Color::Ansi(Ans
 /// The style for a markdown heading.
 const HEADING_STYLE: Style = Style::new().bold();
 
+/// The markup for changed text outside code: the start marker, the end marker and the
+/// color.
+const CHANGE_MARKUPS: [(&str, &str, Style); 2] = [
+    ("~~", "~~", DELETED_STYLE),
+    ("<ins>", "</ins>", INSERTED_STYLE),
+];
+
+/// Writes a line outside code with `base_style`, with the color of a change on the
+/// text in `~~` and in `<ins>`, followed by a line break. The markers stay in the line.
+fn write_marked_line<W: Write>(output: &mut W, line: &str, base_style: Style) -> io::Result<()> {
+    let mut rest = line;
+    loop {
+        // The first markup in `rest` with a start and an end marker.
+        let next_markup = CHANGE_MARKUPS
+            .iter()
+            .filter_map(|(start, end, style)| {
+                let start_position = rest.find(start)?;
+                let end_search = start_position + start.len();
+                let end_position = end_search + rest[end_search..].find(end)? + end.len();
+                Some((start_position, end_position, style))
+            })
+            .min_by_key(|(start_position, _, _)| *start_position);
+        let Some((start_position, end_position, style)) = next_markup else {
+            break;
+        };
+        let mark_style = base_style.fg_color(style.get_fg_color());
+        let (before, marked) = (&rest[..start_position], &rest[start_position..end_position]);
+        write!(
+            output,
+            "{base_style}{before}{base_style:#}{mark_style}{marked}{mark_style:#}"
+        )?;
+        rest = &rest[end_position..];
+    }
+    writeln!(output, "{base_style}{rest}{base_style:#}")
+}
+
+/// Returns `line` without its blockquote markers, each of which is `>` with an
+/// optional space.
+fn strip_quote_prefix(line: &str) -> &str {
+    let mut content = line;
+    while let Some(rest) = content.strip_prefix('>') {
+        content = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+    content
+}
+
 /// Writes markdown with colors, followed by a line break.
 ///
 /// In a code block with the language `diff`, a line that starts with `+` is green and a
-/// line that starts with `-` is red. A heading outside a code block is bold.
+/// line that starts with `-` is red. Outside code, a heading is bold, text in `~~` is
+/// red and text in `<ins>` is green. The blockquote markers do not count for these
+/// rules, so a code block in a blockquote has the same colors.
 pub fn write_styled_markdown<W: Write>(output: &mut W, markdown: &str) -> io::Result<()> {
     // The fence of the open code block, and whether the block has the language `diff`.
     let mut open_block: Option<(&str, bool)> = None;
     for line in markdown.lines() {
+        let content = strip_quote_prefix(line);
         let style = match open_block {
-            Some((fence, _)) if line == fence => {
+            Some((fence, _)) if content == fence => {
                 open_block = None;
                 Style::new()
             }
-            Some((_, true)) if line.starts_with('+') => INSERTED_STYLE,
-            Some((_, true)) if line.starts_with('-') => DELETED_STYLE,
+            Some((_, true)) if content.starts_with('+') => INSERTED_STYLE,
+            Some((_, true)) if content.starts_with('-') => DELETED_STYLE,
             Some(_) => Style::new(),
-            None if line.starts_with("```") => {
-                let fence_length = line.len() - line.trim_start_matches('`').len();
-                let (fence, language) = line.split_at(fence_length);
+            None if content.starts_with("```") => {
+                let fence_length = content.len() - content.trim_start_matches('`').len();
+                let (fence, language) = content.split_at(fence_length);
                 open_block = Some((fence, language == "diff"));
                 Style::new()
             }
-            None if line.starts_with('#') => HEADING_STYLE,
-            None => Style::new(),
+            None if content.starts_with('#') => {
+                write_marked_line(output, line, HEADING_STYLE)?;
+                continue;
+            }
+            None => {
+                write_marked_line(output, line, Style::new())?;
+                continue;
+            }
         };
         writeln!(output, "{style}{line}{style:#}")?;
     }
@@ -345,7 +400,7 @@ mod tests {
     use crate::index::to_module_id;
     use crate::project::testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
-    use crate::testing::FailingWriter;
+    use crate::testing::{FailingWriter, assert_write_errors_are_returned};
     use anstream::ColorChoice;
 
     fn status_writer(choice: ColorChoice, is_quiet: bool) -> StatusWriter<Vec<u8>> {
@@ -357,6 +412,20 @@ mod tests {
 
     fn written(writer: StatusWriter<Vec<u8>>) -> String {
         String::from_utf8(writer.stream.into_inner()).unwrap()
+    }
+
+    #[test]
+    fn quoted_code_and_changed_text_have_colors() {
+        let markdown = "> ### ~~a~~ <ins>b</ins> {#c}\n>\n> ```diff\n>  -context\n> -old\n\
+                        > +new\n> ```\nText ~~open\n- item";
+        let mut output = Vec::new();
+        write_styled_markdown(&mut output, markdown).unwrap();
+        let expected = "\x1b[1m> ### \x1b[0m\x1b[1m\x1b[31m~~a~~\x1b[0m\x1b[1m \x1b[0m\
+                        \x1b[1m\x1b[32m<ins>b</ins>\x1b[0m\x1b[1m {#c}\x1b[0m\n>\n> ```diff\n\
+                        >  -context\n\x1b[31m> -old\x1b[0m\n\x1b[32m> +new\x1b[0m\n> ```\n\
+                        Text ~~open\n- item\n";
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+        assert_write_errors_are_returned(|output| write_styled_markdown(output, markdown));
     }
 
     #[test]
