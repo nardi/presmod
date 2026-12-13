@@ -8,14 +8,16 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
 import type { BinaryLocator } from "./binary.ts";
-import { findPageTitle, findPosterFile } from "./pages.ts";
+import { findPageFiles, findPageTitle, findPosterFile } from "./pages.ts";
 import { createProjectPath, findProjectRoot } from "./projects.ts";
-import { createDiffArguments, findDiffBase, findModuleFile } from "./revisions.ts";
+import { createDiffArguments, findDiffBase, findModuleFile, listRevisions } from "./revisions.ts";
 import { runProcess } from "./runner.ts";
+import { findWordPosition } from "./sourcePositions.ts";
 import { loadPosterTokenColors } from "./themes.ts";
 
 /** The view type of the poster editor. */
@@ -37,20 +39,43 @@ interface PosterState {
   locked: boolean;
   /** Whether the editor shows the diff page in place of the poster. */
   changes: boolean;
+  /** The old revision for the diff page, or `undefined` for the `presmod.diffBase` setting. */
+  base?: string;
+  /**
+   * The file that `presmod` renders the poster from, such as the test file for the
+   * module, or `undefined` for the resource of the editor.
+   */
+  sourceFilePath?: string;
   /** The ID of the element to scroll to after the first render. */
   scrollId?: string;
+}
+
+/** The poster editor resource for a Python file and the file to render the poster from. */
+interface PosterTarget {
+  /** The module file for the poster, which is the resource of the poster editor. */
+  uri: vscode.Uri;
+  /** The Python file that the user selected, such as the test file for the module. */
+  sourceFilePath: string;
 }
 
 /** A message from the webview script. */
 type WebviewMessage =
   | { type: "ready" }
   | { type: "openPoster"; module: string; id: string }
-  | { type: "openFile"; file: string; line: number };
+  | { type: "openFile"; file: string; line: number }
+  | { type: "revealWord"; file: string; line: number; words: string[]; index: number };
+
+/** The changes mode of a closed poster editor, which the editor history restores. */
+interface ClosedPosterState {
+  /** Whether the editor showed the diff page. */
+  changes: boolean;
+  /** The old revision for the diff page, or `undefined` for the `presmod.diffBase` setting. */
+  base?: string;
+}
 
 /** Returns the old revision for the changes mode from the `presmod.diffBase` setting. */
-function findConfiguredBase(root: string): Promise<string> {
-  const configuredBase = vscode.workspace.getConfiguration("presmod").get<string>("diffBase", "");
-  return findDiffBase(root, configuredBase);
+function findConfiguredBase(): string {
+  return findDiffBase(vscode.workspace.getConfiguration("presmod").get<string>("diffBase", ""));
 }
 
 /** One poster editor, which shows a poster or the diff page for a module. */
@@ -59,6 +84,10 @@ class PosterPreview {
   locked: boolean;
   /** Whether the editor shows the diff page in place of the poster. */
   changes: boolean;
+  /** The old revision for the diff page, or `undefined` for the `presmod.diffBase` setting. */
+  base: string | undefined;
+  /** The absolute paths of the files in the headings of the last rendered page. */
+  pageFiles = new Set<string>();
   /** The last rendered HTML, which the webview receives when it is ready. */
   private html = "";
   /** The module name from the last rendered page, which the title contains. */
@@ -87,19 +116,21 @@ class PosterPreview {
     this.uri = uri;
     this.locked = state.locked;
     this.changes = state.changes;
+    this.base = state.base;
     this.scrollId = state.scrollId;
     this.updateTitle();
   }
 
   /**
-   * Sets the panel title from the module name in the last page and the lock state. Before
-   * the first render, the title contains the file name.
+   * Sets the panel title from the module name in the last page, the lock state and the
+   * old revision that a command selected. Before the first render, the title contains the
+   * file name.
    */
   updateTitle(): void {
-    const name =
-      this.title ?? (this.source.kind === "file" ? path.basename(this.source.filePath, ".py") : this.source.module);
+    const name = this.title ?? path.basename(this.uri.fsPath, ".py");
     const kind = this.changes ? "Changes" : "Poster";
-    this.panel.title = `${this.locked ? "[Locked] " : ""}${kind} ${name}`;
+    const base = this.changes && this.base !== undefined ? ` (${this.base})` : "";
+    this.panel.title = `${this.locked ? "[Locked] " : ""}${kind} ${name}${base}`;
   }
 
   /** Scrolls the webview to the element with the ID `id` after the next update. */
@@ -123,6 +154,10 @@ class PosterPreview {
       const { args, input } = this.changes ? await this.createDiffCommand(binary) : this.createShowCommand();
       const result = await runProcess(binary, args, this.source.root, input);
       html = result.status === 0 ? result.stdout : createErrorHtml(result.stderr);
+      if (result.status === 0 && request === this.request) {
+        const root = this.source.root;
+        this.pageFiles = new Set([...findPageFiles(html)].map((file) => path.join(root, file)));
+      }
     } catch (error) {
       html = createErrorHtml(String(error));
     }
@@ -156,7 +191,7 @@ class PosterPreview {
    */
   private async createDiffCommand(binary: string): Promise<{ args: string[]; input?: string }> {
     const root = this.source.root;
-    const base = await findConfiguredBase(root);
+    const base = this.base ?? findConfiguredBase();
     let filePath: string;
     if (this.source.kind === "file") {
       filePath = this.source.filePath;
@@ -233,7 +268,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   /** The state for each poster editor that the extension opens, by resource. */
   private readonly pendingStates = new Map<string, PosterState>();
   /** The changes mode of each closed poster editor, by resource, for the editor history. */
-  private readonly closedChanges = new Map<string, boolean>();
+  private readonly closedStates = new Map<string, ClosedPosterState>();
   /** The pending render timer for each document. */
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** The colors for the poster code in the active color theme. */
@@ -284,9 +319,13 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
     };
     const key = document.uri.toString();
     const root = findProjectRoot(document.uri.fsPath);
-    const state = this.pendingStates.get(key) ?? { locked: false, changes: this.closedChanges.get(key) ?? false };
+    const state = this.pendingStates.get(key) ?? { locked: false, changes: false, ...this.closedStates.get(key) };
     this.pendingStates.delete(key);
-    const source: PosterSource = { kind: "file", root: root ?? path.dirname(document.uri.fsPath), filePath: document.uri.fsPath };
+    const source: PosterSource = {
+      kind: "file",
+      root: root ?? path.dirname(document.uri.fsPath),
+      filePath: state.sourceFilePath ?? document.uri.fsPath,
+    };
     const preview = new PosterPreview(panel, source, this.binaries, state, document.uri);
     this.previews.add(preview);
     this.lastActive = preview;
@@ -297,7 +336,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
     });
     panel.onDidDispose(() => {
       this.previews.delete(preview);
-      this.closedChanges.set(key, preview.changes);
+      this.closedStates.set(key, { changes: preview.changes, base: preview.base });
       if (this.lastActive === preview) {
         this.lastActive = undefined;
       }
@@ -308,9 +347,10 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   }
 
   /**
-   * Opens the poster for the active Python file in `column`. A poster editor that is not
-   * locked shows the poster in place of its module, as the Markdown preview reuses its
-   * preview.
+   * Opens the poster for the active Python file. In the active group, the command opens a
+   * new poster editor beside the tab of the file. Beside the active group, a poster editor
+   * that is not locked shows the poster in place of its module, as the Markdown preview
+   * reuses its preview.
    */
   async openPoster(column: vscode.ViewColumn, changes = false): Promise<void> {
     const editor = vscode.window.activeTextEditor;
@@ -318,58 +358,83 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
       void vscode.window.showInformationMessage("Open a Python file to show its poster.");
       return;
     }
-    if (findProjectRoot(editor.document.uri.fsPath) === undefined) {
+    const root = findProjectRoot(editor.document.uri.fsPath);
+    if (root === undefined) {
       void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` file.");
       return;
     }
-    await this.showInPoster(editor.document.uri, column, changes);
+    const target = await this.resolvePosterTarget(root, editor.document.uri.fsPath);
+    const state: PosterState = { locked: false, changes, sourceFilePath: target.sourceFilePath };
+    if (column === vscode.ViewColumn.Active) {
+      await this.openPosterEditor(target.uri, column, state, false, false);
+    } else {
+      await this.showInPoster(target.uri, column, state);
+    }
+  }
+
+  /**
+   * Returns the poster editor resource for the Python file `filePath`. For a test file,
+   * the resource is the module file for the poster that contains the tests.
+   */
+  private async resolvePosterTarget(root: string, filePath: string): Promise<PosterTarget> {
+    const posterFile = await this.findPosterFile(root, [filePath]);
+    return { uri: vscode.Uri.file(posterFile ?? filePath), sourceFilePath: filePath };
   }
 
   /**
    * Shows the poster for `uri` in the poster editor that is not locked, or in a new
    * poster editor in `column` when all poster editors are locked.
    */
-  private async showInPoster(uri: vscode.Uri, column: vscode.ViewColumn, changes: boolean): Promise<void> {
-    const existing = [...this.previews].find((preview) => !preview.locked);
-    if (existing !== undefined && existing.panel.viewColumn !== undefined) {
-      await this.replacePoster(existing, uri, { locked: false, changes }, true);
+  private async showInPoster(uri: vscode.Uri, column: vscode.ViewColumn, state: PosterState): Promise<void> {
+    const existing = [...this.previews].find((preview) => !preview.locked && preview.panel.viewColumn !== undefined);
+    if (existing !== undefined) {
+      await this.replacePoster(existing, uri, state, true);
       return;
     }
-    await this.openPosterEditor(uri, column, { locked: false, changes }, column === vscode.ViewColumn.Beside);
+    await this.openPosterEditor(uri, column, state, column === vscode.ViewColumn.Beside);
   }
 
   /**
    * Opens a poster editor for `uri` in `column` with `state`. When a poster editor for
-   * `uri` is already open in the group, the group shows it with the new state.
+   * `uri` is already open in the group, the group shows it with the new state. A preview
+   * editor has a tab that the next preview editor in the group replaces.
    */
   private async openPosterEditor(
     uri: vscode.Uri,
     column: vscode.ViewColumn,
     state: PosterState,
     preserveFocus: boolean,
+    preview = true,
   ): Promise<void> {
     const key = uri.toString();
     this.pendingStates.set(key, state);
     await vscode.commands.executeCommand("vscode.openWith", uri, POSTER_VIEW_TYPE, {
       viewColumn: column,
       preserveFocus,
-      preview: true,
+      preview,
     });
     if (this.pendingStates.delete(key)) {
       // The group already contained a poster editor for `uri`, so no editor consumed the
       // state.
-      const existing = [...this.previews].find((preview) => preview.uri.toString() === key && preview.panel.visible);
+      const existing = [...this.previews].find((candidate) => candidate.uri.toString() === key && candidate.panel.visible);
       if (existing !== undefined) {
         this.applyState(existing, state);
       }
     }
   }
 
-  /** Sets the state of an open poster editor and renders it again when the mode changed. */
+  /**
+   * Sets the state of an open poster editor and renders it again when the mode, the old
+   * revision or the source file changed.
+   */
   private applyState(preview: PosterPreview, state: PosterState): void {
     preview.locked = state.locked;
-    if (preview.changes !== state.changes) {
+    const filePath = state.sourceFilePath ?? preview.uri.fsPath;
+    const sourceChanged = preview.source.kind !== "file" || preview.source.filePath !== filePath;
+    if (preview.changes !== state.changes || preview.base !== state.base || sourceChanged) {
       preview.changes = state.changes;
+      preview.base = state.base;
+      preview.source = { kind: "file", root: preview.source.root, filePath };
       void preview.render();
     }
     preview.updateTitle();
@@ -414,18 +479,50 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   }
 
   /**
-   * Opens the diff page for the top-level package of the project of the active editor in
-   * the poster editor.
+   * Opens the diff page for a Python file beside the active group. The file is the
+   * resource argument, such as a file in the Source Control view, or else the file of the
+   * active editor. Without a Python file, the diff page is for the top-level package of a
+   * project. With `selectRevision` set, the user selects the old revision.
    */
-  async showPosterChanges(): Promise<void> {
-    const filePath =
-      vscode.window.activeTextEditor?.document.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const root =
-      filePath === undefined
-        ? undefined
-        : (findProjectRoot(filePath) ?? findProjectRoot(path.join(filePath, "pyproject.toml")));
+  async showPosterChanges(resource?: unknown, selectRevision = false): Promise<void> {
+    const uri = findResourceUri(resource) ?? findActivePythonFile();
+    if (uri !== undefined && !uri.fsPath.endsWith(".py")) {
+      void vscode.window.showInformationMessage("presmod shows the poster changes for Python files only.");
+      return;
+    }
+    const root = uri === undefined ? await this.selectProjectRoot() : findProjectRoot(uri.fsPath);
     if (root === undefined) {
-      void vscode.window.showErrorMessage("Open a file in a directory with a `pyproject.toml` file.");
+      if (uri !== undefined) {
+        void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` file.");
+      }
+      return;
+    }
+    let base: string | undefined;
+    if (selectRevision) {
+      base = await pickRevision(root);
+      if (base === undefined) {
+        return;
+      }
+    }
+    let target: PosterTarget | undefined;
+    if (uri === undefined) {
+      const file = await this.findPosterFile(root, []);
+      target = file === undefined ? undefined : { uri: vscode.Uri.file(file), sourceFilePath: file };
+    } else {
+      target = await this.resolvePosterTarget(root, uri.fsPath);
+    }
+    if (target === undefined) {
+      void vscode.window.showErrorMessage("presmod found no top-level package in the project.");
+      return;
+    }
+    const state: PosterState = { locked: false, changes: true, base, sourceFilePath: target.sourceFilePath };
+    await this.showInPoster(target.uri, vscode.ViewColumn.Beside, state);
+  }
+
+  /** Opens the poster for the top-level package of a project in a new tab in the active group. */
+  async openProjectPoster(): Promise<void> {
+    const root = await this.selectProjectRoot();
+    if (root === undefined) {
       return;
     }
     const file = await this.findPosterFile(root, []);
@@ -433,7 +530,38 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
       void vscode.window.showErrorMessage("presmod found no top-level package in the project.");
       return;
     }
-    await this.showInPoster(vscode.Uri.file(file), vscode.ViewColumn.Beside, true);
+    await this.openPosterEditor(vscode.Uri.file(file), vscode.ViewColumn.Active, { locked: false, changes: false }, false, false);
+  }
+
+  /**
+   * Returns the project root for the file of the active editor. Without such a root, the
+   * user selects one of the directories with a `pyproject.toml` file in the workspace.
+   * Returns `undefined` when the workspace has no project or the user cancels.
+   */
+  private async selectProjectRoot(): Promise<string | undefined> {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    const activeUri =
+      input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom ? input.uri : undefined;
+    const activeRoot = activeUri?.scheme === "file" ? findProjectRoot(activeUri.fsPath) : undefined;
+    if (activeRoot !== undefined) {
+      return activeRoot;
+    }
+    const files = await vscode.workspace.findFiles("**/pyproject.toml", "**/{node_modules,.git,.venv,venv,.tox}/**");
+    const roots = [...new Set(files.map((file) => path.dirname(file.fsPath)))].sort();
+    if (roots.length === 0) {
+      void vscode.window.showErrorMessage("The workspace contains no `pyproject.toml` file.");
+      return undefined;
+    }
+    if (roots.length === 1) {
+      return roots[0];
+    }
+    const items = roots.map((root) => ({
+      label: path.basename(root),
+      description: vscode.workspace.asRelativePath(vscode.Uri.file(root), true),
+      root,
+    }));
+    const selected = await vscode.window.showQuickPick(items, { placeHolder: "Select a project" });
+    return selected?.root;
   }
 
   /** Locks or unlocks the poster editor that was active last. */
@@ -469,6 +597,9 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
       await this.openLinkedPoster(preview, message.module, message.id);
     } else if (message.type === "openFile") {
       await openFileAtLine(path.join(preview.source.root, message.file), message.line);
+    } else if (message.type === "revealWord") {
+      const filePath = path.join(preview.source.root, message.file);
+      await revealWord(filePath, message.line, message.words, message.index);
     }
   }
 
@@ -480,7 +611,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
    */
   private async openLinkedPoster(preview: PosterPreview, module: string, id: string): Promise<void> {
     const file = await this.findPosterFile(preview.source.root, [module]);
-    const state: PosterState = { locked: preview.locked, changes: preview.changes, scrollId: id };
+    const state: PosterState = { locked: preview.locked, changes: preview.changes, base: preview.base, scrollId: id };
     const column = preview.panel.viewColumn;
     if (file === undefined || column === undefined) {
       preview.source = { kind: "module", root: preview.source.root, module };
@@ -498,25 +629,46 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   /**
    * Shows the poster for the new active editor in each poster editor that is not locked
    * and visible in another group. Each group keeps one such poster editor.
+   *
+   * A poster editor whose page contains the file of the editor, such as the test file
+   * for the module, keeps its page and its scroll position. It renders the page again
+   * from the file of the editor, so that the page shows the unsaved changes in it.
    */
   private async followEditor(editor: vscode.TextEditor | undefined): Promise<void> {
     if (editor === undefined || editor.document.languageId !== "python" || editor.document.uri.scheme !== "file") {
       return;
     }
-    if (findProjectRoot(editor.document.uri.fsPath) === undefined) {
+    const filePath = editor.document.uri.fsPath;
+    const root = findProjectRoot(filePath);
+    if (root === undefined) {
       return;
     }
     const followers = [...this.previews].filter(
       (preview) => !preview.locked && preview.panel.visible && preview.panel.viewColumn !== editor.viewColumn,
     );
     const columns = new Set<vscode.ViewColumn>();
+    let target: PosterTarget | undefined;
     for (const preview of followers) {
       const column = preview.panel.viewColumn;
       if (column === undefined || columns.has(column)) {
         continue;
       }
       columns.add(column);
-      await this.replacePoster(preview, editor.document.uri, { locked: false, changes: preview.changes }, true);
+      if (preview.source.root === root && (preview.uri.fsPath === filePath || preview.pageFiles.has(filePath))) {
+        if (preview.source.kind !== "file" || preview.source.filePath !== filePath) {
+          preview.source = { kind: "file", root, filePath };
+          void preview.render();
+        }
+        continue;
+      }
+      target ??= await this.resolvePosterTarget(root, filePath);
+      const state: PosterState = {
+        locked: false,
+        changes: preview.changes,
+        base: preview.base,
+        sourceFilePath: target.sourceFilePath,
+      };
+      await this.replacePoster(preview, target.uri, state, true);
     }
   }
 
@@ -585,14 +737,94 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
 
 /** Opens the file at `filePath` with the cursor at the 1-based `line`. */
 async function openFileAtLine(filePath: string, line: number): Promise<void> {
-  const uri = vscode.Uri.file(filePath);
   const lineIndex = Math.max(line - 1, 0);
+  await openFileAtRange(filePath, new vscode.Range(lineIndex, 0, lineIndex, 0));
+}
+
+/**
+ * Opens the file at `filePath` with `selection` selected, in the group that shows the
+ * file or else in the first group.
+ */
+async function openFileAtRange(filePath: string, selection: vscode.Range): Promise<void> {
+  const uri = vscode.Uri.file(filePath);
   const editorColumn = vscode.window.visibleTextEditors.find(
     (editor) => editor.document.uri.fsPath === uri.fsPath,
   )?.viewColumn;
-  await vscode.window.showTextDocument(uri, {
-    viewColumn: editorColumn ?? vscode.ViewColumn.One,
-    selection: new vscode.Range(lineIndex, 0, lineIndex, 0),
+  await vscode.window.showTextDocument(uri, { viewColumn: editorColumn ?? vscode.ViewColumn.One, selection });
+}
+
+/**
+ * Opens the file at `filePath` with the word `words[index]` selected. The words are the
+ * words of a block on the poster, and `line` is the 1-based line of the heading above
+ * the block. Without a match in the file, the cursor is at the heading line.
+ */
+async function revealWord(filePath: string, line: number, words: string[], index: number): Promise<void> {
+  let text = findOpenDocument(filePath)?.getText();
+  if (text === undefined) {
+    try {
+      text = await readFile(filePath, "utf8");
+    } catch {
+      text = undefined;
+    }
+  }
+  const position = text === undefined ? undefined : findWordPosition(text, Math.max(line - 1, 0), words, index);
+  if (position === undefined) {
+    await openFileAtLine(filePath, line);
+    return;
+  }
+  const end = position.column + words[index].length;
+  await openFileAtRange(filePath, new vscode.Range(position.line, position.column, position.line, end));
+}
+
+/** Returns the URI of a resource from a command argument, such as a Source Control resource. */
+function findResourceUri(resource: unknown): vscode.Uri | undefined {
+  if (resource instanceof vscode.Uri) {
+    return resource;
+  }
+  if (typeof resource === "object" && resource !== null && "resourceUri" in resource) {
+    const uri = (resource as vscode.SourceControlResourceState).resourceUri;
+    return uri instanceof vscode.Uri ? uri : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Returns the file of the active editor when it is a Python file, also for a poster
+ * editor, or `undefined` for another editor.
+ */
+function findActivePythonFile(): vscode.Uri | undefined {
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  const uri = input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom ? input.uri : undefined;
+  return uri !== undefined && uri.scheme === "file" && uri.fsPath.endsWith(".py") ? uri : undefined;
+}
+
+/**
+ * Asks the user for the old revision for the poster changes. The list contains `HEAD`,
+ * the branches, the tags and the recent commits, and the user can also type a revision.
+ * Returns `undefined` when the user cancels.
+ */
+async function pickRevision(root: string): Promise<string | undefined> {
+  let choices = [{ revision: "HEAD", description: "Last commit" }];
+  try {
+    choices = await listRevisions(root);
+  } catch {
+    // Outside a Git repository, the list contains only `HEAD` and `presmod` reports the error.
+  }
+  const quickPick = vscode.window.createQuickPick();
+  quickPick.title = "Poster changes";
+  quickPick.placeholder = "Select or type the old revision";
+  quickPick.items = choices.map((choice) => ({ label: choice.revision, description: choice.description }));
+  return new Promise((resolve) => {
+    quickPick.onDidAccept(() => {
+      const revision = quickPick.selectedItems[0]?.label ?? quickPick.value.trim();
+      resolve(revision === "" ? undefined : revision);
+      quickPick.hide();
+    });
+    quickPick.onDidHide(() => {
+      resolve(undefined);
+      quickPick.dispose();
+    });
+    quickPick.show();
   });
 }
 

@@ -1,6 +1,6 @@
 // Contains the script for the poster webview. It replaces the poster when the extension
 // sends a new version, sets the code colors from the color theme, scrolls to the heading
-// for a source line and sends link clicks and double-clicks on headings to the extension.
+// for a source line and sends link clicks and double-clicks to the extension.
 (function () {
     const vscode = acquireVsCodeApi();
     const container = document.getElementById("poster");
@@ -75,6 +75,50 @@
         });
     });
 
+    // The pattern for a word, which matches the word pattern in the extension.
+    const wordPattern = /[\p{L}\p{N}_]+/gu;
+
+    // Returns the last heading with a source line before `node` in the document.
+    function findHeadingBefore(node) {
+        let found = null;
+        for (const element of container.querySelectorAll("[data-file][data-line]")) {
+            if (element.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) {
+                found = element;
+            } else {
+                break;
+            }
+        }
+        return found;
+    }
+
+    // Returns the words of the block that contains the selection and the index of the
+    // selected word, or null when the selection is not one word in a block.
+    function findSelectedWord(selection) {
+        if (selection.rangeCount === 0) {
+            return null;
+        }
+        const range = selection.getRangeAt(0);
+        const text = range.toString();
+        if (!/^[\p{L}\p{N}_]+$/u.test(text)) {
+            return null;
+        }
+        const start = range.startContainer;
+        const element = start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement;
+        const block = element.closest("p, li, pre, td, th, blockquote, dd, dt");
+        if (block === null || !container.contains(block)) {
+            return null;
+        }
+        const before = document.createRange();
+        before.setStart(block, 0);
+        before.setEnd(range.startContainer, range.startOffset);
+        // A word that continues before the selection does not count as a separate word.
+        const index = (before.toString().match(wordPattern) || []).length;
+        const words = block.textContent.match(wordPattern) || [];
+        return words[index] === text ? { block, words, index } : null;
+    }
+
+    // A double-click on a heading opens its source line. A double-click on a word in a
+    // description or code block selects the word in the source file.
     document.addEventListener("dblclick", (event) => {
         const heading = event.target.closest("[data-file][data-line]");
         if (heading !== null) {
@@ -82,6 +126,21 @@
                 type: "openFile",
                 file: heading.dataset.file,
                 line: Number(heading.dataset.line),
+            });
+            return;
+        }
+        const selected = findSelectedWord(window.getSelection());
+        if (selected === null) {
+            return;
+        }
+        const section = findHeadingBefore(selected.block);
+        if (section !== null) {
+            vscode.postMessage({
+                type: "revealWord",
+                file: section.dataset.file,
+                line: Number(section.dataset.line),
+                words: selected.words,
+                index: selected.index,
             });
         }
     });

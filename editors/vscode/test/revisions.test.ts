@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
-import { createDiffArguments, findDiffBase, findModuleFile } from "../src/revisions.ts";
+import { createDiffArguments, findDiffBase, findModuleFile, listRevisions, parseCommitLines, parseRefNames } from "../src/revisions.ts";
 
 /** Runs `git` in `directory` with a fixed identity and returns the standard output. */
 function runGit(directory: string, args: string[]): string {
@@ -48,26 +48,33 @@ test("the module file comes from the new revision, else from the old revision", 
   assert.equal(findModuleFile(json, "demo.d"), undefined);
 });
 
-test("the old revision is the setting, the merge base with the origin branch or `HEAD`", async () => {
+test("the old revision is the setting or `HEAD`", () => {
+  assert.equal(findDiffBase(" main "), "main");
+  assert.equal(findDiffBase(" "), "HEAD");
+});
+
+test("the revision list contains `HEAD`, the refs and the commits", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "presmod-"));
   try {
-    assert.equal(await findDiffBase(directory, " main "), "main");
-    // A directory without a repository has no merge base.
-    assert.equal(await findDiffBase(directory, ""), "HEAD");
-    const origin = path.join(directory, "origin");
-    fs.mkdirSync(origin);
-    runGit(origin, ["init", "-q", "-b", "main"]);
-    runGit(origin, ["commit", "-q", "--allow-empty", "-m", "First"]);
-    const first = runGit(origin, ["rev-parse", "HEAD"]);
-    runGit(directory, ["clone", "-q", origin, "clone"]);
-    const clone = path.join(directory, "clone");
-    runGit(clone, ["commit", "-q", "--allow-empty", "-m", "Second"]);
-    assert.equal(await findDiffBase(clone, ""), first);
-    // Without a remote branch that `HEAD` shares history with, the result is `HEAD`.
-    runGit(clone, ["checkout", "-q", "--orphan", "other"]);
-    runGit(clone, ["commit", "-q", "--allow-empty", "-m", "Unrelated"]);
-    assert.equal(await findDiffBase(clone, ""), "HEAD");
+    assert.deepEqual(await listRevisions(directory), [{ revision: "HEAD", description: "Last commit" }]);
+    runGit(directory, ["init", "-q", "-b", "main"]);
+    runGit(directory, ["commit", "-q", "--allow-empty", "-m", "First\tcommit"]);
+    runGit(directory, ["tag", "v1"]);
+    const commit = runGit(directory, ["rev-parse", "--short", "HEAD"]);
+    assert.deepEqual(await listRevisions(directory), [
+      { revision: "HEAD", description: "Last commit" },
+      { revision: "main", description: "Branch" },
+      { revision: "v1", description: "Tag" },
+      { revision: commit, description: "First\tcommit" },
+    ]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("remote branches keep the remote name, and symbolic refs are left out", () => {
+  assert.deepEqual(parseRefNames("refs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/stash\n"), [
+    { revision: "origin/main", description: "Remote branch" },
+  ]);
+  assert.deepEqual(parseCommitLines("abc\tFix\n\n"), [{ revision: "abc", description: "Fix" }]);
 });

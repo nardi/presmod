@@ -8,7 +8,7 @@
 use std::fmt::{self, Write};
 
 use crate::diff::{DiffLine, create_line_diff};
-use crate::highlighting::{write_escaped_html, write_highlighted_python};
+use crate::highlighting::{NameKinds, write_escaped_html, write_highlighted_python};
 use crate::html::PosterRenderer;
 use crate::poster_comparison::{
     BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun,
@@ -114,6 +114,7 @@ fn write_code_line_diff<W: Write>(
     language: &str,
     old: &str,
     new: &str,
+    names: &NameKinds,
 ) -> fmt::Result {
     output.write_str("<pre class=\"code diff\"><code")?;
     if !language.is_empty() {
@@ -136,7 +137,7 @@ fn write_code_line_diff<W: Write>(
             write!(output, "<span class=\"visually-hidden\">{label}</span>")?;
         }
         if language == "python" {
-            write_highlighted_python(output, text)?;
+            write_highlighted_python(output, text, names)?;
         } else {
             write_escaped_html(output, text)?;
         }
@@ -179,7 +180,7 @@ fn write_block_runs<W: Write>(
                 write_block_run(output, &inserted, new_renderer, BlockSide::Inserted)?;
                 deleted.clear();
                 inserted.clear();
-                write_code_line_diff(output, language, old, new)?;
+                write_code_line_diff(output, language, old, new, &new_renderer.names)?;
             }
         }
     }

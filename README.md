@@ -378,10 +378,14 @@ The linter scope applies only to rule violations, so `presmod` still reads a fil
 
 The presmod extension for VS Code shows the poster for the active Python file in a poster editor. The poster updates when the file is modified, scrolls along with the cursor, and uses the token colors from the color theme. Links between posters are recorded in the editor history, so Back and Forward move between posters. These commands control the poster editor:
 
-- "presmod: Open Poster to the Side" (Ctrl+K V) opens the poster editor.
+- "presmod: Open Poster" (Ctrl+Shift+V) opens the poster editor in a new tab, and "presmod: Open Poster to the Side" (Ctrl+K V) opens it beside the editor.
+- "presmod: Open Project Poster" opens the poster for the top-level package of the project.
 - "presmod: Toggle Poster Locking" keeps the poster editor on one module.
-- "presmod: Toggle Poster Changes" switches the poster editor to the diff page for the module, with the old revision from the setting `presmod.diffBase`.
-- "presmod: Show Poster Changes" opens the diff page of the top-level package, from which the navigation leads to each changed module.
+- "presmod: Toggle Poster Changes" switches the poster editor to the diff page for the module. The old revision is in the setting `presmod.diffBase`, and is `HEAD` when the setting is empty.
+- "presmod: Show Poster Changes" opens the diff page for the active Python file, or for the top-level package without such a file. The Source Control view also has this command in the context menu for a file.
+- "presmod: Show Poster Changes with Revision..." opens the diff page against an old revision that you select or type.
+
+A double-click on a word in the poster selects that word in the source file.
 
 The extension also shows rule violations in the Problems panel, following the configuration in `pyproject.toml`. The extension package bundles the `presmod` binary, but you can select a specific one with the `presmod.path` setting.
 

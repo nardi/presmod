@@ -13,8 +13,9 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
 use pulldown_latex::config::DisplayMode;
 use pulldown_latex::{RenderConfig, Storage, push_mathml};
 
-use crate::highlighting::{write_escaped_html, write_highlighted_python};
-use crate::index::{ModuleId, ProjectIndex};
+use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlighted_python};
+use crate::imports::ImportBinding;
+use crate::index::{DefinitionKindName, FileSummary, ModuleId, NameTarget, ProjectIndex};
 use crate::markdown::markdown_options;
 use crate::posters::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
 
@@ -117,6 +118,63 @@ fn collect_heading_sources(
     sources
 }
 
+/// Adds the kind of each name that the file with `summary` defines or imports to
+/// `names`.
+///
+/// An imported name from outside the project is a class when it starts with an
+/// uppercase letter and contains a lowercase letter, as PEP 8 names classes. Another
+/// imported name from outside the project has no kind.
+fn insert_file_name_kinds(names: &mut NameKinds, index: &ProjectIndex, summary: &FileSummary) {
+    for definition in &summary.definitions {
+        match definition.kind {
+            DefinitionKindName::Class => names.insert(&definition.name, NameKind::Class),
+            DefinitionKindName::Function => names.insert(&definition.name, NameKind::Function),
+            DefinitionKindName::Attribute => {}
+        }
+    }
+    for import in &summary.imports {
+        let bound_name = match &import.binding {
+            ImportBinding::Module { bound_name, .. } => {
+                names.insert(bound_name, NameKind::Module);
+                continue;
+            }
+            ImportBinding::Name { bound_name, .. } => bound_name,
+            ImportBinding::Star { .. } => continue,
+        };
+        let target = index.resolve_import_binding(&summary.imports, bound_name, 0);
+        let kind = match target {
+            Some(NameTarget::Module(_)) => Some(NameKind::Module),
+            Some(NameTarget::Definition { module, name }) => index
+                .find_definition(module, name)
+                .and_then(|definition| match definition.kind {
+                    DefinitionKindName::Class => Some(NameKind::Class),
+                    DefinitionKindName::Function => Some(NameKind::Function),
+                    DefinitionKindName::Attribute => None,
+                }),
+            _ => {
+                let is_class_name = bound_name.starts_with(char::is_uppercase)
+                    && bound_name.contains(char::is_lowercase);
+                is_class_name.then_some(NameKind::Class)
+            }
+        };
+        if let Some(kind) = kind {
+            names.insert(bound_name, kind);
+        }
+    }
+}
+
+/// Returns the kind of each name that the source module and the test file for a poster
+/// define or import. A name in the test file replaces the same name in the source
+/// module.
+fn collect_name_kinds(index: &ProjectIndex, poster: &Poster<'_>) -> NameKinds {
+    let mut names = NameKinds::default();
+    insert_file_name_kinds(&mut names, index, &index.module(poster.module).summary);
+    if let Some(test_file) = index.test_file(poster.module) {
+        insert_file_name_kinds(&mut names, index, &index.test_summaries[test_file]);
+    }
+    names
+}
+
 /// Returns the module path and the anchor for a link to another poster, or `None` for
 /// another link.
 ///
@@ -138,6 +196,8 @@ struct EventConverter<'a, 'm> {
     /// The source module path, for the level 1 heading, or `None` for markdown that is
     /// not a poster.
     module_file: Option<&'a str>,
+    /// The kinds of the names in the code blocks.
+    names: &'a NameKinds,
     /// The storage for the LaTeX parser, which is reused for each formula.
     latex_storage: Storage,
     /// The text of the open code block and its language.
@@ -209,7 +269,7 @@ impl<'m> EventConverter<'_, 'm> {
                     }
                     html.push('>');
                     let _ = if language == "python" {
-                        write_highlighted_python(&mut html, &text)
+                        write_highlighted_python(&mut html, &text, self.names)
                     } else {
                         write_escaped_html(&mut html, &text)
                     };
@@ -293,6 +353,8 @@ pub struct PosterRenderer {
     /// The source module path, for the level 1 heading, or `None` for markdown that is
     /// not a poster.
     module_file: Option<String>,
+    /// The kinds of the names in the code blocks.
+    pub names: NameKinds,
 }
 
 impl PosterRenderer {
@@ -301,6 +363,7 @@ impl PosterRenderer {
         PosterRenderer {
             heading_sources: collect_heading_sources(index, poster),
             module_file: Some(index.module_file(poster.module).to_owned()),
+            names: collect_name_kinds(index, poster),
         }
     }
 
@@ -310,6 +373,7 @@ impl PosterRenderer {
         PosterRenderer {
             heading_sources: HashMap::new(),
             module_file: None,
+            names: NameKinds::default(),
         }
     }
 
@@ -318,6 +382,7 @@ impl PosterRenderer {
         let mut converter = EventConverter {
             heading_sources: &self.heading_sources,
             module_file: self.module_file.as_deref(),
+            names: &self.names,
             latex_storage: Storage::new(),
             code_block: None,
         };
@@ -849,9 +914,11 @@ mod tests {
     #[test]
     fn poster_links_keep_their_title_and_code_blocks_keep_only_text() {
         let heading_sources = HashMap::new();
+        let names = NameKinds::default();
         let mut converter = EventConverter {
             heading_sources: &heading_sources,
             module_file: Some("src/demo/tokens.py"),
+            names: &names,
             latex_storage: Storage::new(),
             code_block: None,
         };
@@ -877,6 +944,35 @@ mod tests {
                 "<pre class=\"code\"><code class=\"language-text\">a</code></pre>\n".into()
             ))
         );
+    }
+
+    #[test]
+    fn imported_names_have_the_kind_of_their_target() {
+        let mut files = DEMO_FILES.to_vec();
+        files.push((
+            "src/demo/values.py",
+            "LIMIT = 1\n\n\nclass Token:\n    pass\n\n\ndef helper():\n    pass\n",
+        ));
+        files.push((
+            "src/demo/extra.py",
+            "import os\nfrom collections import OrderedDict, defaultdict\nfrom demo.tokens import *\nfrom demo.values import LIMIT, Token, helper\nfrom demo import values\n",
+        ));
+        let project = load_memory_project(&files);
+        let module = project.index.find_module("demo.extra").unwrap();
+        let mut names = NameKinds::default();
+        insert_file_name_kinds(
+            &mut names,
+            &project.index,
+            &project.index.module(module).summary,
+        );
+        assert_eq!(names.get("os"), Some(NameKind::Module));
+        assert_eq!(names.get("values"), Some(NameKind::Module));
+        assert_eq!(names.get("OrderedDict"), Some(NameKind::Class));
+        assert_eq!(names.get("defaultdict"), None);
+        assert_eq!(names.get("Token"), Some(NameKind::Class));
+        assert_eq!(names.get("helper"), Some(NameKind::Function));
+        assert_eq!(names.get("LIMIT"), None);
+        assert_eq!(names.get("tokenize"), None);
     }
 
     #[test]

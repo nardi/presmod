@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { findPageTitle, findPosterFile } from "../src/pages.ts";
+import { findPageFiles, findPageTitle, findPosterFile } from "../src/pages.ts";
 
 const poster =
   '<article class="poster">\n<h1 data-file="src/demo/a&amp;b.py" data-line="1"><code>a&amp;b</code></h1>\n' +
@@ -18,4 +18,9 @@ test("the title is the text of the first heading", () => {
 test("the poster file is the file of the first heading", () => {
   assert.equal(findPosterFile(poster), "src/demo/a&b.py");
   assert.equal(findPosterFile("<h1><code>m</code></h1>"), undefined);
+});
+
+test("the page files are the files of all headings", () => {
+  assert.deepEqual([...findPageFiles(poster)], ["src/demo/a&b.py", "tests/test_a.py"]);
+  assert.deepEqual([...findPageFiles("<h1><code>m</code></h1>")], []);
 });

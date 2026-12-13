@@ -10,46 +10,69 @@ repository](https://github.com/nardi/presmod) describes the posters and the rule
 | --- | --- | --- |
 | presmod: Open Poster | Ctrl+Shift+V | Opens the poster for the active Python file in a new tab in the same editor group. |
 | presmod: Open Poster to the Side | Ctrl+K V | Opens the poster in the editor group beside the editor. |
+| presmod: Open Project Poster | none | Opens the poster for the top-level package of a project in a new tab. |
 | presmod: Toggle Poster Locking | none | Locks the poster editor to its current module, or unlocks it. |
 
 The key bindings apply when the active editor contains a Python file. On macOS, the key
 bindings use Cmd in place of Ctrl.
 
+"presmod: Open Project Poster" opens the poster for the project of the active file.
+Without such a project, you select one of the directories with a `pyproject.toml` file
+in the workspace.
+
 The poster editor is a custom editor for the Python file, with the name "presmod
 Poster". "Reopen Editor With..." also opens it. Because the tab belongs to the Python
 file, the Explorer selects that file, and the Back and Forward commands go to the
 posters you opened before. A link to another module opens the poster for that module in
-place of the current poster, so Back returns to the previous poster. The tab title
-contains the title of the poster, so for a test file it names the source module.
+place of the current poster, so Back returns to the previous poster. For a test file,
+the tab belongs to the source module.
 
 A poster editor that is not locked shows the poster for the active Python file when that
 file is in another editor group. For a test file, it shows the poster for the source
-module. The poster updates 300 ms after the last change in the editor and uses the
-unsaved content. When the cursor moves, the poster scrolls to the entry or demonstration
-at the cursor. A double-click on a heading opens the file at its line.
+module. When the poster already contains the active file, such as the test file for the
+module, the poster keeps its scroll position. The poster updates 300 ms after the last
+change in the editor and uses the unsaved content. When the cursor moves, the poster
+scrolls to the entry or demonstration at the cursor.
+
+A double-click on a heading opens the file at its line. A double-click on a word in a
+description or a code block selects the word in the source file. The extension searches
+for the word after the line of the heading above it, and compares the words around it to
+find the correct occurrence. When the search finds no match, the cursor goes to the line
+of the heading.
 
 The code blocks use the token colors from the active color theme and from the setting
-`editor.tokenColorCustomizations`. The colors can differ from the editor in some places.
-The extension uses only the presmod tokens, so the colors do not contain information
-from a language server such as Pylance. A selector that excludes a scope, such as
-`source - comment`, is ignored.
+`editor.tokenColorCustomizations`. A name has the color for a module, a class or a
+function when the code block, the module or its test file defines or imports it. The
+Python builtin classes have the class color, and the builtin functions have the color
+for builtin functions. For an imported name that presmod cannot resolve, such as a name
+from another package, presmod uses the PEP 8 naming convention: a name in CapWords, such
+as `OrderedDict`, has the class color. The extension uses only the presmod tokens, so
+the colors can differ from the editor where a language server such as Pylance has more
+information. The extension ignores a selector that excludes a scope, such as `source -
+comment`.
 
 ## Poster changes
 
 | Command | Result |
 | --- | --- |
 | presmod: Toggle Poster Changes | Switches the poster editor between the poster and the diff page for the module. |
-| presmod: Show Poster Changes | Opens the diff page for the top-level package in a poster editor. |
+| presmod: Show Poster Changes | Opens the diff page for the active Python file in a poster editor. |
+| presmod: Show Poster Changes with Revision... | Opens the diff page against an old revision that you select or type. |
 
 The toolbar of the poster editor also contains a button for "presmod: Toggle Poster
 Changes". In the changes mode, the poster editor shows the output of `presmod diff` for
 the module, with the same updates, scrolling, links and double-clicks as the poster. The
 diff page shows all unchanged blocks.
 
+"presmod: Show Poster Changes" and "presmod: Show Poster Changes with Revision..." are
+also in the context menu for a file in the Source Control view. When the active editor
+does not contain a Python file, the commands open the diff page for the top-level
+package of a project.
+
 The setting `presmod.diffBase` contains the old revision, such as `main`. When it is
-empty, the old revision is the merge base of `HEAD` and the default branch of the
-`origin` remote. Without that remote, the old revision is `HEAD`, so the diff pages show
-the uncommitted changes.
+empty, the old revision is `HEAD`, so the diff pages show the changes in the working
+tree. With "presmod: Show Poster Changes with Revision...", the poster editor uses the
+selected revision in place of the setting, and the tab title contains the revision.
 
 ## Rule violations
 

@@ -35,3 +35,15 @@ export function findPosterFile(html: string): string | undefined {
   const match = /<h1[^>]*\sdata-file="([^"]*)"/.exec(html);
   return match === null ? undefined : readText(match[1]);
 }
+
+/**
+ * Returns the files in the `data-file` attributes of a page, relative to the project
+ * root. A poster contains the module file and the test file for the module.
+ */
+export function findPageFiles(html: string): Set<string> {
+  const files = new Set<string>();
+  for (const match of html.matchAll(/\sdata-file="([^"]*)"/g)) {
+    files.add(readText(match[1]));
+  }
+  return files;
+}

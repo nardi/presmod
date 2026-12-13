@@ -28,7 +28,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("presmod.openPosterToSide", () => previews.openPoster(vscode.ViewColumn.Beside)),
     vscode.commands.registerCommand("presmod.togglePosterLocking", () => previews.togglePosterLocking()),
     vscode.commands.registerCommand("presmod.togglePosterChanges", () => previews.togglePosterChanges()),
-    vscode.commands.registerCommand("presmod.showPosterChanges", () => previews.showPosterChanges()),
+    vscode.commands.registerCommand("presmod.showPosterChanges", (resource?: unknown) =>
+      previews.showPosterChanges(resource),
+    ),
+    vscode.commands.registerCommand("presmod.showPosterChangesWithRevision", (resource?: unknown) =>
+      previews.showPosterChanges(resource, true),
+    ),
+    vscode.commands.registerCommand("presmod.openProjectPoster", () => previews.openProjectPoster()),
     vscode.commands.registerCommand("presmod.explainRule", (code: string, uri: vscode.Uri) =>
       showRuleExplanation(binaries, code, uri),
     ),
