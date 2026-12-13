@@ -86,6 +86,8 @@ enum NameRole {
     Module,
     /// The name after `@`.
     Decorator,
+    /// A name before `(`, which is a function call.
+    Call,
 }
 
 /// Returns the Pygments class for a keyword token, or `None` for another token.
@@ -93,6 +95,7 @@ fn select_keyword_class(kind: TokenKind) -> Option<&'static str> {
     match kind {
         TokenKind::True | TokenKind::False | TokenKind::None => Some("kc"),
         TokenKind::Import | TokenKind::From => Some("kn"),
+        TokenKind::Def | TokenKind::Class | TokenKind::Lambda => Some("kd"),
         TokenKind::And | TokenKind::Or | TokenKind::Not | TokenKind::In | TokenKind::Is => {
             Some("ow")
         }
@@ -108,7 +111,8 @@ fn select_token_class(kind: TokenKind, text: &str, role: NameRole) -> Option<&'s
     }
     let class = match kind {
         TokenKind::Identifier => match role {
-            NameRole::Function => "nf",
+            NameRole::Call if BUILTIN_NAMES.contains(&text) => "nb",
+            NameRole::Function | NameRole::Call => "nf",
             NameRole::Class => "nc",
             NameRole::Module => "nn",
             NameRole::Decorator => "nd",
@@ -153,7 +157,8 @@ pub fn write_highlighted_python<W: Write>(output: &mut W, code: &str) -> fmt::Re
     // Whether the current import statement starts with `from`. The names after its
     // `import` keyword are not modules.
     let mut is_from_import = false;
-    for token in parsed.tokens() {
+    let tokens = parsed.tokens();
+    for (index, token) in tokens.iter().enumerate() {
         let range = token.range();
         if range.start() < position || range.is_empty() {
             continue;
@@ -163,7 +168,17 @@ pub fn write_highlighted_python<W: Write>(output: &mut W, code: &str) -> fmt::Re
             &code[usize::from(position)..usize::from(range.start())],
         )?;
         let text = &code[range];
-        match select_token_class(token.kind(), text, role) {
+        // A plain name before `(` is a called function. The roles from the token before
+        // the name, such as the class name after `class`, have priority.
+        let is_call = tokens
+            .get(index + 1)
+            .is_some_and(|next| next.kind() == TokenKind::Lpar);
+        let name_role = if role == NameRole::Plain && is_call {
+            NameRole::Call
+        } else {
+            role
+        };
+        match select_token_class(token.kind(), text, name_role) {
             Some(class) => {
                 write!(output, "<span class=\"{class}\">")?;
                 write_escaped_html(output, text)?;
@@ -223,7 +238,7 @@ mod tests {
     fn a_signature_without_body_is_highlighted() {
         assert_eq!(
             highlight("def f(x: int) -> str"),
-            "<span class=\"k\">def</span> <span class=\"nf\">f</span><span class=\"p\">(</span>\
+            "<span class=\"kd\">def</span> <span class=\"nf\">f</span><span class=\"p\">(</span>\
              <span class=\"n\">x</span><span class=\"p\">:</span> <span class=\"nb\">int</span>\
              <span class=\"p\">)</span> <span class=\"o\">-&gt;</span> <span class=\"nb\">str</span>"
         );
@@ -244,6 +259,20 @@ mod tests {
             "<span class=\"mf\">1.5</span>",
             "<span class=\"kc\">True</span>",
             "<span class=\"s\">&#x27;y&#x27;</span>",
+        ] {
+            assert!(output.contains(expected), "{expected} is not in {output}");
+        }
+    }
+
+    #[test]
+    fn calls_and_declarations_have_classes() {
+        let output = highlight("g = lambda x: len(x) + h(x)\nclass C(B): pass\n");
+        for expected in [
+            "<span class=\"kd\">lambda</span>",
+            "<span class=\"nb\">len</span><span class=\"p\">(</span>",
+            "<span class=\"nf\">h</span><span class=\"p\">(</span>",
+            "<span class=\"kd\">class</span> <span class=\"nc\">C</span>",
+            "<span class=\"n\">g</span>",
         ] {
             assert!(output.contains(expected), "{expected} is not in {output}");
         }

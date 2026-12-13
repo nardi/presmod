@@ -746,7 +746,7 @@ mod tests {
             )
         );
         assert!(page.contains(
-            "<pre class=\"code\"><code class=\"language-python\"><span class=\"k\">def</span>"
+            "<pre class=\"code\"><code class=\"language-python\"><span class=\"kd\">def</span>"
         ));
         assert!(page.contains("new EventSource('/events')"));
     }

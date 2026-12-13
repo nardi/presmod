@@ -77,16 +77,3 @@ export function findModuleFile(json: string, module: string): string | undefined
   }
   return diff.modules.find((change) => change.old?.path === module)?.old?.file;
 }
-
-/**
- * Returns the file for the top-level package in the output of
- * `presmod diff --format json`, or `undefined` when the package did not change. The
- * top-level package is the module whose dotted path has no dot.
- */
-export function findTopPackageFile(json: string): string | undefined {
-  const diff = JSON.parse(json) as DiffJson;
-  const change = diff.modules.find(
-    (candidate) => !(candidate.new?.path ?? candidate.old?.path ?? ".").includes("."),
-  );
-  return change?.new?.file ?? change?.old?.file;
-}

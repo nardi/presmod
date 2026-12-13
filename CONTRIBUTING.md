@@ -23,7 +23,7 @@ command. The extension needs Node.js 22.
 These guidelines apply to all Rust code in the crate:
 
 - Performance is a requirement. `presmod check` runs after each save in VS Code, and
-  `presmod show` runs for each preview update. [Performance
+  `presmod show` runs for each poster update. [Performance
   targets](#performance-targets) gives the limits.
 - The code contains no `dyn Trait`. Alternatives are enums, and shared behavior is
   generic functions.

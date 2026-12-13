@@ -24,6 +24,18 @@
   ],
   "main": "./out/extension.cjs",
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "presmod.poster",
+        "displayName": "presmod Poster",
+        "selector": [
+          {
+            "filenamePattern": "*.py"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
     "commands": [
       {
         "command": "presmod.openPoster",
@@ -76,7 +88,7 @@
         },
         {
           "command": "presmod.togglePosterChanges",
-          "when": "activeWebviewPanelId == presmod.poster",
+          "when": "activeCustomEditorId == presmod.poster",
           "group": "navigation"
         }
       ],

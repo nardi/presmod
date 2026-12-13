@@ -1,6 +1,6 @@
 // Contains the script for the poster webview. It replaces the poster when the extension
-// sends a new version, scrolls to the heading for a source line and sends link clicks
-// and double-clicks on headings to the extension.
+// sends a new version, sets the code colors from the color theme, scrolls to the heading
+// for a source line and sends link clicks and double-clicks on headings to the extension.
 (function () {
     const vscode = acquireVsCodeApi();
     const container = document.getElementById("poster");
@@ -18,6 +18,19 @@
         return found;
     }
 
+    // Scrolls to the element with the ID `id`, or to the top for an empty or unknown ID.
+    function scrollToId(id) {
+        const element = id === "" ? null : document.getElementById(id);
+        if (element !== null) {
+            element.scrollIntoView({ block: "start" });
+        } else {
+            window.scrollTo(0, 0);
+        }
+    }
+
+    // The CSS variables for the code colors that the last message set.
+    let colorVariables = [];
+
     window.addEventListener("message", (event) => {
         const message = event.data;
         if (message.type === "update") {
@@ -25,18 +38,24 @@
             // does not move the poster.
             const position = window.scrollY;
             container.innerHTML = message.html;
-            window.scrollTo(0, position);
+            if (typeof message.scrollId === "string") {
+                scrollToId(message.scrollId);
+            } else {
+                window.scrollTo(0, position);
+            }
+        } else if (message.type === "tokenColors") {
+            // A variable without a color in the message has the color from the stylesheet.
+            for (const variable of colorVariables) {
+                document.body.style.removeProperty(variable);
+            }
+            colorVariables = Object.keys(message.colors);
+            for (const variable of colorVariables) {
+                document.body.style.setProperty(variable, message.colors[variable]);
+            }
         } else if (message.type === "scrollToLine") {
             const heading = findHeading(message.file, message.line);
             if (heading !== null) {
                 heading.scrollIntoView({ block: "start" });
-            }
-        } else if (message.type === "scrollToId") {
-            const element = message.id === "" ? null : document.getElementById(message.id);
-            if (element !== null) {
-                element.scrollIntoView({ block: "start" });
-            } else {
-                window.scrollTo(0, 0);
             }
         }
     });

@@ -1,5 +1,7 @@
 /* The poster styles for the VS Code webview. The colors and fonts come from the active
-   color theme, as in the VS Code Markdown preview. */
+   color theme, as in the VS Code Markdown preview. The extension sets the code colors
+   from the token colors of the theme, and the colors below apply when the theme file
+   cannot be read. */
 body {
     --keyword: #0000ff;
     --control: #af00db;
@@ -51,14 +53,18 @@ ul, ol { padding-left: 2em; }
 a { color: var(--vscode-textLink-foreground); text-decoration: none; }
 a:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
 
+/* Inline code has the colors that VS Code uses for preformatted text. */
 code {
     font-family: var(--vscode-editor-font-family);
     font-size: 1em;
     padding: 1px 3px;
     border-radius: 4px;
-    background: var(--vscode-textCodeBlock-background);
+    color: var(--vscode-textPreformat-foreground);
+    background: var(--vscode-textPreformat-background, var(--vscode-textCodeBlock-background));
 }
 
+/* Code in a link has the link color, and code in a heading has the heading color. */
+a code, h1 code, h2 code, h3 code, h4 code { color: inherit; }
 h1 code, h2 code, h3 code, h4 code { font-size: inherit; padding: 0 3px; }
 
 pre {
@@ -69,7 +75,12 @@ pre {
     line-height: 1.45;
 }
 
-pre code { padding: 0; background: none; font-size: var(--vscode-editor-font-size, 13px); }
+pre code {
+    padding: 0;
+    color: var(--code-foreground, var(--vscode-editor-foreground));
+    background: none;
+    font-size: var(--vscode-editor-font-size, 13px);
+}
 
 math { font-family: math, "STIX Two Math", "Cambria Math", "Latin Modern Math", serif; font-size: 1.15em; }
 math[display="block"] { font-size: 1.3em; margin: 12px 0; }
@@ -88,10 +99,20 @@ blockquote.markdown-alert-note { border-left-color: var(--vscode-editorInfo-fore
 
 .error { color: var(--vscode-errorForeground); white-space: pre-wrap; }
 
-.code .kc, .code .ow { color: var(--keyword); }
-.code .k, .code .kn { color: var(--control); }
+.code .k { color: var(--control); }
+.code .kn { color: var(--import, var(--control)); }
+.code .kd { color: var(--declaration, var(--keyword)); }
+.code .kc { color: var(--constant, var(--keyword)); }
+.code .ow { color: var(--operator-word, var(--keyword)); }
+.code .o { color: var(--operator, inherit); }
+.code .p { color: var(--punctuation, inherit); }
 .code .s { color: var(--string); }
 .code .c1 { color: var(--comment); }
 .code .mi, .code .mf { color: var(--number); }
-.code .nf, .code .nd { color: var(--function); }
-.code .nc, .code .nb, .code .bp { color: var(--type); }
+.code .nf { color: var(--function); }
+.code .nd { color: var(--decorator, var(--function)); }
+.code .nc { color: var(--class, var(--type)); }
+.code .nb { color: var(--builtin, var(--type)); }
+.code .bp { color: var(--self, var(--type)); }
+.code .nn { color: var(--module, inherit); }
+.code .n { color: var(--variable, inherit); }
