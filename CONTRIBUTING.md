@@ -95,11 +95,12 @@ are common:
 
 ## Performance targets
 
-`cargo bench --bench targets` creates a project with 134 Python files, about 800 kB, and
-runs the release binary on it with a warm cache. The targets are 100 ms for `presmod
-check` and 50 ms for one poster. The benchmark prints the median of 21 runs and fails
-when a target is not met. The CI workflow runs it for each pull request and each push to
-`main`.
+`cargo bench --bench targets` creates one project for each language and runs the release
+binary on each project with a warm cache. The Python project has 134 Python files with
+about 800 kB of code. The Rust crate has 71 Rust files with about 530 kB of code. The
+targets are the same for each language: 100 ms for `presmod check` and 50 ms for one
+poster. The benchmark prints the median of 21 runs and fails when a target is not met. The
+CI workflow runs it for each pull request and each push to `main`.
 
 ## Ruff parser updates
 
