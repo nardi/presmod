@@ -113,6 +113,7 @@ blockquote.markdown-alert-note { border-left-color: var(--vscode-editorInfo-fore
 .code .nd { color: var(--decorator, var(--function)); }
 .code .nc { color: var(--class, var(--type)); }
 .code .nb { color: var(--builtin, var(--type)); }
+.code .kt { color: var(--primitive-type, var(--type)); }
 .code .bp { color: var(--self, var(--type)); }
 .code .nn { color: var(--module, inherit); }
 .code .n { color: var(--variable, inherit); }

@@ -211,7 +211,7 @@ blockquote.markdown-alert-note { border-left-color: var(--note); }
 .code .c1 { color: var(--comment); }
 .code .mi, .code .mf { color: var(--number); }
 .code .nf, .code .nd { color: var(--function); }
-.code .nc, .code .nb, .code .bp { color: var(--type); }
+.code .nc, .code .nb, .code .bp, .code .kt { color: var(--type); }
 .code .n { color: var(--variable); }
 
 /* On a narrow screen, the navigation is a bar that opens and closes the module tree. */
