@@ -769,6 +769,7 @@ cache-dir = ".presmod_cache"
 
 [tool.presmod.lint]
 # Which files `presmod check` checks, as glob patterns relative to the project root.
+# The default for Python includes the Cython files: `**/*.{py,pyx,pxd,pyi}`.
 include = ["**/*.py"]
 exclude = ["src/demo/_vendor/**"]
 
@@ -910,8 +911,8 @@ A language profile maps the terms of the convention to one language. It also add
 | Term | Python | Rust |
 | --- | --- | --- |
 | Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file |
-| Module | `.py` file | `.rs` file, and the inline `tests` module |
-| Source module | `.py` file that is not a test file | `.rs` file |
+| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module |
+| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file |
 | Test module | Test file | Inline `#[cfg(test)] mod tests` |
 | Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules |
 | Top-level package | The package that the `package` setting selects | The crate |
@@ -936,6 +937,8 @@ A *test file* is a Python file whose name starts with `test_`. The test file of 
 
 A test file and a `conftest.py` file are not source modules. An `__init__.py` file is the package module of its directory. A class or function has its docstring in its body, and a module-level attribute has it as a string on the line below its assignment.
 
+A Cython project adds `.pyx`, `.pxd` and `.pyi` files next to the `.py` files, and `presmod` reads them as part of the Python project. A `.pyx` file is a source module, and its test file is `test_<name>.py`, as for a `.py` module. A `.pxd` declaration file or `.pyi` stub file with the same name as a module is a companion of that module: the module file, its `.pyx` file, its `.pxd` file and its `.pyi` file form one logical module, and the companion files have no test files of their own. The declarations in a `.pxd` file, such as `cdef class` and `cpdef` items, count as the public interface of the module when the module file has no `__all__`. `cimport` statements count as imports for the import rules. In pure Python mode, `from cython.cimports.pkg.mod import name` counts as an import of `pkg.mod`. A coverage.py report that measures `.pyx` or `.pxd` lines counts for `PMC002` of the logical module.
+
 A project import can be anywhere in the file, `if TYPE_CHECKING:` blocks included. A demonstration uses an item when the test file imports the item from the module itself, as in `from demo.tokens import tokenize`. For the storyline, the declarations are the signatures, the type annotations and the base classes of the items in `__all__`. After the generic removal step, each dependency whose imports are only in an `if TYPE_CHECKING:` block is removed as well.
 
 1. Each source module assigns `__all__` at the top level. A module without public items still has to assign it, as in `__all__ = []`. [`PMI001`](#pmi001)
@@ -949,6 +952,7 @@ Recommendations:
 
 - Put code that a reader does not need in a `conftest.py` file.
 - Use an `__init__.py` file only to re-export items. A package module that defines no items needs no test file, so it needs no demonstrations.
+- Put test files that map to no source module, such as integration tests, below a deeper directory such as `tests/integration`, and set `test-root` to the root of the unit tests, such as `tests/unit`. This way [`PMT003`](#pmt003) reports only test files that a source module is missing, instead of every auxiliary test file.
 
 #### Rust
 
