@@ -1,10 +1,13 @@
-//! Contains `CoverageReport`, the line coverage from a coverage.py JSON report, with
-//! `CoverageReport::measure_lines`, which calculates the share of lines in a definition
-//! that the tests in one test file execute.
+//! Contains `CoverageReport`, the line coverage from a coverage.py or `cargo llvm-cov`
+//! JSON report, with `CoverageReport::measure_lines`, which calculates the share of lines
+//! in a definition that the tests execute.
 //!
-//! `presmod` does not run tests. The report comes from a test run with pytest-cov and the
-//! option `--cov-context=test`, followed by `coverage json --show-contexts`. Each
+//! `presmod` does not run tests. A Python report comes from a test run with pytest-cov and
+//! the option `--cov-context=test`, followed by `coverage json --show-contexts`. Each
 //! executed line then has a list of test contexts in the form `<pytest node ID>|run`.
+//! A Rust report comes from `cargo llvm-cov --json`. It has no contexts, so a line counts
+//! as executed when any test in the run executes it, and not only the tests in the same
+//! file.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -23,13 +26,92 @@ pub struct FileCoverage {
     /// The test contexts for each executed line, with the line number as the key.
     #[serde(default)]
     contexts: HashMap<String, Vec<String>>,
+    /// Whether the report has no test contexts, so that an executed line is not tied to a test file.
+    #[serde(skip)]
+    has_no_contexts: bool,
 }
 
 /// The fields in a coverage.py JSON report that `presmod` reads.
 #[derive(Debug, Deserialize)]
-struct ReportFile {
+struct PythonReportFile {
     /// The coverage data, with the measured file path as the key.
     files: HashMap<String, FileCoverage>,
+}
+
+/// The fields in a `cargo llvm-cov --json` report that `presmod` reads.
+#[derive(Debug, Deserialize)]
+struct LlvmReportFile {
+    /// The exports in the report. `cargo llvm-cov` writes one.
+    data: Vec<LlvmExport>,
+}
+
+/// One export in a `cargo llvm-cov` report.
+#[derive(Debug, Deserialize)]
+struct LlvmExport {
+    /// The coverage data for each measured file.
+    files: Vec<LlvmFile>,
+}
+
+/// The coverage segments for one file in a `cargo llvm-cov` report.
+#[derive(Debug, Deserialize)]
+struct LlvmFile {
+    /// The path of the file.
+    filename: String,
+    /// The segments of the file, in the order of the file.
+    segments: Vec<LlvmSegment>,
+}
+
+/// A segment of a source file with one execution count.
+///
+/// The fields are the line, the column, the execution count, whether the segment has a
+/// count, whether a region starts, and whether the segment is a gap between regions.
+type LlvmSegment = (u32, u32, u64, bool, bool, bool);
+
+/// The kinds of report that `presmod` reads.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ReportFile {
+    /// A report from `cargo llvm-cov --json`.
+    Llvm(LlvmReportFile),
+    /// A report from `coverage json`.
+    Python(PythonReportFile),
+}
+
+/// Calculates which lines a file has executed and which lines it has missed.
+///
+/// A segment with a count covers the lines up to the next segment. The next line is
+/// included when the next segment starts after the first column. A line is executed when
+/// a segment with a positive count covers it, and missing when only segments with the count
+/// zero cover it.
+fn read_llvm_file(file: &LlvmFile) -> FileCoverage {
+    let mut counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+    for (index, segment) in file.segments.iter().enumerate() {
+        let (line, _, count, has_count, _, is_gap) = *segment;
+        if !has_count || is_gap {
+            continue;
+        }
+        let last_line = match file.segments.get(index + 1) {
+            Some(next) if next.1 > 1 => next.0,
+            Some(next) => next.0.saturating_sub(1).max(line),
+            None => line,
+        };
+        for covered in line..=last_line {
+            let entry = counts.entry(covered).or_insert(0);
+            *entry = (*entry).max(count);
+        }
+    }
+    let mut coverage = FileCoverage {
+        has_no_contexts: true,
+        ..FileCoverage::default()
+    };
+    for (line, count) in counts {
+        if count > 0 {
+            coverage.executed_lines.push(line);
+        } else {
+            coverage.missing_lines.push(line);
+        }
+    }
+    coverage
 }
 
 /// The line coverage for each measured file, from a coverage.py JSON report.
@@ -50,7 +132,7 @@ impl fmt::Display for CoverageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "The coverage report is not a coverage.py JSON report: {}.",
+            "The coverage report is not a coverage.py or `cargo llvm-cov` JSON report: {}.",
             self.message
         )
     }
@@ -73,11 +155,18 @@ impl CoverageReport {
         let report: ReportFile = serde_json::from_str(text).map_err(|error| CoverageError {
             message: error.to_string(),
         })?;
-        let files = report
-            .files
-            .into_iter()
-            .map(|(path, coverage)| (path.replace('\\', "/"), coverage))
-            .collect();
+        let files: HashMap<String, FileCoverage> = match report {
+            ReportFile::Python(report) => report.files,
+            ReportFile::Llvm(report) => report
+                .data
+                .iter()
+                .flat_map(|export| &export.files)
+                .map(|file| (file.filename.clone(), read_llvm_file(file)))
+                .collect(),
+        }
+        .into_iter()
+        .map(|(path, coverage)| (path.replace('\\', "/"), coverage))
+        .collect();
         Ok(CoverageReport { files })
     }
 
@@ -114,6 +203,17 @@ impl CoverageReport {
             return LineCoverage::FileNotMeasured;
         };
         let in_range = |line: &&u32| (first_line..=last_line).contains(*line);
+        if file.has_no_contexts {
+            let executed = file.executed_lines.iter().filter(in_range).count();
+            let statements = executed + file.missing_lines.iter().filter(in_range).count();
+            if statements == 0 {
+                return LineCoverage::NoStatements;
+            }
+            return LineCoverage::Measured {
+                statements: u32::try_from(statements).unwrap_or(u32::MAX),
+                executed: u32::try_from(executed).unwrap_or(u32::MAX),
+            };
+        }
         let is_import_line = |line: &&u32| {
             file.contexts
                 .get(&line.to_string())
@@ -193,6 +293,7 @@ fn is_test_file_context(context: &str, test_path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how coverage reports are parsed, measured per line and matched to tests.
     use super::*;
 
     const REPORT: &str = r#"{
@@ -212,6 +313,7 @@ mod tests {
         }
     }"#;
 
+    /// Executing tests are named with their class name before the test name, when the test has a class.
     #[test]
     fn executing_tests_have_qualified_names() {
         let report = CoverageReport::parse(REPORT).unwrap();
@@ -223,6 +325,7 @@ mod tests {
         assert_eq!(tests(9), Vec::<String>::new());
     }
 
+    /// Only tests from the given test file count as executing a line.
     #[test]
     fn only_the_own_test_file_counts() {
         let report = CoverageReport::parse(REPORT).unwrap();
@@ -242,6 +345,7 @@ mod tests {
         );
     }
 
+    /// A line range without statements and a file missing from the report give different results.
     #[test]
     fn lines_without_statements_and_missing_files_are_distinct() {
         let report = CoverageReport::parse(REPORT).unwrap();
@@ -262,6 +366,7 @@ mod tests {
         );
     }
 
+    /// Lines that only the module import executes do not count as statements.
     #[test]
     fn lines_that_only_the_import_executes_do_not_count() {
         let report = CoverageReport::parse(REPORT).unwrap();
@@ -271,6 +376,7 @@ mod tests {
         );
     }
 
+    /// A context counts as a test file context only when it has a test node ID in the test file.
     #[test]
     fn a_context_without_a_node_id_does_not_count() {
         assert!(!is_test_file_context("", "tests/test_tokens.py"));
@@ -284,13 +390,106 @@ mod tests {
         ));
     }
 
+    /// Parsing a file that is not a coverage.py JSON report returns an error.
     #[test]
     fn invalid_reports_are_errors() {
-        let error = CoverageReport::parse("{}").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .starts_with("The coverage report is not a coverage.py JSON report: ")
+        let error: CoverageError = CoverageReport::parse("{}").unwrap_err();
+        assert!(error.to_string().starts_with(
+            "The coverage report is not a coverage.py or `cargo llvm-cov` JSON report: "
+        ));
+        assert!(!error.message.is_empty());
+        assert!(error.to_string().ends_with(&format!("{}.", error.message)));
+    }
+
+    /// An llvm-cov report has segments, with the path of each file.
+    const LLVM_REPORT: &str = r#"{
+        "type": "llvm.coverage.json.export",
+        "version": "3.1.0",
+        "data": [{"files": [{
+            "filename": "/home/user/demo/src/lib.rs",
+            "segments": [
+                [3, 10, 2, true, true, false],
+                [5, 1, 0, false, false, false],
+                [7, 5, 0, true, true, false],
+                [7, 9, 4, true, true, true],
+                [9, 1, 0, true, true, false],
+                [10, 1, 0, false, false, false],
+                [12, 3, 5, true, true, false],
+                [14, 1, 0, true, true, false]
+            ]
+        }]}]
+    }"#;
+
+    /// A line in an llvm-cov report is executed when a segment with a count covers it.
+    #[test]
+    fn llvm_segments_give_executed_and_missing_lines() {
+        let report = CoverageReport::parse(LLVM_REPORT).unwrap();
+        let measure = |first, last| report.measure_lines("src/lib.rs", first, last, "src/lib.rs");
+        assert_eq!(
+            measure(3, 4),
+            LineCoverage::Measured {
+                statements: 2,
+                executed: 2
+            }
         );
+        assert_eq!(
+            measure(7, 7),
+            LineCoverage::Measured {
+                statements: 1,
+                executed: 0
+            }
+        );
+        assert_eq!(
+            measure(9, 13),
+            LineCoverage::Measured {
+                statements: 3,
+                executed: 2
+            }
+        );
+        assert_eq!(
+            measure(14, 14),
+            LineCoverage::Measured {
+                statements: 1,
+                executed: 0
+            }
+        );
+        assert_eq!(measure(20, 30), LineCoverage::NoStatements);
+        assert_eq!(
+            report.measure_lines("src/other.rs", 1, 9, "src/other.rs"),
+            LineCoverage::FileNotMeasured
+        );
+        assert!(
+            report
+                .find_executing_tests("src/lib.rs", 3, "src/lib.rs")
+                .is_empty()
+        );
+    }
+
+    /// A `FileCoverage` entry in a coverage.py report has an empty list for each key that the entry omits.
+    #[test]
+    fn absent_keys_in_a_python_file_entry_give_empty_lists() {
+        let coverage: FileCoverage = serde_json::from_str(r#"{"executed_lines": [2, 3]}"#).unwrap();
+        assert_eq!(coverage.executed_lines, [2, 3]);
+        assert!(coverage.missing_lines.is_empty());
+        assert!(coverage.contexts.is_empty());
+        assert!(!coverage.has_no_contexts);
+    }
+
+    /// A `FileCoverage` from an llvm-cov file has no contexts, and its lines are executed or missing.
+    #[test]
+    fn an_llvm_file_has_executed_and_missing_lines_without_contexts() {
+        let file = LlvmFile {
+            filename: "src/lib.rs".to_owned(),
+            segments: vec![
+                (1, 1, 3, true, true, false),
+                (2, 1, 0, true, true, false),
+                (3, 1, 0, false, false, false),
+            ],
+        };
+        let coverage: FileCoverage = read_llvm_file(&file);
+        assert_eq!(coverage.executed_lines, [1]);
+        assert_eq!(coverage.missing_lines, [2]);
+        assert!(coverage.contexts.is_empty());
+        assert!(coverage.has_no_contexts);
     }
 }

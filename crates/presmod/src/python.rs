@@ -1,7 +1,9 @@
-//! Contains the code that reads Python source files into the summaries and posters.
+//! Contains the Python frontend, which reads Python source files into the
+//! language-neutral summaries and posters.
 //!
-//! The submodules correspond to the stages that read a Python project. Each stage
-//! depends on the Python syntax tree, and the code after the stages does not.
+//! The submodules correspond to the stages that read a Python project. They exist next
+//! to the Rust code, because each stage depends on the syntax of the language, and the
+//! code after the stages does not.
 
 pub mod definition_order;
 pub mod demonstrations;

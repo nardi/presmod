@@ -12,7 +12,7 @@ src/shapes/noall.py:1: error[PM002] The module has no `__all__`.
 src/shapes/shared.py:1: error[PM007] The modules `shapes._shared` and `shapes.shared` map to the same test file name `test_shared.py`.
 src/shapes/test_circle.py:1: warning[PM008] The test file has no docstring.
 src/shapes/test_circle.py:6: warning[PM009] The test `test_area` has no docstring.
-src/shapes/test_circle.py:10: warning[PM010] The first docstring paragraph for `test_zero_radius` is not one sentence.
-src/shapes/test_circle.py:18: error[PM011] The test class `TestInner` is nested in another test class.
+src/shapes/test_circle.py:10: warning[PM010] The first paragraph of the docstring for `test_zero_radius` is not one sentence.
+src/shapes/test_circle.py:18: error[PM011] The chapter `TestInner` is nested in another chapter.
 src/shapes/test_ghost.py:1: error[PM006] The test file has no source module.
 src/shapes/undocumented.py:1: error[PM001] The module has no docstring.

@@ -1,0 +1,9 @@
+src/sloppy.rs:5: error[PM024] The `pub use` item re-exports names with a glob.
+src/sloppy.rs:7: error[PM022] The module `inline` has an inline body or a `#[path]` attribute.
+src/sloppy.rs:11: warning[PM012] No demonstration refers to `double`.
+src/sloppy.rs:11: warning[PM018] `double` has no `///` comments.
+src/sloppy.rs:15: error[PM023] The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file.
+src/sloppy.rs:16: warning[PM008] The `tests` module has no `//!` comments.
+src/sloppy.rs:18: warning[PM009] The test `it_works` has no `///` comments.
+src/sloppy.rs:21: warning[PM012] No demonstration refers to `after_tests`.
+src/sloppy.rs:21: warning[PM018] `after_tests` has no `///` comments.

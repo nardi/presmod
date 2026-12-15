@@ -18,6 +18,12 @@ commands.
 `rust-toolchain.toml` sets the Rust version, and rustup installs it on the first `cargo`
 command. The extension needs Node.js 22.
 
+The crate follows the convention that it checks. The root `Cargo.toml` contains a
+`[workspace.metadata.presmod]` table, which selects Rust because `pyproject.toml` also
+exists. Run `cargo run -- check` to see the violations. The `python` and `rust` packages
+contain the frontends, and `frontend.rs` selects one of them for a file. The other modules
+do not depend on a language, so no import cycle is present.
+
 ## Code guidelines
 
 These guidelines apply to all Rust code in the crate:

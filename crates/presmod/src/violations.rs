@@ -103,6 +103,8 @@ impl<'a> ViolationSink<'a> {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the rule levels differ for source modules and test files.
+
     use super::*;
     use crate::index::to_module_id;
 
@@ -111,11 +113,11 @@ mod tests {
     fn rule_levels_differ_for_source_modules_and_test_files() {
         let module_levels = RuleLevels([RuleLevel::Reported(Severity::Warning); Rule::COUNT]);
         let mut test_levels = module_levels;
-        test_levels.0[Rule::MissingTestDocstring.index()] = RuleLevel::Off;
+        test_levels.0[Rule::MissingTestDocs.index()] = RuleLevel::Off;
         let mut sink = ViolationSink::new(module_levels, test_levels);
         let test_file = ViolationFile::TestFile { test_file: 0 };
         sink.report(
-            Rule::MissingTestDocstring,
+            Rule::MissingTestDocs,
             test_file,
             ViolationLocation::File,
             None,
@@ -124,12 +126,16 @@ mod tests {
         let module = ViolationFile::SourceModule {
             module: to_module_id(0),
         };
-        sink.report(
-            Rule::MissingTestDocstring,
-            module,
-            ViolationLocation::File,
-            None,
-        );
+        sink.report(Rule::MissingTestDocs, module, ViolationLocation::File, None);
         assert_eq!(sink.violations.len(), 1);
+        // The stored `RuleViolation` has the severity from the rule level of the file.
+        let expected = RuleViolation {
+            rule: Rule::MissingTestDocs,
+            severity: Severity::Warning,
+            file: module,
+            location: ViolationLocation::File,
+            subject: None,
+        };
+        assert_eq!(sink.violations, vec![expected]);
     }
 }
