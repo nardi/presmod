@@ -37,6 +37,7 @@ test("the project root is also the nearest directory with `Cargo.toml`", () => {
 
 test("Python and Rust files are source files", () => {
   assert.ok(isSourceLanguage("python") && isSourceLanguage("rust"));
+  assert.ok(isSourceLanguage("cython"));
   assert.ok(!isSourceLanguage("toml"));
   assert.ok(isSourceFile("/p/a.py") && isSourceFile("/p/a.rs"));
   assert.ok(!isSourceFile("/p/a.ts"));
