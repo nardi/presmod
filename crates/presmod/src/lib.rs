@@ -1,8 +1,10 @@
 // The docs workflow copies `assets/favicon.svg` to the root of the GitHub Pages site.
 #![doc(html_favicon_url = "https://nardi.github.io/presmod/favicon.svg")]
-// The crate documentation starts with the README. The link definitions at the end of
-// the documentation comment resolve each rule code in the README to its `Rule` variant.
-#![doc = include_str!("../../../README.md")]
+// The crate documentation starts with the README. `README.md` in the crate directory is a
+// symbolic link to the README in the repository root, so that the crate package contains
+// it. The link definitions at the end of the documentation comment resolve each rule code
+// in the README to its `Rule` variant.
+#![doc = include_str!("../README.md")]
 //!
 //! Contains the modules that implement `presmod`.
 //!
