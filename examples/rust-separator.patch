@@ -1,0 +1,49 @@
+diff --git a/src/tokens.rs b/src/tokens.rs
+--- a/src/tokens.rs
++++ b/src/tokens.rs
+@@ -7,9 +7,14 @@ pub struct Token {
+     pub text: String,
+ }
+ 
+-/// Splits `text` at whitespace.
+-pub fn tokenize(text: &str) -> Vec<Token> {
+-    text.split_whitespace()
++/// Splits `text` at `separator`, or at whitespace without a separator.
++pub fn tokenize(text: &str, separator: Option<&str>) -> Vec<Token> {
++    let words: Vec<&str> = match separator {
++        Some(separator) => text.split(separator).collect(),
++        None => text.split_whitespace().collect(),
++    };
++    words
++        .into_iter()
+         .map(|word| Token {
+             text: word.to_string(),
+         })
+@@ -33,7 +38,17 @@ mod tests {
+         /// Whitespace separates tokens and does not appear in the output.
+         #[test]
+         fn words() {
+-            let texts: Vec<String> = tokenize(SAMPLE_TEXT)
++            let texts: Vec<String> = tokenize(SAMPLE_TEXT, None)
++                .into_iter()
++                .map(|token| token.text)
++                .collect();
++            assert_eq!(texts, ["a", "bc"]);
++        }
++
++        /// A separator replaces the whitespace.
++        #[test]
++        fn separator() {
++            let texts: Vec<String> = tokenize("a,bc", Some(","))
+                 .into_iter()
+                 .map(|token| token.text)
+                 .collect();
+@@ -48,7 +63,7 @@ mod tests {
+         /// Empty input returns no tokens.
+         #[test]
+         fn empty() {
+-            assert_eq!(tokenize(""), []);
++            assert_eq!(tokenize("", None), []);
+         }
+ 
+         #[test]

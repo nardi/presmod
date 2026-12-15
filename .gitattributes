@@ -1,0 +1,3 @@
+# The tests compare file contents with snapshots, and the patches in `examples` apply
+# only to files with the same line ends. A checkout on Windows must not add carriage returns.
+* text=auto eol=lf
