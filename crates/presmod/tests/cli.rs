@@ -1,5 +1,6 @@
-//! Runs the `presmod` binary on the projects in `tests/fixtures` and compares the output
-//! with the files in `tests/snapshots`.
+//! Runs the `presmod` binary on the projects in `tests/fixtures` and in the `examples`
+//! directory of the repository, and compares the output with the files in
+//! `tests/snapshots`.
 //!
 //! Each test copies its fixture to a temporary directory, so that the cache files and the
 //! changed files do not appear in the repository. Set `PRESMOD_UPDATE_SNAPSHOTS=1` to
@@ -72,6 +73,17 @@ fn copy_fixture(name: &str) -> TempDir {
     let directory = tempfile::tempdir().unwrap();
     copy_directory(
         &find_crate_path(&format!("tests/fixtures/{name}")),
+        directory.path(),
+    );
+    directory
+}
+
+/// Copies the example project for `language` in the `examples` directory of the repository
+/// to a new temporary directory.
+fn copy_example(language: &str) -> TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    copy_directory(
+        &find_crate_path(&format!("../../examples/{language}")),
         directory.path(),
     );
     directory
@@ -622,6 +634,9 @@ fn run_git(directory: &Path, arguments: &[&str]) {
             "-c",
             "core.hooksPath=/dev/null",
         ])
+        // Git for Windows converts line ends by default. A converted patch target would
+        // differ from the committed file in every line.
+        .args(["-c", "core.autocrlf=false"])
         .args(arguments)
         .output()
         .unwrap();
@@ -806,9 +821,103 @@ fn diff_limits_the_output_to_the_given_paths() {
     assert!(markdown.starts_with(start), "{markdown}");
 }
 
+/// Creates a repository with the example project for `language` in a commit, and the
+/// change in `examples/<language>-separator.patch` in the working tree.
+fn create_example_repository(language: &str) -> TempDir {
+    let directory = copy_example(language);
+    run_git(directory.path(), &["init", "-q", "-b", "main"]);
+    run_git(directory.path(), &["add", "-A"]);
+    run_git(directory.path(), &["commit", "-q", "-m", "Add the example"]);
+    let patch = find_crate_path(&format!("../../examples/{language}-separator.patch"));
+    run_git(directory.path(), &["apply", patch.to_str().unwrap()]);
+    directory
+}
+
+/// The example projects give the output in the README. The README copies the output from
+/// these snapshots.
+#[test]
+fn example_projects_match_the_snapshots() {
+    let examples = [
+        ("python", "src/demo/tokens.py", "demo.tokens"),
+        ("rust", "src/tokens.rs", "demo::tokens"),
+    ];
+    for (language, source_file, module_path) in examples {
+        let directory = copy_example(language);
+        let output = run_presmod(directory.path(), &["--no-cache", "-q", "check"]);
+        assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/check.txt"),
+            &read_stdout(&output),
+        );
+        let arguments = ["--no-cache", "check", "--output-format", "json", "--quiet"];
+        let output = run_presmod(directory.path(), &arguments);
+        assert_snapshot(
+            &format!("examples/{language}/check.json"),
+            &read_stdout(&output),
+        );
+        let output = run_presmod(
+            directory.path(),
+            &["--no-cache", "show", "--print", module_path],
+        );
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/demo.tokens.md"),
+            &read_stdout(&output),
+        );
+        let directory = create_example_repository(language);
+        let output = run_presmod(directory.path(), &["diff", "--print", "--", source_file]);
+        assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/diff.md"),
+            &read_stdout(&output),
+        );
+    }
+}
+
+/// Returns the text without the anchors that the README adds in front of the rule codes,
+/// such as `<a id="pm001"></a>`, so that the rule links can refer to the rule table.
+fn remove_rule_anchors(text: &str) -> String {
+    let mut result = text.to_owned();
+    for number in 1..=99 {
+        result = result.replace(&format!("<a id=\"pm{number:03}\"></a>"), "");
+    }
+    result
+}
+
+/// The README contains the example source files, the example patches, the example output
+/// in the snapshots and the rule table, so that a change to one of them fails until the
+/// README is updated.
+#[test]
+fn readme_contains_the_examples_and_the_rule_table() {
+    let readme = remove_rule_anchors(&fs::read_to_string(find_crate_path("README.md")).unwrap());
+    let mut included_paths = vec![
+        "../../examples/python-separator.patch".to_owned(),
+        "../../examples/rust-separator.patch".to_owned(),
+        "../../examples/python/src/demo/tokens.py".to_owned(),
+        "../../examples/python/src/demo/test_tokens.py".to_owned(),
+        "../../examples/rust/src/tokens.rs".to_owned(),
+        "tests/snapshots/explain.md".to_owned(),
+        "tests/snapshots/examples/python/check.json".to_owned(),
+    ];
+    // The README shows the JSON output for Python only, because its fields are the same
+    // in each language.
+    for language in ["python", "rust"] {
+        for name in ["check.txt", "demo.tokens.md", "diff.md"] {
+            included_paths.push(format!("tests/snapshots/examples/{language}/{name}"));
+        }
+    }
+    for path in included_paths {
+        let text = fs::read_to_string(find_crate_path(&path)).unwrap();
+        assert!(
+            readme.contains(text.trim_end()),
+            "The README does not contain `{path}`."
+        );
+    }
+}
+
 #[test]
 fn diff_marks_the_changes_on_the_poster() {
-    let directory = create_fixture_repository("separator");
+    let directory = create_example_repository("python");
     let output = run_presmod(directory.path(), &["diff", "--context", "all"]);
     assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
     assert_snapshot("diff/separator.md", &read_stdout(&output));

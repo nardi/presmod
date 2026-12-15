@@ -304,7 +304,7 @@ mod tests {
         );
     }
 
-    /// A trait `impl` block is valid in the package file of the type and not elsewhere.
+    /// A trait `impl` block is valid in the package module of the type and not elsewhere.
     #[test]
     fn a_trait_impl_stands_in_the_package_of_its_trait_or_type() {
         let in_package = crate_files(
