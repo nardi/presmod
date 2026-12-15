@@ -13,12 +13,11 @@ use std::ops::Range;
 
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{
     Docstring, StringKind, write_cleaned_docstring, write_collapsed_whitespace,
 };
 use crate::index::{ModuleId, ProjectIndex, StorylinePosition};
-use crate::posters::{
+use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind, Demonstration,
     DemonstrationsSection, EntryOrigin, IndentedCode, InterfaceEntry, InterfaceSection, Numbering,
     Poster, PosterKind, Signature, SignatureParameter, TestFileItem,
@@ -28,6 +27,7 @@ use crate::references::{
 };
 use crate::rules::Rule;
 use crate::titles::{TitleSource, write_title};
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// The largest line length for a signature on one line, as in the Ruff formatter.
 const SIGNATURE_LINE_LENGTH: usize = 88;

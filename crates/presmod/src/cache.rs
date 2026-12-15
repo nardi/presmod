@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::index::FileSummary;
 use crate::layout::ProjectFile;
+use crate::summaries::FileSummary;
 
 /// The name of the file with the file summaries, in the version directory.
 const SUMMARIES_FILE_NAME: &str = "summaries.json";
@@ -287,7 +287,7 @@ fn write_table<E: Serialize>(path: &Path, table: &EntryTable<E>) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::AllNames;
+    use crate::summaries::AllNames;
 
     fn summary(text: &str) -> FileSummary {
         FileSummary {

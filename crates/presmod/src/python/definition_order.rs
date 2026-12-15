@@ -11,10 +11,10 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_parameter, walk_stmt};
 use ruff_python_ast::{Expr, ExprContext, Parameter, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
-use crate::index::is_test_function_name;
+use crate::python::summary::is_test_function_name;
 use crate::rules::Rule;
 use crate::sources::SourceFile;
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Collects the names that module-level statements bind.
 ///

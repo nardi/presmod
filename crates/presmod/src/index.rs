@@ -7,21 +7,14 @@
 //! summaries are small and can be cached, so a command needs to parse only the files
 //! whose poster it creates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use serde::{Deserialize, Serialize};
-
-use crate::docstrings::{create_summary, read_body_docstring};
 use crate::imports::{
-    ImportBinding, ImportGraph, ImportSummary, OrderedUnit, RelativeImportBase, UnitImport,
-    collect_imports, mark_interface_imports, order_by_dependencies,
-};
-use crate::interface::{
-    AllNames, DefinitionStatement, collect_declaration_names, collect_definitions, read_all_names,
+    ImportBinding, ImportGraph, ImportSummary, OrderedUnit, UnitImport, order_by_dependencies,
 };
 use crate::layout::{ProjectLayout, TestFileLookup};
-use crate::sources::SourceFile;
+use crate::summaries::{DefinitionSummary, FileSummary};
 
 /// An index into the modules in a `ProjectIndex`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -31,127 +24,6 @@ impl ModuleId {
     /// Returns the index as a `usize`.
     pub fn index(self) -> usize {
         self.0 as usize
-    }
-}
-
-/// The kind of a module-level definition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DefinitionKindName {
-    Class,
-    Function,
-    Attribute,
-}
-
-/// A module-level definition, as other posters need it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionSummary {
-    /// The defined name.
-    pub name: String,
-    /// The kind of definition.
-    pub kind: DefinitionKindName,
-    /// The first docstring paragraph, with collapsed whitespace.
-    pub summary: Option<String>,
-}
-
-/// The facts about one file that the index and the other posters need.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileSummary {
-    /// The first paragraph of the module docstring, with collapsed whitespace.
-    pub docstring_summary: Option<String>,
-    /// The `__all__` assignment.
-    pub all_names: AllNames,
-    /// The module-level definitions.
-    pub definitions: Vec<DefinitionSummary>,
-    /// The names that the imports bind.
-    pub imports: Vec<ImportSummary>,
-    /// For a test file, the anchors for the test classes and test functions.
-    pub tests: Vec<String>,
-}
-
-/// The role of a file in the project, which sets the base for relative imports.
-#[derive(Clone, Copy)]
-pub enum FileRole<'p> {
-    /// A source module, with the dotted path of the package that contains it.
-    SourceModule { package: &'p str },
-    /// A test file.
-    TestFile,
-}
-
-/// Returns whether a function name is a test function name for pytest.
-pub fn is_test_function_name(name: &str) -> bool {
-    name.starts_with("test")
-}
-
-/// Returns whether a class name is a test class name for pytest.
-pub fn is_test_class_name(name: &str) -> bool {
-    name.starts_with("Test")
-}
-
-/// Creates the summary for a parsed file.
-pub fn summarize_file(source: &SourceFile, role: FileRole<'_>) -> FileSummary {
-    let statements = source.statements();
-    let docstring_summary =
-        read_body_docstring(source, statements).map(|docstring| create_summary(&docstring));
-    let all_names = read_all_names(source);
-    let definition_nodes = collect_definitions(statements);
-    let definitions = definition_nodes
-        .iter()
-        .map(|definition| DefinitionSummary {
-            name: definition.name.to_owned(),
-            kind: match definition.statement {
-                DefinitionStatement::Class(_) => DefinitionKindName::Class,
-                DefinitionStatement::Function(_) => DefinitionKindName::Function,
-                DefinitionStatement::Attribute { .. } => DefinitionKindName::Attribute,
-            },
-            summary: definition
-                .docstring(source)
-                .map(|docstring| create_summary(&docstring)),
-        })
-        .collect();
-    let base = match role {
-        FileRole::SourceModule { package } => RelativeImportBase::Package(package),
-        FileRole::TestFile => RelativeImportBase::TestFile,
-    };
-    let mut imports = collect_imports(source, base);
-    let mut tests = Vec::new();
-    match role {
-        FileRole::SourceModule { .. } => {
-            let declaration_names =
-                collect_declaration_names(source, &definition_nodes, &all_names);
-            let names: HashSet<&str> = all_names
-                .names()
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect();
-            mark_interface_imports(&mut imports, &names, &declaration_names);
-        }
-        FileRole::TestFile => {
-            for definition in &definition_nodes {
-                match definition.statement {
-                    DefinitionStatement::Function(_) if is_test_function_name(definition.name) => {
-                        tests.push(definition.name.to_owned());
-                    }
-                    DefinitionStatement::Class(class) if is_test_class_name(definition.name) => {
-                        tests.push(definition.name.to_owned());
-                        for member in collect_definitions(&class.body) {
-                            if matches!(member.statement, DefinitionStatement::Function(_))
-                                && is_test_function_name(member.name)
-                            {
-                                tests.push(format!("{}.{}", definition.name, member.name));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    FileSummary {
-        docstring_summary,
-        all_names,
-        definitions,
-        imports,
-        tests,
     }
 }
 

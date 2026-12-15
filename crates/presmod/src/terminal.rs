@@ -17,7 +17,11 @@ use anstream::stream::{AsLockedWrite, RawStream};
 use anstyle::{AnsiColor, Style};
 use serde::Serialize;
 
-use crate::checks::{RuleViolation, Severity, find_violation_path, write_violation_message};
+use crate::violations::RuleViolation;
+
+use crate::rules::Severity;
+
+use crate::checks::{find_violation_path, write_violation_message};
 use crate::index::ProjectIndex;
 
 /// The style for the verb in a status line.
@@ -396,11 +400,11 @@ impl Drop for Spinner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::{ViolationFile, ViolationLocation};
     use crate::index::to_module_id;
     use crate::project::testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::testing::{FailingWriter, assert_write_errors_are_returned};
+    use crate::violations::{ViolationFile, ViolationLocation};
     use anstream::ColorChoice;
 
     fn status_writer(choice: ColorChoice, is_quiet: bool) -> StatusWriter<Vec<u8>> {
