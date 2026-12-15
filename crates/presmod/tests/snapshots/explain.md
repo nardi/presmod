@@ -17,10 +17,10 @@
 | `PM015` | `uncovered-name` | No test in the module's own test module executes a defined name in the public interface. This check needs a coverage report. | Python, Rust | warning |
 | `PM016` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | Python | error |
 | `PM017` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust | warning |
-| `PM018` | `missing-entry-docs` | A defined name in the public interface has no item docs. | Python, Rust | warning |
+| `PM018` | `missing-entry-docs` | A defined name in the public interface has no name docs. | Python, Rust | warning |
 | `PM019` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | Python | warning |
-| `PM020` | `downward-import` | A module imports a module whose parent package is not its own package or one of its ancestors. | Python, Rust | error |
-| `PM021` | `hidden-name-import` | A project import takes a name that is not in the public interface of the module that it imports from. | Python, Rust | error |
+| `PM020` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust | error |
+| `PM021` | `hidden-name-import` | A project import takes a name that is not part of the public interface of the module that it imports from. | Python, Rust | error |
 | `PM022` | `inline-module` | A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. | Rust | error |
 | `PM023` | `misplaced-test-module` | A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. | Rust | error |
 | `PM024` | `glob-reexport` | A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. | Rust | error |

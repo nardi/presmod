@@ -498,8 +498,8 @@ define_rules! {
     MissingEntryDocs {
         code: "PM018",
         name: "missing-entry-docs",
-        summary: "A defined name in the public interface has no item docs.",
-        explanation: "The item docs of a name are the text of its entry on the poster. A name that the \
+        summary: "A defined name in the public interface has no name docs.",
+        explanation: "The name docs of a defined name are the text of its entry on the poster. A name that the \
                       module only re-exports does not count, because its docs are in the module that \
                       defines it.",
         profiles: {
@@ -510,7 +510,7 @@ define_rules! {
                       attribute, add a string on the line below the assignment.",
             },
             Rust: {
-                details: "The item docs are the `///` comments above the item.",
+                details: "The name docs are the `///` comments above the item.",
                 fix: "Add `///` comments that say what the item is and what its purpose is.",
             },
         },
@@ -534,32 +534,32 @@ define_rules! {
     DownwardImport {
         code: "PM020",
         name: "downward-import",
-        summary: "A module imports a module whose parent package is not its own package or one of its \
-                  ancestors.",
+        summary: "A module imports a module that does not belong to the package of the importing module \
+                  or to an ancestor of that package.",
         explanation: "An import goes up or sideways in the package tree, never down into another package. \
                       Code outside a package then uses only the names that the package re-exports. All \
-                      project imports count. The package file of a package is in that package, so it can \
+                      project imports count. The package module of a package belongs to that package, so it can \
                       import its own modules and subpackages.",
         profiles: {
             Python: {
-                details: "The package file is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
+                details: "The package module is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
                           inside functions also count. A test file is checked as if it were its source \
                           module.",
                 fix: "Import the name from the package that contains the module, and re-export the name \
                       in the `__init__.py` file of that package.",
             },
             Rust: {
-                details: "The package file is `lib.rs`, a `mod.rs` file, or the file `x.rs` next to the \
+                details: "The package module is `lib.rs`, a `mod.rs` file, or the file `x.rs` next to the \
                           directory `x/`. Only the `use` items at the top level of the file count.",
                 fix: "Import the name from the package that contains the module, and re-export the name \
-                      with `pub use` in the package file.",
+                      with `pub use` in the package module.",
             },
         },
     },
     HiddenNameImport {
         code: "PM021",
         name: "hidden-name-import",
-        summary: "A project import takes a name that is not in the public interface of the module that \
+        summary: "A project import takes a name that is not part of the public interface of the module that \
                   it imports from.",
         explanation: "An import of a name outside the public interface depends on a detail of the \
                       module. An import of a submodule does not violate the rule.",
@@ -788,7 +788,7 @@ and shows a poster for each module.
 - Each source module has module docs that say what the module contains. The first \
 paragraph of the module docs is one sentence.
 - Each source module declares its public interface in a form that `presmod` can read \
-without running the code. Each name that the module defines in its interface has item docs.
+without running the code. Each name that the module defines in its interface has name docs.
 - A module imports modules only from its own package and from the packages that contain it. \
 It imports only the names in the public interface of a module.
 - Each source module with a defined name in its interface has a test module.
@@ -832,7 +832,7 @@ fn describe_language_profile(language: Language) -> &'static str {
     match language {
         Language::Python => {
             "\
-- The module docs are the module docstring, and the item docs are the docstrings of the \
+- The module docs are the module docstring, and the name docs are the docstrings of the \
 classes, functions and attributes.
 - The public interface is the literal `__all__` of the module, in its order.
 - The test module is a test file in the mirrored location under the test root, or next to \
@@ -844,7 +844,7 @@ defines each helper and fixture above the tests that use it.
         }
         Language::Rust => {
             "\
-- The module docs are the `//!` comments at the top of the file, and the item docs are the \
+- The module docs are the `//!` comments at the top of the file, and the name docs are the \
 `///` comments above an item.
 - The public interface contains the items that are not private and the names that `pub use` \
 items bind, in the order of their declarations.

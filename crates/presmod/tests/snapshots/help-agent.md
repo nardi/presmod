@@ -5,7 +5,7 @@ This project follows the presentable modules convention. `presmod` checks the co
 ## Convention
 
 - Each source module has module docs that say what the module contains. The first paragraph of the module docs is one sentence.
-- Each source module declares its public interface in a form that `presmod` can read without running the code. Each name that the module defines in its interface has item docs.
+- Each source module declares its public interface in a form that `presmod` can read without running the code. Each name that the module defines in its interface has name docs.
 - A module imports modules only from its own package and from the packages that contain it. It imports only the names in the public interface of a module.
 - Each source module with a defined name in its interface has a test module.
 - Each test has docs that start with one sentence. This sentence is the title of the demonstration on the poster.
@@ -15,7 +15,7 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ### Python
 
-- The module docs are the module docstring, and the item docs are the docstrings of the classes, functions and attributes.
+- The module docs are the module docstring, and the name docs are the docstrings of the classes, functions and attributes.
 - The public interface is the literal `__all__` of the module, in its order.
 - The test module is a test file in the mirrored location under the test root, or next to the module. A test function is a demonstration, and a test class is a chapter.
 - A test file imports each name that it demonstrates from the module that defines it. It defines each helper and fixture above the tests that use it.
@@ -23,7 +23,7 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ### Rust
 
-- The module docs are the `//!` comments at the top of the file, and the item docs are the `///` comments above an item.
+- The module docs are the `//!` comments at the top of the file, and the name docs are the `///` comments above an item.
 - The public interface contains the items that are not private and the names that `pub use` items bind, in the order of their declarations.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A `#[test]` function is a demonstration, and a module in `tests` is a chapter.
 - Each module is in its own file. An `impl` block is in the module of its type, or for a trait `impl`, in the package of the trait or of the type.
@@ -62,10 +62,10 @@ This project follows the presentable modules convention. `presmod` checks the co
 - `PM015` No test in the module's own test module executes a defined name in the public interface. This check needs a coverage report. Languages: Python, Rust.
 - `PM016` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Languages: Python.
 - `PM017` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust.
-- `PM018` A defined name in the public interface has no item docs. Languages: Python, Rust.
+- `PM018` A defined name in the public interface has no name docs. Languages: Python, Rust.
 - `PM019` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Languages: Python.
-- `PM020` A module imports a module whose parent package is not its own package or one of its ancestors. Languages: Python, Rust.
-- `PM021` A project import takes a name that is not in the public interface of the module that it imports from. Languages: Python, Rust.
+- `PM020` A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. Languages: Python, Rust.
+- `PM021` A project import takes a name that is not part of the public interface of the module that it imports from. Languages: Python, Rust.
 - `PM022` A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. Languages: Rust.
 - `PM023` A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. Languages: Rust.
 - `PM024` A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. Languages: Rust.

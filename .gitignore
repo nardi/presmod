@@ -7,3 +7,5 @@ node_modules/
 *.vsix
 /editors/vscode/LICENSE.md
 /editors/vscode/media/diff.css
+/examples/rust/target/
+/examples/rust/Cargo.lock
