@@ -1,5 +1,5 @@
-//! Contains `Language`, the programming language of a project, and `detect_language`,
-//! which reads the language from the project files in a directory.
+//! Contains `Language`, the programming language of a project, and `detect_languages`,
+//! which reads the languages from the project files in a directory.
 //!
 //! The language selects the frontend that reads the source files and the project file
 //! that contains the settings. All code after the frontends works on the posters and the
@@ -28,6 +28,23 @@ impl Language {
             Language::Python => "Python",
             Language::Rust => "Rust",
         }
+    }
+
+    /// Returns the lowercase name that selects the language on the command line, as in
+    /// "rust".
+    pub const fn identifier(self) -> &'static str {
+        match self {
+            Language::Python => "python",
+            Language::Rust => "rust",
+        }
+    }
+
+    /// Returns the language with the lowercase name `identifier`, or `None` if no
+    /// language has that name.
+    pub fn from_identifier(identifier: &str) -> Option<Language> {
+        Language::ALL
+            .into_iter()
+            .find(|language| language.identifier() == identifier)
     }
 
     /// Returns the name of the project file that contains the settings.
@@ -174,8 +191,12 @@ impl Language {
 /// An error in the detection of the language.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LanguageError {
-    /// The directory has a `pyproject.toml` and a `Cargo.toml` with the same priority.
+    /// The directory has more than one project file, and no project file has a `presmod`
+    /// settings table.
     Ambiguous,
+    /// The directory has a `presmod` settings table for more than one language, and the
+    /// caller reads only one language.
+    Multiple,
 }
 
 /// Returns whether a project file contains the table with the `presmod` settings.
@@ -198,33 +219,45 @@ fn has_settings_table(language: Language, text: &str) -> bool {
     }
 }
 
-/// Returns the language of the project in `directory`, or `None` if the directory has no
-/// project file.
+/// Returns the languages of the project in `directory`, in the order of `Language::ALL`.
+/// The list is empty if the directory has no project file.
 ///
-/// When the directory has both project files, the one with a `presmod` settings table
-/// decides. This is the case for a Rust project that a build tool packages for Python.
-/// When both files have the table, or neither has it, the language is ambiguous.
-pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageError> {
+/// When the directory has more than one project file, the languages whose project file
+/// has a `presmod` settings table are the result. This lets a Rust project that a build
+/// tool packages for Python have a `pyproject.toml` without settings. When no project
+/// file has the table, the languages are ambiguous.
+pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError> {
     let present: Vec<Language> = Language::ALL
         .into_iter()
         .filter(|language| directory.join(language.project_file_name()).is_file())
         .collect();
-    match present.as_slice() {
+    if present.len() < 2 {
+        return Ok(present);
+    }
+    let with_table: Vec<Language> = present
+        .into_iter()
+        .filter(|language| {
+            std::fs::read_to_string(directory.join(language.project_file_name()))
+                .is_ok_and(|text| has_settings_table(*language, &text))
+        })
+        .collect();
+    if with_table.is_empty() {
+        Err(LanguageError::Ambiguous)
+    } else {
+        Ok(with_table)
+    }
+}
+
+/// Returns the language of the project in `directory`, or `None` if the directory has no
+/// project file.
+///
+/// The directory must have the settings of one language only, as `detect_languages`
+/// describes.
+pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageError> {
+    match detect_languages(directory)?.as_slice() {
         [] => Ok(None),
         [language] => Ok(Some(*language)),
-        _ => {
-            let with_table: Vec<Language> = present
-                .into_iter()
-                .filter(|language| {
-                    std::fs::read_to_string(directory.join(language.project_file_name()))
-                        .is_ok_and(|text| has_settings_table(*language, &text))
-                })
-                .collect();
-            match with_table.as_slice() {
-                [language] => Ok(Some(*language)),
-                _ => Err(LanguageError::Ambiguous),
-            }
-        }
+        _ => Err(LanguageError::Multiple),
     }
 }
 
@@ -253,7 +286,7 @@ mod tests {
         assert_eq!(detect_with(&[("Cargo.toml", "")]), Ok(Some(Language::Rust)));
     }
 
-    /// The settings table in one project file decides the language, and a directory with both or neither table is ambiguous.
+    /// The settings table in one project file decides the language, a directory with neither table is ambiguous, and a directory with both tables has more than one language.
     #[test]
     fn the_settings_table_decides_between_two_project_files() {
         let rust_table = "[workspace.metadata.presmod]\n";
@@ -274,6 +307,33 @@ mod tests {
                 ("pyproject.toml", "[tool.presmod]\n"),
                 ("Cargo.toml", "[package.metadata.presmod]\n")
             ]),
+            Err(LanguageError::Multiple)
+        );
+    }
+
+    /// `detect_languages` returns every language whose project file has a settings table.
+    #[test]
+    fn every_settings_table_selects_a_language() {
+        let detect = |files: &[(&str, &str)]| {
+            let directory = tempfile::tempdir().unwrap();
+            for (name, text) in files {
+                std::fs::write(directory.path().join(name), text).unwrap();
+            }
+            detect_languages(directory.path())
+        };
+        let python_table = "[tool.presmod]\n";
+        let rust_table = "[package.metadata.presmod]\n";
+        assert_eq!(
+            detect(&[("pyproject.toml", python_table), ("Cargo.toml", rust_table)]),
+            Ok(vec![Language::Python, Language::Rust])
+        );
+        assert_eq!(
+            detect(&[("pyproject.toml", ""), ("Cargo.toml", rust_table)]),
+            Ok(vec![Language::Rust])
+        );
+        assert_eq!(detect(&[]), Ok(Vec::new()));
+        assert_eq!(
+            detect(&[("pyproject.toml", ""), ("Cargo.toml", "")]),
             Err(LanguageError::Ambiguous)
         );
     }
@@ -347,5 +407,12 @@ mod tests {
         );
         assert_eq!(Language::from_code_fence_tag("rust"), Some(Language::Rust));
         assert_eq!(Language::from_code_fence_tag("diff"), None);
+        for language in Language::ALL {
+            assert_eq!(
+                Language::from_identifier(language.identifier()),
+                Some(language)
+            );
+        }
+        assert_eq!(Language::from_identifier("Rust"), None);
     }
 }
