@@ -95,7 +95,7 @@ test("each token class has a color, and the default foreground without a rule", 
     semanticColors: { function: { foreground: "#333333" } },
     colors: { "editor.foreground": "#444444" },
   };
-  const colors = createPosterTokenColors(theme, [{ scope: "comment", settings: { foreground: "#555555" } }]);
+  const colors = createPosterTokenColors(theme, "python", [{ scope: "comment", settings: { foreground: "#555555" } }]);
   assert.equal(colors?.["--code-foreground"], "#ffffff");
   assert.equal(colors?.["--control"], "#111111");
   assert.equal(colors?.["--operator"], "#111111");
@@ -103,6 +103,28 @@ test("each token class has a color, and the default foreground without a rule", 
   assert.equal(colors?.["--function"], "#333333");
   assert.equal(colors?.["--comment"], "#555555");
   assert.equal(colors?.["--string"], "#ffffff");
-  assert.equal(createPosterTokenColors({ rules: [], semanticColors: {}, colors: { "editor.foreground": "#444444" } })?.["--string"], "#444444");
-  assert.equal(createPosterTokenColors({ rules: [], semanticColors: {}, colors: {} }), undefined);
+  assert.equal(createPosterTokenColors({ rules: [], semanticColors: {}, colors: { "editor.foreground": "#444444" } }, "python")?.["--string"], "#444444");
+  assert.equal(createPosterTokenColors({ rules: [], semanticColors: {}, colors: {} }, "rust"), undefined);
+});
+
+test("the Rust code has the colors for the scopes of the Rust grammar", () => {
+  const theme: ThemeTokenColors = {
+    rules: [
+      { settings: { foreground: "#ffffff" } },
+      { scope: "keyword.control", settings: { foreground: "#111111" } },
+      { scope: "keyword.other.fn.rust, storage.type.primitive", settings: { foreground: "#222222" } },
+      { scope: "meta.attribute", settings: { foreground: "#333333" } },
+      { scope: "source.python keyword.control.import", settings: { foreground: "#444444" } },
+    ],
+    semanticColors: {},
+    colors: {},
+  };
+  const colors = createPosterTokenColors(theme, "rust");
+  assert.equal(colors?.["--control"], "#111111");
+  assert.equal(colors?.["--declaration"], "#222222");
+  assert.equal(colors?.["--primitive-type"], "#222222");
+  assert.equal(colors?.["--decorator"], "#333333");
+  assert.equal(colors?.["--import"], "#ffffff");
+  assert.equal(colors?.["--builtin"], undefined);
+  assert.equal(createPosterTokenColors(theme, "python")?.["--import"], "#444444");
 });

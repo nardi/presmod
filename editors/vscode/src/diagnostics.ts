@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import type { BinaryLocator } from "./binary.ts";
-import { findProjectRoot } from "./projects.ts";
+import { findProjectRoot, isProjectFile, isSourceLanguage } from "./projects.ts";
 import { runProcess } from "./runner.ts";
 import { groupViolationsByPath, parseViolations, type LocatedViolation } from "./violations.ts";
 
@@ -53,19 +53,19 @@ export class ViolationDiagnostics implements vscode.Disposable {
     }
   }
 
-  /** Checks the workspace folder again after a Python file or `pyproject.toml` is saved. */
+  /** Checks the workspace folder again after a source file or a project file is saved. */
   private handleSave(document: vscode.TextDocument): void {
-    const isPython = document.languageId === "python";
-    const isSettings = path.basename(document.uri.fsPath) === "pyproject.toml";
+    const isSource = isSourceLanguage(document.languageId);
+    const isSettings = isProjectFile(document.uri.fsPath);
     const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-    if ((isPython || isSettings) && folder !== undefined) {
+    if ((isSource || isSettings) && folder !== undefined) {
       void this.checkFolder(folder);
     }
   }
 
   /** Starts a check of the unsaved content of `document` after the change delay. */
   private scheduleDocumentCheck(document: vscode.TextDocument): void {
-    if (document.languageId !== "python" || document.uri.scheme !== "file") {
+    if (!isSourceLanguage(document.languageId) || document.uri.scheme !== "file") {
       return;
     }
     const key = document.uri.toString();
@@ -137,7 +137,7 @@ export class ViolationDiagnostics implements vscode.Disposable {
       const binary = await this.binaries.locateBinary();
       const result = await runProcess(binary, args, directory, input);
       // Status 0 means no violations and status 1 means violations. Any other status
-      // is an error, for example a directory without `pyproject.toml`.
+      // is an error, for example a directory without `pyproject.toml` or `Cargo.toml`.
       if (result.status !== 0 && result.status !== 1) {
         this.output.appendLine(`presmod ${args.join(" ")} in ${directory}: ${result.stderr.trim()}`);
         return undefined;
