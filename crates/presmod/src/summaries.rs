@@ -60,6 +60,9 @@ pub struct DefinitionSummary {
     pub kind: DefinitionKindName,
     /// The first docstring paragraph, with collapsed whitespace.
     pub summary: Option<String>,
+    /// The line of the definition, counted from 1.
+    #[serde(default)]
+    pub line: u32,
 }
 
 /// The facts about one file that the index and the other posters need.
@@ -81,6 +84,51 @@ pub struct FileSummary {
     pub has_macro_items: bool,
 }
 
+/// Merges the summary of a companion file, such as a `.pxd` or `.pyi` file, into the
+/// summary of its source module.
+///
+/// The definitions and imports of the companion extend the module, and the docstring and
+/// the `__all__` names of the companion fill the gaps of the module file. A `.pxd`
+/// companion declares the exported API of a Cython module, so its declarations satisfy
+/// `PM002` when the module file has no `__all__`.
+pub fn merge_companion_summary(
+    module: &mut FileSummary,
+    companion_path: &str,
+    companion: FileSummary,
+) {
+    if module.docstring_summary.is_none() {
+        module.docstring_summary = companion.docstring_summary;
+    }
+    match (&module.all_names, &companion.all_names) {
+        (AllNames::Undeclared, AllNames::Declared(_)) => {
+            module.all_names = companion.all_names.clone();
+        }
+        (AllNames::Undeclared, _) if companion_path.ends_with(".pxd") => {
+            module.all_names = AllNames::Declared(
+                companion
+                    .definitions
+                    .iter()
+                    .map(|definition| AllName {
+                        name: definition.name.clone(),
+                        line: definition.line,
+                    })
+                    .collect(),
+            );
+        }
+        _ => {}
+    }
+    for definition in companion.definitions {
+        if !module
+            .definitions
+            .iter()
+            .any(|existing| existing.name == definition.name)
+        {
+            module.definitions.push(definition);
+        }
+    }
+    module.imports.extend(companion.imports);
+}
+
 /// The role of a file in the project, which sets the base for relative imports.
 #[derive(Clone, Copy)]
 pub enum FileRole<'p> {
@@ -100,6 +148,52 @@ mod tests {
     //! Shows how the names in `__all__` are read.
     use super::{AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
     use crate::language::Language;
+
+    /// A companion summary fills the docstring, the `__all__` names, the definitions and
+    /// the imports of a module that does not declare them itself.
+    #[test]
+    fn a_companion_summary_fills_the_gaps_of_the_module() {
+        let mut module = FileSummary {
+            docstring_summary: None,
+            all_names: AllNames::Undeclared,
+            definitions: vec![DefinitionSummary {
+                name: "run".to_owned(),
+                kind: DefinitionKindName::Function,
+                summary: Some("Runs.".to_owned()),
+                line: 4,
+            }],
+            imports: Vec::new(),
+            tests: Vec::new(),
+            has_macro_items: false,
+        };
+        let companion = FileSummary {
+            docstring_summary: Some("Companion docs.".to_owned()),
+            all_names: AllNames::Undeclared,
+            definitions: vec![
+                DefinitionSummary {
+                    name: "run".to_owned(),
+                    kind: DefinitionKindName::Function,
+                    summary: None,
+                    line: 1,
+                },
+                DefinitionSummary {
+                    name: "Native".to_owned(),
+                    kind: DefinitionKindName::Class,
+                    summary: Some("A type.".to_owned()),
+                    line: 2,
+                },
+            ],
+            imports: Vec::new(),
+            tests: Vec::new(),
+            has_macro_items: false,
+        };
+        merge_companion_summary(&mut module, "src/demo/_native.pxd", companion);
+        assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
+        assert!(module.all_names.contains("Native"));
+        assert!(module.all_names.contains("run"));
+        assert_eq!(module.definitions.len(), 2);
+        assert_eq!(module.definitions[0].summary.as_deref(), Some("Runs."));
+    }
 
     /// `AllNames::names` is empty unless `__all__` is a literal, and `contains` reads it.
     #[test]
@@ -145,16 +239,19 @@ mod tests {
                     name: "LIMIT".to_owned(),
                     kind: DefinitionKindName::Attribute,
                     summary: None,
+                    line: 3,
                 },
                 DefinitionSummary {
                     name: "Runner".to_owned(),
                     kind: DefinitionKindName::Class,
                     summary: Some("Runs.".to_owned()),
+                    line: 6,
                 },
                 DefinitionSummary {
                     name: "run".to_owned(),
                     kind: DefinitionKindName::Function,
                     summary: Some("Starts.".to_owned()),
+                    line: 10,
                 },
             ]
         );

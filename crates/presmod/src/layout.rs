@@ -28,6 +28,10 @@ pub struct ProjectFile {
 pub struct SourceModuleFile {
     /// The file.
     pub file: ProjectFile,
+    /// The declaration and stub companions of the module, such as the `.pxd` and `.pyi`
+    /// files with the same name as the module file, sorted by path. Empty for a Rust
+    /// module and for a Python module without companions.
+    pub companions: Vec<ProjectFile>,
     /// The dotted module path, such as `demo.syntax._tokens`.
     pub module_path: String,
     /// The directory relative to the top-level package, such as `syntax`, or an empty string.
@@ -161,10 +165,11 @@ pub fn walk_project_files(project_root: &Path, language: Language) -> Vec<Projec
     let mut files = Vec::new();
     for entry in walker.flatten() {
         let path = entry.path();
-        if path
-            .extension()
-            .is_none_or(|extension| extension != language.source_extension())
-        {
+        if path.extension().is_none_or(|extension| {
+            !language
+                .source_extensions()
+                .contains(&extension.to_str().unwrap_or_default())
+        }) {
             continue;
         }
         let Some(metadata) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else {
@@ -363,9 +368,11 @@ impl ProjectLayout {
         let relative = relative_project_path(project_root, &current_directory.join(target))
             .ok_or_else(not_found)?;
         let init_path = join_path(&relative, "__init__.py");
+        let init_pxd_path = join_path(&relative, "__init__.pxd");
         if let Some(index) = self
             .find_module_file(&relative)
             .or_else(|| self.find_module_file(&init_path))
+            .or_else(|| self.find_module_file(&init_pxd_path))
         {
             return Ok(index);
         }
@@ -453,6 +460,7 @@ mod tests {
             "src".to_owned(),
             vec![SourceModuleFile {
                 file,
+                companions: Vec::new(),
                 module_path: "demo".to_owned(),
                 package_directory: String::new(),
                 test_file_name: String::new(),
@@ -493,6 +501,7 @@ mod tests {
     fn create_layout(test_layout: TestLayout, test_files: &[&str]) -> ProjectLayout {
         let module = SourceModuleFile {
             file: create_project_file("src/demo/tokens.py"),
+            companions: Vec::new(),
             module_path: "demo.tokens".to_owned(),
             package_directory: String::new(),
             test_file_name: "test_tokens.py".to_owned(),

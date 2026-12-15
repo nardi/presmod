@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef, StringLiteral};
 use ruff_python_parser::parse_string_annotation;
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::docstrings::{Docstring, read_body_docstring, read_docstring, string_statement};
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
@@ -604,6 +604,43 @@ fn create_definition<'a>(
     }
 }
 
+/// Returns the Cython declaration of `name` in `source`, if the file has one.
+fn cython_definition<'a>(
+    source: &'a SourceFile,
+    name: &str,
+) -> Option<&'a crate::cython::CythonDefinition> {
+    source
+        .cython
+        .as_ref()?
+        .definitions
+        .iter()
+        .find(|definition| definition.name == name)
+}
+
+/// Creates the definition for a Cython `cdef` or `cpdef` declaration, shown as source text.
+fn create_cython_definition<'a>(
+    index: &'a ProjectIndex,
+    module: ModuleId,
+    source: &'a SourceFile,
+    definition: &'a crate::cython::CythonDefinition,
+) -> Definition<'a> {
+    Definition {
+        kind: DefinitionKind::Source {
+            label: definition.keyword,
+            text: &source.text[definition.start as usize..definition.end as usize],
+        },
+        line: definition.line,
+        docstring: None,
+        reexporting_packages: index.find_reexporting_packages(module, &definition.name),
+        demonstrations: Vec::new(),
+        coverage: CoverageState::NotMeasured,
+        full_range: TextRange::new(
+            TextSize::new(definition.start),
+            TextSize::new(definition.end),
+        ),
+    }
+}
+
 /// Creates the public interface section for a module and reports `PM002` to `PM004` and
 /// `PM018`.
 ///
@@ -661,20 +698,36 @@ pub fn create_python_interface_section<'a>(
                     let definition = create_definition(index, module, source, node);
                     EntryOrigin::Definition(definition)
                 }
-                None => match index.resolve_attribute(module, name, 0) {
-                    NameTarget::Definition {
-                        module: defining_module,
-                        name: definition_name,
-                    } if defining_module != module => EntryOrigin::Reexport {
-                        module: defining_module,
-                        definition_name,
-                    },
-                    NameTarget::Module(submodule) => {
-                        EntryOrigin::ModuleReexport { module: submodule }
+                None => {
+                    if let Some(definition) = cython_definition(source, name) {
+                        if definition.docstring.is_none() {
+                            sink.report(
+                                Rule::MissingEntryDocs,
+                                file,
+                                ViolationLocation::Line(definition.line),
+                                Some(name.into()),
+                            );
+                        }
+                        EntryOrigin::Definition(create_cython_definition(
+                            index, module, source, definition,
+                        ))
+                    } else {
+                        match index.resolve_attribute(module, name, 0) {
+                            NameTarget::Definition {
+                                module: defining_module,
+                                name: definition_name,
+                            } if defining_module != module => EntryOrigin::Reexport {
+                                module: defining_module,
+                                definition_name,
+                            },
+                            NameTarget::Module(submodule) => {
+                                EntryOrigin::ModuleReexport { module: submodule }
+                            }
+                            _ => find_external_import(&summary.imports, name)
+                                .unwrap_or(EntryOrigin::Unresolved),
+                        }
                     }
-                    _ => find_external_import(&summary.imports, name)
-                        .unwrap_or(EntryOrigin::Unresolved),
-                },
+                }
             };
             if origin == EntryOrigin::Unresolved {
                 sink.report(

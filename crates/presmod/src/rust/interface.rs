@@ -335,6 +335,7 @@ fn summarize_module(
             },
             summary: read_item_docstring(source, rust_item.item)
                 .map(|docstring| create_summary(&docstring)),
+            line: u32::try_from(rust_item.header_start.line).unwrap_or(u32::MAX),
         })
         .collect();
     // The interface names are in declaration order, with the re-exports in their place.

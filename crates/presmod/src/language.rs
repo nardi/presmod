@@ -55,26 +55,33 @@ impl Language {
         }
     }
 
-    /// Returns the file extension of the source files, without the dot.
-    pub const fn source_extension(self) -> &'static str {
+    /// Returns the file extensions of the source files, without the dot.
+    ///
+    /// Python projects contain Cython files next to the `.py` files. A `.pyx` file is a
+    /// source module, and a `.pxd` or `.pyi` file is the declaration or stub companion of
+    /// the module with the same name.
+    pub const fn source_extensions(self) -> &'static [&'static str] {
         match self {
-            Language::Python => "py",
-            Language::Rust => "rs",
+            Language::Python => &["py", "pyx", "pxd", "pyi"],
+            Language::Rust => &["rs"],
         }
     }
 
     /// Returns the language whose source files have the extension of `path`, or `None`
     /// if no language uses that extension.
     pub fn from_path(path: &str) -> Option<Language> {
-        let extension = Path::new(path).extension()?;
+        let extension = Path::new(path).extension()?.to_str()?;
         Language::ALL
             .into_iter()
-            .find(|language| extension == language.source_extension())
+            .find(|language| language.source_extensions().contains(&extension))
     }
 
     /// Returns the language with the code fence tag `tag`, or `None` if no language uses
     /// that tag.
     pub fn from_code_fence_tag(tag: &str) -> Option<Language> {
+        if tag == "cython" {
+            return Some(Language::Python);
+        }
         Language::ALL
             .into_iter()
             .find(|language| tag == language.code_fence_tag())
@@ -356,7 +363,10 @@ mod tests {
     #[test]
     fn each_language_has_its_own_names() {
         assert_eq!(Language::Rust.code_fence_tag(), "rust");
-        assert_eq!(Language::Python.source_extension(), "py");
+        assert_eq!(
+            Language::Python.source_extensions(),
+            ["py", "pyx", "pxd", "pyi"]
+        );
         assert_eq!(Language::Python.settings_table_name(), "[tool.presmod]");
         assert_eq!(
             Language::Rust.settings_table_name(),
@@ -399,6 +409,9 @@ mod tests {
     #[test]
     fn paths_and_tags_select_a_language() {
         assert_eq!(Language::from_path("src/a.py"), Some(Language::Python));
+        assert_eq!(Language::from_path("src/a.pyx"), Some(Language::Python));
+        assert_eq!(Language::from_path("src/a.pxd"), Some(Language::Python));
+        assert_eq!(Language::from_path("src/a.pyi"), Some(Language::Python));
         assert_eq!(Language::from_path("src/a.rs"), Some(Language::Rust));
         assert_eq!(Language::from_path("README.md"), None);
         assert_eq!(Language::from_path("Makefile"), None);

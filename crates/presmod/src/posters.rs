@@ -167,12 +167,20 @@ fn complete_definitions<'a>(
         let source = inputs.source;
         let first_line = source.line_number(definition.full_range.start());
         let last_line = source.line_number(definition.full_range.end());
-        definition.coverage = match coverage.measure_lines(
-            &source.path,
-            first_line,
-            last_line,
-            &test_file.source.path,
-        ) {
+        // A definition that a companion file declares, such as a `cdef` in a `.pxd` file,
+        // is measured in the companion, so the coverage report is tried for each file
+        // of the logical module.
+        let companions = &inputs.index.layout.source_modules[inputs.module.index()].companions;
+        let measured = companions.iter().map(|companion| &companion.path).fold(
+            coverage.measure_lines(&source.path, first_line, last_line, &test_file.source.path),
+            |result, path| match result {
+                LineCoverage::FileNotMeasured => {
+                    coverage.measure_lines(path, first_line, last_line, &test_file.source.path)
+                }
+                measured => measured,
+            },
+        );
+        definition.coverage = match measured {
             LineCoverage::FileNotMeasured => CoverageState::NotMeasured,
             LineCoverage::NoStatements => CoverageState::NoStatements,
             LineCoverage::Measured {

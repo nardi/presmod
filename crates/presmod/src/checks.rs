@@ -81,10 +81,15 @@ pub fn select_checked_modules(project: &Project, selection: &CheckSelection) -> 
     index
         .module_ids()
         .filter(|module| {
+            let source = &index.layout.source_modules[module.index()];
             let test_path = index
                 .test_file(*module)
                 .map(|test_file| index.layout.test_files[test_file].path.as_str());
-            is_checked(project, selection, index.module_file(*module))
+            is_checked(project, selection, &source.file.path)
+                || source
+                    .companions
+                    .iter()
+                    .any(|companion| is_checked(project, selection, &companion.path))
                 || test_path.is_some_and(|path| is_checked(project, selection, path))
         })
         .collect()

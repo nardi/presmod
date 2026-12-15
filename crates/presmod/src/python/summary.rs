@@ -6,8 +6,9 @@
 
 use std::collections::HashSet;
 
+use crate::cython::CythonFile;
 use crate::docstrings::{create_summary, read_body_docstring};
-use crate::imports::mark_interface_imports;
+use crate::imports::{ImportBinding, ImportLocation, ImportSummary, mark_interface_imports};
 use crate::python::imports::{RelativeImportBase, collect_imports};
 use crate::python::interface::{
     DefinitionStatement, collect_declaration_names, collect_definitions, read_all_names,
@@ -32,7 +33,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         read_body_docstring(source, statements).map(|docstring| create_summary(&docstring));
     let all_names = read_all_names(source);
     let definition_nodes = collect_definitions(statements);
-    let definitions = definition_nodes
+    let mut definitions: Vec<DefinitionSummary> = definition_nodes
         .iter()
         .map(|definition| DefinitionSummary {
             name: definition.name.to_owned(),
@@ -44,6 +45,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
             summary: definition
                 .docstring(source)
                 .map(|docstring| create_summary(&docstring)),
+            line: source.line_number(definition.name_start()),
         })
         .collect();
     let base = match role {
@@ -53,6 +55,28 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         }
     };
     let mut imports = collect_imports(source, base);
+    if let Some(cython) = &source.cython {
+        // The recovered Python parse reads `from m cimport n` as `from m import cimport,
+        // n`, so the mis-parsed `cimport` name is removed before the real cimports are
+        // added.
+        imports.retain(|import| {
+            !matches!(&import.binding, ImportBinding::Name { name, .. } if name == "cimport")
+        });
+        imports.extend(cython_imports(cython));
+        for definition in &cython.definitions {
+            if !definitions
+                .iter()
+                .any(|existing| existing.name == definition.name)
+            {
+                definitions.push(DefinitionSummary {
+                    name: definition.name.clone(),
+                    kind: definition.kind,
+                    summary: definition.docstring.clone(),
+                    line: definition.line,
+                });
+            }
+        }
+    }
     let mut tests = Vec::new();
     match role {
         FileRole::SourceModule { .. } => {
@@ -94,6 +118,51 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         tests,
         has_macro_items: false,
     }
+}
+
+/// Returns the `cimport` statements of a Cython file as import summaries.
+fn cython_imports(cython: &CythonFile) -> Vec<ImportSummary> {
+    cython
+        .imports
+        .iter()
+        .flat_map(|import| {
+            if import.names.is_empty() {
+                let bound = import.alias.clone().unwrap_or_else(|| {
+                    import
+                        .module
+                        .split('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned()
+                });
+                vec![ImportSummary {
+                    binding: ImportBinding::Module {
+                        module: import.module.clone(),
+                        bound_name: bound.clone(),
+                        bound_module: bound,
+                    },
+                    location: ImportLocation::ModuleLevel,
+                    used_by_interface: false,
+                    line: import.line,
+                }]
+            } else {
+                import
+                    .names
+                    .iter()
+                    .map(|(name, bound_name)| ImportSummary {
+                        binding: ImportBinding::Name {
+                            module: import.module.clone(),
+                            name: name.clone(),
+                            bound_name: bound_name.clone(),
+                        },
+                        location: ImportLocation::ModuleLevel,
+                        used_by_interface: false,
+                        line: import.line,
+                    })
+                    .collect()
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

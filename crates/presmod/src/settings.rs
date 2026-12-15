@@ -405,9 +405,12 @@ fn create_lint_settings(
     language: Language,
     table: LintTable,
 ) -> Result<LintSettings, SettingsError> {
-    let include = table
-        .include
-        .unwrap_or_else(|| vec![format!("**/*.{}", language.source_extension())]);
+    let include = table.include.unwrap_or_else(|| {
+        vec![format!(
+            "**/*.{{{}}}",
+            language.source_extensions().join(",")
+        )]
+    });
     let exclude = table.exclude.unwrap_or_default();
     let scope = LintScope {
         include: compile_patterns(&include)?,
