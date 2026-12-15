@@ -177,6 +177,13 @@ impl ProjectIndex {
         &self.layout.source_modules[module.index()].module_path
     }
 
+    /// Returns `path`, a dotted path, with the separator of the language of the project.
+    ///
+    /// The result is for text that people read. Links, file names and cache keys use the dotted path.
+    pub fn format_module_path(&self, path: &str) -> String {
+        self.layout.language.format_module_path(path)
+    }
+
     /// Returns the file path for a module, relative to the project root.
     pub fn module_file(&self, module: ModuleId) -> &str {
         &self.layout.source_modules[module.index()].file.path
@@ -560,8 +567,9 @@ pub fn to_module_id(index: usize) -> ModuleId {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the project index resolves names across modules.
     use super::*;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
 
     /// Returns the demo files, with `extra` added or replacing the files with its paths.
     fn demo_files_with<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
@@ -571,6 +579,7 @@ mod tests {
         files
     }
 
+    /// An absolute path resolves to a module, a definition or a test, but not to an attribute.
     #[test]
     fn absolute_paths_resolve_to_modules_definitions_and_tests() {
         let files = demo_files_with(&[(
@@ -607,6 +616,7 @@ mod tests {
         );
     }
 
+    /// A star import binds the names listed in the `__all__` of the imported module.
     #[test]
     fn star_imports_bind_the_names_in_all() {
         let project = load_memory_project(&demo_files_with(&[(
@@ -629,6 +639,7 @@ mod tests {
         );
     }
 
+    /// A name imported in a cycle of modules does not resolve.
     #[test]
     fn circular_imports_do_not_resolve() {
         let project = load_memory_project(&demo_files_with(&[
@@ -643,6 +654,7 @@ mod tests {
         );
     }
 
+    /// Each import cycle among modules is reported as a separate group.
     #[test]
     fn each_import_cycle_is_a_group() {
         let project = load_memory_project(&demo_files_with(&[
@@ -679,5 +691,113 @@ mod tests {
             paths,
             [["demo.sub.a", "demo.sub.b"], ["demo.sub.c", "demo.sub.d"]]
         );
+    }
+
+    /// A `ProjectIndex` has a `ModuleRecord` for each module, with its parent and test file state.
+    #[test]
+    fn a_module_record_has_a_parent_and_a_test_file_state() {
+        let project = load_memory_project(&demo_files_with(&[
+            ("src/demo/sub/__init__.py", ""),
+            ("src/demo/sub/lonely.py", ""),
+            ("src/demo/_parse.py", ""),
+        ]));
+        let index: &ProjectIndex = &project.index;
+        let demo = index.top_package();
+        let tokens = index.find_module("demo.tokens").unwrap();
+        let tokens_record: &ModuleRecord = index.module(tokens);
+        assert_eq!(tokens_record.parent, Some(demo));
+        assert_eq!(
+            tokens_record.test_file,
+            TestFileState::Found { test_file: 0 }
+        );
+        assert_eq!(index.test_file(tokens), Some(0));
+        assert_eq!(index.module(demo).parent, None);
+        // The test file name ignores leading underscores, so two modules can share it.
+        let parse = index.find_module("demo.parse").unwrap();
+        let hidden_parse = index.find_module("demo._parse").unwrap();
+        assert_eq!(
+            index.module(parse).test_file,
+            TestFileState::Shared {
+                others: vec![hidden_parse]
+            }
+        );
+        assert_eq!(index.test_file(parse), None);
+        let lonely = index.find_module("demo.sub.lonely").unwrap();
+        assert_eq!(
+            index.module(lonely).test_file,
+            TestFileState::Missing {
+                expected_path: "tests/sub/test_lonely.py".to_owned()
+            }
+        );
+    }
+
+    /// The table of contents for a package lists a module after the modules that it imports.
+    #[test]
+    fn the_contents_follow_the_storyline() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let tokens = index.find_module("demo.tokens").unwrap();
+        let parse = index.find_module("demo.parse").unwrap();
+        let expected = [
+            ContentsEntry {
+                module: tokens,
+                position: StorylinePosition::Ordered,
+            },
+            ContentsEntry {
+                module: parse,
+                position: StorylinePosition::Ordered,
+            },
+        ];
+        assert_eq!(index.contents(index.top_package()), expected);
+        assert_eq!(index.module_count(), 3);
+    }
+
+    /// The modules in an import cycle have the same `StorylinePosition::ImportCycle` group.
+    #[test]
+    fn modules_in_an_import_cycle_share_a_group() {
+        let project = load_memory_project(&demo_files_with(&[
+            ("src/demo/sub/__init__.py", ""),
+            (
+                "src/demo/sub/a.py",
+                "from .b import B\n__all__ = [\"A\"]\nclass A(B): ...\n",
+            ),
+            (
+                "src/demo/sub/b.py",
+                "from .a import A\n__all__ = [\"B\"]\nclass B(A): ...\n",
+            ),
+        ]));
+        let index = &project.index;
+        let first = index.find_module("demo.sub.a").unwrap();
+        let second = index.find_module("demo.sub.b").unwrap();
+        let package = index.find_module("demo.sub").unwrap();
+        assert_eq!(
+            index.contents(package),
+            [
+                ContentsEntry {
+                    module: first,
+                    position: StorylinePosition::ImportCycle { group: 1 }
+                },
+                ContentsEntry {
+                    module: second,
+                    position: StorylinePosition::ImportCycle { group: 1 }
+                },
+            ]
+        );
+    }
+
+    /// A `ModuleId` is the position of a module, and `to_module_id` converts a position.
+    #[test]
+    fn a_module_id_is_the_position_of_a_module() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let module_ids: Vec<ModuleId> = index.module_ids().collect();
+        assert_eq!(
+            module_ids,
+            [to_module_id(0), to_module_id(1), to_module_id(2)]
+        );
+        assert_eq!(to_module_id(2), ModuleId(2));
+        assert_eq!(ModuleId(2).index(), 2);
+        assert_eq!(index.module_path(ModuleId(0)), "demo");
+        assert_eq!(to_module_id(usize::MAX), ModuleId(u32::MAX));
     }
 }

@@ -8,15 +8,15 @@
 
 use crate::coverage::{CoverageReport, LineCoverage};
 use crate::docstrings::is_one_sentence;
-use crate::docstrings::read_body_docstring;
+use crate::frontend::{
+    create_demonstrations_section, create_interface_section, find_demonstrated_names,
+    has_inline_tests, read_module_docstring,
+};
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
+use crate::language::Language;
 use crate::poster_model::{
     CoverageState, DemonstrationsSection, EntryOrigin, InterfaceEntry, InterfaceSection, Poster,
     PosterKind, PosterTestFile,
-};
-use crate::python::{
-    create_python_demonstrations_section, create_python_interface_section,
-    find_python_demonstrated_names,
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
@@ -49,14 +49,10 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
         ..
     } = *inputs;
     let file = ViolationFile::SourceModule { module };
-    let overview = read_body_docstring(source, source.statements());
+    let is_rust = source.language() == Language::Rust;
+    let overview = read_module_docstring(source);
     match &overview {
-        None => sink.report(
-            Rule::MissingModuleDocstring,
-            file,
-            ViolationLocation::File,
-            None,
-        ),
+        None => sink.report(Rule::MissingModuleDocs, file, ViolationLocation::File, None),
         Some(docstring) if !is_one_sentence(docstring.split_first_paragraph().0) => sink.report(
             Rule::MultiSentenceSummary,
             file,
@@ -72,7 +68,7 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
             index: test_index,
             source,
         });
-    let mut interface = create_python_interface_section(index, module, source, sink);
+    let mut interface = create_interface_section(index, module, source, sink);
     let has_definitions = match &interface {
         InterfaceSection::Declared(entries) => entries
             .iter()
@@ -84,12 +80,28 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
             sink.report(Rule::SharedTestFile, file, ViolationLocation::File, None);
             DemonstrationsSection::SharedTestFile { others }
         }
+        // A Rust module is its own test file, so a missing `tests` module is the same
+        // violation as a missing test file.
+        (TestFileState::Found { .. }, Some(test_file)) if is_rust => {
+            if has_inline_tests(source) {
+                create_demonstrations_section(test_file, sink)
+            } else if has_definitions {
+                sink.report(Rule::MissingTestModule, file, ViolationLocation::File, None);
+                DemonstrationsSection::MissingTestModule {
+                    expected_path: None,
+                }
+            } else {
+                DemonstrationsSection::NotNeeded
+            }
+        }
         (TestFileState::Found { .. }, Some(test_file)) => {
-            create_python_demonstrations_section(test_file, sink)
+            create_demonstrations_section(test_file, sink)
         }
         (TestFileState::Missing { expected_path }, _) if has_definitions => {
-            sink.report(Rule::MissingTestFile, file, ViolationLocation::File, None);
-            DemonstrationsSection::MissingTestFile { expected_path }
+            sink.report(Rule::MissingTestModule, file, ViolationLocation::File, None);
+            DemonstrationsSection::MissingTestModule {
+                expected_path: Some(expected_path),
+            }
         }
         _ => DemonstrationsSection::NotNeeded,
     };
@@ -133,18 +145,15 @@ fn complete_definitions<'a>(
     let file = ViolationFile::SourceModule {
         module: inputs.module,
     };
-    let mut demonstrated = find_python_demonstrated_names(
-        inputs.index,
-        inputs.module,
-        test_file.index,
-        demonstrations,
-    );
+    let mut demonstrated =
+        find_demonstrated_names(inputs.index, inputs.module, test_file.index, demonstrations);
     for entry in entries {
         let EntryOrigin::Definition(definition) = &mut entry.origin else {
             continue;
         };
-        definition.demonstrations = demonstrated.remove(entry.name).unwrap_or_default();
-        if definition.demonstrations.is_empty() {
+        let name_use = demonstrated.remove(entry.name).unwrap_or_default();
+        definition.demonstrations = name_use.demonstrations;
+        if definition.demonstrations.is_empty() && !name_use.in_setup_code {
             sink.report(
                 Rule::UndemonstratedName,
                 file,
@@ -188,9 +197,10 @@ fn complete_definitions<'a>(
 
 #[cfg(test)]
 mod tests {
+    //! Shows how posters group demonstrations into chapters and report undemonstrated names.
     use super::*;
     use crate::poster_model::Numbering;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::settings::RuleLevels;
 
     /// Creates the poster for `demo.tokens` with `test_file` as its test file and calls
@@ -219,6 +229,7 @@ mod tests {
         check(&poster, &rules);
     }
 
+    /// Test functions alone make a single chapter, and a test class next to them makes several.
     #[test]
     fn a_test_class_next_to_test_functions_makes_several_chapters() {
         check_tokens_poster(
@@ -240,6 +251,7 @@ mod tests {
         );
     }
 
+    /// A definition without a demonstration is reported as an undemonstrated name.
     #[test]
     fn a_name_without_a_demonstration_is_reported() {
         check_tokens_poster(
@@ -260,19 +272,20 @@ mod tests {
         );
     }
 
+    /// A summary with two sentences is reported, and a summary split over lines is not.
     #[test]
     fn a_summary_of_several_sentences_is_reported() {
-        use Rule::{MissingModuleDocstring, MultiSentenceSummary};
+        use Rule::{MissingModuleDocs, MultiSentenceSummary};
         let rules_for = |text: &str| {
             let mut files = DEMO_FILES.to_vec();
             files.retain(|(path, _)| *path != "src/demo/tokens.py");
             files.push(("src/demo/tokens.py", text));
             let (_, violations) =
-                crate::project::testing::render_markdown_poster(&files, "demo.tokens");
+                crate::project_testing::render_markdown_poster(&files, "demo.tokens");
             violations
                 .into_iter()
                 .map(|(rule, _)| rule)
-                .filter(|rule| [MultiSentenceSummary, MissingModuleDocstring].contains(rule))
+                .filter(|rule| [MultiSentenceSummary, MissingModuleDocs].contains(rule))
                 .collect::<Vec<Rule>>()
         };
         assert_eq!(
@@ -285,6 +298,6 @@ mod tests {
             ),
             []
         );
-        assert_eq!(rules_for("__all__ = []\n"), [Rule::MissingModuleDocstring]);
+        assert_eq!(rules_for("__all__ = []\n"), [Rule::MissingModuleDocs]);
     }
 }

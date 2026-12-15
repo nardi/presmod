@@ -1,18 +1,19 @@
-//! Contains `Severity`, `RuleLevel` and `RuleViolation`, the types for the rule
-//! violations, the default level for each `Rule`, and `check_project`, which finds the rule
-//! violations in a project.
+//! Contains `check_project`, which finds the rule violations in a project, and
+//! `CheckSelection`, which selects the modules to check.
 //!
 //! The rules themselves are applied where the data is created: the interface rules in
-//! `interface.rs`, the test file rules in `demonstrations.rs` and so on. This module
-//! collects the rule violations from those modules, applies the rule levels and sorts the
-//! result for the output.
+//! the interface modules of the frontends, the test file rules in their demonstration
+//! modules and so on. This module collects the rule violations from those modules,
+//! applies the rule levels and sorts the result for the output.
 
 use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use crate::coverage::CoverageReport;
+use crate::frontend::report_module_placement;
 use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
+use crate::language::Language;
 use crate::markdown::write_poster_markdown;
 use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
@@ -123,6 +124,7 @@ pub fn check_project<'a>(
             coverage,
         };
         let poster = create_poster(&inputs, &mut sink);
+        report_module_placement(index, module, source, &mut sink);
         // A `DiscardingWriter` never returns an error.
         let _ = write_poster_markdown(&mut DiscardingWriter, index, &poster, &mut sink);
         violations.append(&mut sink.violations);
@@ -146,13 +148,12 @@ pub fn check_project<'a>(
             let mut sink = ViolationSink::new(levels, levels);
             let mut others = String::new();
             // Writing into a `String` never returns an error.
-            let _ = write_name_list(
-                &mut others,
-                cycle
-                    .iter()
-                    .filter(|other| **other != module)
-                    .map(|other| index.module_path(*other)),
-            );
+            let other_names: Vec<String> = cycle
+                .iter()
+                .filter(|other| **other != module)
+                .map(|other| index.format_module_path(index.module_path(*other)))
+                .collect();
+            let _ = write_name_list(&mut others, other_names.iter().map(String::as_str));
             sink.report(
                 Rule::ImportCycle,
                 ViolationFile::SourceModule { module },
@@ -233,13 +234,16 @@ fn report_import_violations<'a>(
                 let parent = index.find_module(imported_module);
                 if let (None, Some(parent)) = (submodule, parent)
                     && let AllNames::Declared(_) = &index.module(parent).summary.all_names
+                    && !index.module(parent).summary.has_macro_items
                     && !index.module(parent).summary.all_names.contains(name)
                 {
                     sink.report(
                         Rule::HiddenNameImport,
                         file,
                         location,
-                        Some(Cow::Owned(format!("{imported_module}.{name}"))),
+                        Some(Cow::Owned(
+                            index.format_module_path(&format!("{imported_module}.{name}")),
+                        )),
                     );
                 }
                 submodule.or(parent)
@@ -257,7 +261,7 @@ fn report_import_violations<'a>(
                 Rule::DownwardImport,
                 file,
                 location,
-                Some(Cow::Owned(target_path.to_owned())),
+                Some(Cow::Owned(index.format_module_path(target_path))),
             );
         }
     }
@@ -292,19 +296,26 @@ pub fn write_violation_message<W: Write>(
     violation: &RuleViolation<'_>,
 ) -> fmt::Result {
     let subject = violation.subject.as_deref().unwrap_or_default();
+    let language = index.layout.language;
     match violation.rule {
-        Rule::MissingModuleDocstring => output.write_str("The module has no docstring."),
+        Rule::MissingModuleDocs => {
+            write!(output, "The module has no {}.", language.module_docs_term())
+        }
         Rule::MissingAll => output.write_str("The module has no `__all__`."),
         Rule::NonLiteralAll => output
             .write_str("The value of `__all__` is not a list or tuple with only string literals."),
-        Rule::UnresolvedAllName => {
+        Rule::UnresolvedInterfaceName => {
+            let interface = match language {
+                Language::Python => "`__all__`",
+                Language::Rust => "The interface",
+            };
             write!(
                 output,
-                "`__all__` contains `{subject}`, which the module does not define or import."
+                "{interface} contains `{subject}`, which the module does not define or import."
             )
         }
-        Rule::MissingTestFile => {
-            output.write_str("The module has no test file.")?;
+        Rule::MissingTestModule => {
+            write!(output, "The module has no {}.", language.test_module_term())?;
             if let ViolationFile::SourceModule { module } = violation.file
                 && let TestFileState::Missing { expected_path } = &index.module(module).test_file
             {
@@ -333,33 +344,45 @@ pub fn write_violation_message<W: Write>(
                 source.test_file_name
             )
         }
-        Rule::MissingTestFileDocstring => output.write_str("The test file has no docstring."),
-        Rule::MissingTestDocstring => write!(output, "The test `{subject}` has no docstring."),
-        Rule::GeneratedTitle => {
-            write!(
-                output,
-                "The first docstring paragraph for `{subject}` is not one sentence."
-            )
+        Rule::MissingTestModuleDocs => {
+            let test_module = language.test_module_term();
+            let module_docs = language.module_docs_term();
+            write!(output, "The {test_module} has no {module_docs}.")
         }
-        Rule::NestedTestClass => write!(
+        Rule::MissingTestDocs => write!(
             output,
-            "The test class `{subject}` is nested in another test class."
+            "The test `{subject}` has no {}.",
+            language.item_docs_term()
+        ),
+        Rule::GeneratedTitle => write!(
+            output,
+            "The first paragraph of the {} for `{subject}` is not one sentence.",
+            language.item_docs_term()
+        ),
+        Rule::NestedChapter => write!(
+            output,
+            "The chapter `{subject}` is nested in another chapter."
         ),
         Rule::UndemonstratedName => write!(output, "No demonstration refers to `{subject}`."),
         Rule::UnresolvedReference => write!(output, "The reference `{subject}` does not resolve."),
         Rule::ImportCycle => write!(output, "The module is in an import cycle with {subject}."),
         Rule::UncoveredName => write!(
             output,
-            "No test in the module's own test file executes `{subject}`."
+            "No test in the module's own {} executes `{subject}`.",
+            language.test_module_term()
         ),
         Rule::EscapedMath => write!(
             output,
             "The math contains the escape sequence `{subject}`, which Python reads as a control character. Use a raw string."
         ),
-        Rule::MultiSentenceSummary => {
-            output.write_str("The first paragraph of the module docstring is not one sentence.")
+        Rule::MultiSentenceSummary => write!(
+            output,
+            "The first paragraph of the {} is not one sentence.",
+            language.module_docs_term()
+        ),
+        Rule::MissingEntryDocs => {
+            write!(output, "`{subject}` has no {}.", language.item_docs_term())
         }
-        Rule::MissingEntryDocstring => write!(output, "`{subject}` has no docstring."),
         Rule::LateTestDefinition => write!(
             output,
             "`{subject}` is used before the file defines it further down."
@@ -369,17 +392,37 @@ pub fn write_violation_message<W: Write>(
             "The import of `{subject}` goes down into a package that does not contain the module."
         ),
         Rule::HiddenNameImport => {
-            let (module, name) = subject.rsplit_once('.').unwrap_or(("", subject));
-            write!(output, "`{name}` is not in the `__all__` of `{module}`.")
+            let (module, name) = subject
+                .rsplit_once(language.path_separator())
+                .unwrap_or(("", subject));
+            let interface = language.interface_term();
+            write!(output, "`{name}` is not in the {interface} of `{module}`.")
         }
+        Rule::InlineModule => write!(
+            output,
+            "The module `{subject}` has an inline body or a `#[path]` attribute."
+        ),
+        Rule::MisplacedTestModule => output.write_str(
+            "The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file.",
+        ),
+        Rule::GlobReexport => output.write_str("The `pub use` item re-exports names with a glob."),
+        Rule::DisplacedInherentImpl => write!(
+            output,
+            "The `impl` block for `{subject}` is not in the module that defines the type."
+        ),
+        Rule::DisplacedTraitImpl => write!(
+            output,
+            "The `impl {subject}` block is not in the package of the trait or of the type."
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    //! Shows how violation messages are written.
     use super::*;
     use crate::index::to_module_id;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Severity;
 
     fn write_names(names: &[&str]) -> String {
@@ -388,6 +431,7 @@ mod tests {
         output
     }
 
+    /// A name list joins the names with commas and puts `and` before the last name.
     #[test]
     fn name_lists_use_commas_and_a_final_and() {
         assert_eq!(write_names(&["a"]), "`a`");
@@ -409,11 +453,12 @@ mod tests {
         output
     }
 
+    /// Messages name the modules only for a shared test file reported on a source module.
     #[test]
     fn test_file_messages_without_a_module_state_are_general() {
         let test_file = ViolationFile::TestFile { test_file: 0 };
         assert_eq!(
-            write_message(Rule::MissingTestFile, test_file),
+            write_message(Rule::MissingTestModule, test_file),
             "The module has no test file."
         );
         assert_eq!(
@@ -427,7 +472,7 @@ mod tests {
             module: to_module_id(2),
         };
         assert_eq!(
-            write_message(Rule::MissingTestFile, tokens),
+            write_message(Rule::MissingTestModule, tokens),
             "The module has no test file."
         );
         assert!(
@@ -435,133 +480,322 @@ mod tests {
                 .starts_with("The modules `demo.parse` map to the same test file name")
         );
     }
-}
 
-#[cfg(test)]
-mod import_tests {
-    use super::*;
-    use crate::project::testing::load_memory_project;
-
-    /// Returns the `PM020` and `PM021` violations in a project with the package `pkg`,
-    /// with the rule, the path and the subject for each.
-    fn find_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
-        let mut all_files = vec![("pyproject.toml", "[project]\nname = \"pkg\"\n")];
-        all_files.extend_from_slice(files);
-        let project = load_memory_project(&all_files);
-        let modules: Vec<ModuleId> = project.index.module_ids().collect();
-        let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
-        violations
-            .iter()
-            .filter(|violation| {
-                matches!(
-                    violation.rule,
-                    Rule::DownwardImport | Rule::HiddenNameImport
-                )
-            })
-            .map(|violation| {
-                (
-                    violation.rule,
-                    find_violation_path(&project.index, violation.file).to_owned(),
-                    violation.subject.as_deref().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect()
-    }
-
-    /// A package with a subpackage, a module with a hidden name and a module whose
-    /// `__all__` is not a literal list.
-    const PACKAGE_FILES: &[(&str, &str)] = &[
-        ("src/pkg/__init__.py", "\"\"\"Doc.\"\"\"\n\n__all__ = []\n"),
-        (
-            "src/pkg/sub/__init__.py",
-            "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import shown\n\n__all__ = [\"shown\"]\n",
-        ),
-        (
-            "src/pkg/sub/inner.py",
-            "\"\"\"Doc.\"\"\"\n\n__all__ = [\"shown\"]\n\n\ndef shown():\n    \"\"\"Doc.\"\"\"\n\n\ndef hidden():\n    \"\"\"Doc.\"\"\"\n",
-        ),
-        (
-            "src/pkg/loose.py",
-            "\"\"\"Doc.\"\"\"\n\n__all__ = sorted([\"value\"])\n\nvalue = 1\n",
-        ),
+    /// The files of a Rust project with one module.
+    const RUST_FILES: &[(&str, &str)] = &[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "//! Contains nothing.\n"),
     ];
 
-    /// Returns the violations for `PACKAGE_FILES`, with `files` added or replaced.
-    fn find_violations_with(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
-        let mut all_files = PACKAGE_FILES.to_vec();
-        all_files.retain(|(path, _)| files.iter().all(|(other, _)| other != path));
-        all_files.extend_from_slice(files);
-        find_import_violations(&all_files)
+    /// Returns the message for `rule` on the first source module of the project with
+    /// `files`, with `subject` if given.
+    fn write_project_message(files: &[(&str, &str)], rule: Rule, subject: Option<&str>) -> String {
+        let project = load_memory_project(files);
+        let violation = RuleViolation {
+            rule,
+            severity: Severity::Warning,
+            file: ViolationFile::SourceModule {
+                module: to_module_id(0),
+            },
+            location: ViolationLocation::File,
+            subject: subject.map(Into::into),
+        };
+        let mut output = String::new();
+        write_violation_message(&mut output, &project.index, &violation).unwrap();
+        output
     }
 
-    /// Returns an expected `PM020` violation.
-    fn downward(path: &str, subject: &str) -> (Rule, String, String) {
-        (Rule::DownwardImport, path.to_owned(), subject.to_owned())
+    /// Returns the message for `rule` on a source module of the demo project, with `subject` if given.
+    fn write_subject_message(rule: Rule, subject: Option<&str>) -> String {
+        write_project_message(DEMO_FILES, rule, subject)
     }
 
-    /// Returns an expected `PM021` violation.
-    fn hidden(path: &str, subject: &str) -> (Rule, String, String) {
-        (Rule::HiddenNameImport, path.to_owned(), subject.to_owned())
-    }
-
+    /// Each Rust rule message names its subject in the text, or states the rule when it has none.
     #[test]
-    fn an_init_file_imports_its_own_modules_and_subpackages() {
-        assert_eq!(find_violations_with(&[]), []);
-        let violations = find_violations_with(&[(
-            "src/pkg/__init__.py",
-            "\"\"\"Doc.\"\"\"\n\nimport pkg\nfrom pkg import sub\nfrom pkg.sub import shown\nfrom pkg.sub.inner import shown\n\n__all__ = []\n",
-        )]);
+    fn rust_rule_messages_name_their_subject() {
         assert_eq!(
-            violations,
-            [downward("src/pkg/__init__.py", "pkg.sub.inner")]
+            write_subject_message(Rule::InlineModule, Some("demo.inner")),
+            "The module `demo.inner` has an inline body or a `#[path]` attribute."
+        );
+        assert_eq!(
+            write_subject_message(Rule::MisplacedTestModule, None),
+            "The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file."
+        );
+        assert_eq!(
+            write_subject_message(Rule::GlobReexport, None),
+            "The `pub use` item re-exports names with a glob."
+        );
+        assert_eq!(
+            write_subject_message(Rule::DisplacedInherentImpl, Some("Thing")),
+            "The `impl` block for `Thing` is not in the module that defines the type."
+        );
+        assert_eq!(
+            write_subject_message(Rule::DisplacedTraitImpl, Some("Display")),
+            "The `impl Display` block is not in the package of the trait or of the type."
         );
     }
 
+    /// A message for a shared rule names the docs, the interface and the test module in
+    /// the syntax of the project language.
     #[test]
-    fn imports_in_functions_and_type_checking_blocks_count() {
-        let violations = find_violations_with(&[(
-            "src/pkg/user.py",
-            "\"\"\"Doc.\"\"\"\n\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.sub.inner\n\n__all__ = []\n\n\ndef run():\n    from pkg.sub.inner import *\n    import json\n",
-        )]);
-        assert_eq!(
-            violations,
-            [
-                downward("src/pkg/user.py", "pkg.sub.inner"),
-                downward("src/pkg/user.py", "pkg.sub.inner"),
-            ]
-        );
-    }
-
-    #[test]
-    fn relative_imports_resolve_before_the_check() {
-        let violations = find_violations_with(&[(
-            "src/pkg/user.py",
-            "\"\"\"Doc.\"\"\"\n\nfrom .sub import shown\nfrom .sub.inner import hidden\nfrom .loose import value\n\n__all__ = []\n",
-        )]);
-        assert_eq!(
-            violations,
-            [
-                downward("src/pkg/user.py", "pkg.sub.inner"),
-                hidden("src/pkg/user.py", "pkg.sub.inner.hidden"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_test_file_is_checked_as_its_source_module() {
-        let violations = find_violations_with(&[
+    fn shared_rule_messages_use_the_terms_of_the_language() {
+        let cases: [(Rule, Option<&str>, &str, &str); 9] = [
             (
-                "src/pkg/sub/test_inner.py",
-                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden, shown\nfrom pkg import loose\n",
+                Rule::MissingModuleDocs,
+                None,
+                "The module has no docstring.",
+                "The module has no `//!` comments.",
             ),
             (
-                "src/pkg/test_orphan.py",
-                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden\n",
+                Rule::UnresolvedInterfaceName,
+                Some("gone"),
+                "`__all__` contains `gone`, which the module does not define or import.",
+                "The interface contains `gone`, which the module does not define or import.",
             ),
-        ]);
+            (
+                Rule::MissingTestModuleDocs,
+                None,
+                "The test file has no docstring.",
+                "The `tests` module has no `//!` comments.",
+            ),
+            (
+                Rule::MissingTestDocs,
+                Some("empty"),
+                "The test `empty` has no docstring.",
+                "The test `empty` has no `///` comments.",
+            ),
+            (
+                Rule::GeneratedTitle,
+                Some("empty"),
+                "The first paragraph of the docstring for `empty` is not one sentence.",
+                "The first paragraph of the `///` comments for `empty` is not one sentence.",
+            ),
+            (
+                Rule::UncoveredName,
+                Some("count"),
+                "No test in the module's own test file executes `count`.",
+                "No test in the module's own `tests` module executes `count`.",
+            ),
+            (
+                Rule::MultiSentenceSummary,
+                None,
+                "The first paragraph of the docstring is not one sentence.",
+                "The first paragraph of the `//!` comments is not one sentence.",
+            ),
+            (
+                Rule::MissingEntryDocs,
+                Some("count"),
+                "`count` has no docstring.",
+                "`count` has no `///` comments.",
+            ),
+            (
+                Rule::NestedChapter,
+                Some("Inner"),
+                "The chapter `Inner` is nested in another chapter.",
+                "The chapter `Inner` is nested in another chapter.",
+            ),
+        ];
+        for (rule, subject, python_message, rust_message) in cases {
+            assert_eq!(write_subject_message(rule, subject), python_message);
+            assert_eq!(
+                write_project_message(RUST_FILES, rule, subject),
+                rust_message
+            );
+        }
         assert_eq!(
-            violations,
-            [hidden("src/pkg/sub/test_inner.py", "pkg.sub.inner.hidden")]
+            write_project_message(RUST_FILES, Rule::MissingTestModule, None),
+            "The module has no `tests` module."
         );
+    }
+
+    /// A hidden name import names `__all__` in Python and the interface in Rust.
+    #[test]
+    fn hidden_name_messages_name_the_interface() {
+        assert_eq!(
+            write_subject_message(Rule::HiddenNameImport, Some("demo.helper")),
+            "`helper` is not in the `__all__` of `demo`."
+        );
+        assert_eq!(
+            write_project_message(RUST_FILES, Rule::HiddenNameImport, Some("demo::helper")),
+            "`helper` is not in the interface of `demo`."
+        );
+        assert_eq!(
+            write_subject_message(Rule::HiddenNameImport, Some("helper")),
+            "`helper` is not in the `__all__` of ``."
+        );
+    }
+
+    /// Returns the demo project with a `pyproject.toml` that excludes `src/demo/parse.py` from the linter.
+    fn load_project_with_exclusion() -> Project {
+        let project_file = "[project]\nname = \"demo\"\n\n[tool.presmod.lint]\nexclude = [\"src/demo/parse.py\"]\n";
+        let mut files = DEMO_FILES.to_vec();
+        files[0] = ("pyproject.toml", project_file);
+        load_memory_project(&files)
+    }
+
+    /// A file is checked when the linter scope and the selection both contain it.
+    #[test]
+    fn a_file_is_checked_when_the_scope_and_the_selection_contain_it() {
+        let project = load_project_with_exclusion();
+        let tests_only = CheckSelection::Paths(vec!["tests".to_owned()]);
+        assert!(is_checked(
+            &project,
+            &CheckSelection::All,
+            "src/demo/tokens.py"
+        ));
+        assert!(!is_checked(
+            &project,
+            &CheckSelection::All,
+            "src/demo/parse.py"
+        ));
+        assert!(is_checked(&project, &tests_only, "tests/test_tokens.py"));
+        assert!(!is_checked(&project, &tests_only, "src/demo/tokens.py"));
+    }
+
+    /// A module is selected when the linter checks its source file or its test file.
+    #[test]
+    fn a_module_is_selected_when_its_source_or_test_file_is_checked() {
+        let project = load_project_with_exclusion();
+        let package = project.index.find_module("demo").unwrap();
+        let tokens = project.index.find_module("demo.tokens").unwrap();
+        let all = select_checked_modules(&project, &CheckSelection::All);
+        assert_eq!(all, [package, tokens]);
+        let test_only = CheckSelection::Paths(vec!["tests/test_tokens.py".to_owned()]);
+        assert_eq!(select_checked_modules(&project, &test_only), [tokens]);
+        let source_only = CheckSelection::Paths(vec!["src/demo/__init__.py".to_owned()]);
+        assert_eq!(select_checked_modules(&project, &source_only), [package]);
+    }
+
+    /// Shows which import violations the project check reports.
+    mod imports {
+        use super::*;
+        use crate::project_testing::load_memory_project;
+
+        /// Returns the `PM020` and `PM021` violations in a project with the package `pkg`,
+        /// with the rule, the path and the subject for each.
+        fn find_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
+            let mut all_files = vec![("pyproject.toml", "[project]\nname = \"pkg\"\n")];
+            all_files.extend_from_slice(files);
+            let project = load_memory_project(&all_files);
+            let modules: Vec<ModuleId> = project.index.module_ids().collect();
+            let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
+            violations
+                .iter()
+                .filter(|violation| {
+                    matches!(
+                        violation.rule,
+                        Rule::DownwardImport | Rule::HiddenNameImport
+                    )
+                })
+                .map(|violation| {
+                    (
+                        violation.rule,
+                        find_violation_path(&project.index, violation.file).to_owned(),
+                        violation.subject.as_deref().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect()
+        }
+
+        /// A package with a subpackage, a module with a hidden name and a module whose
+        /// `__all__` is not a literal list.
+        const PACKAGE_FILES: &[(&str, &str)] = &[
+            ("src/pkg/__init__.py", "\"\"\"Doc.\"\"\"\n\n__all__ = []\n"),
+            (
+                "src/pkg/sub/__init__.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import shown\n\n__all__ = [\"shown\"]\n",
+            ),
+            (
+                "src/pkg/sub/inner.py",
+                "\"\"\"Doc.\"\"\"\n\n__all__ = [\"shown\"]\n\n\ndef shown():\n    \"\"\"Doc.\"\"\"\n\n\ndef hidden():\n    \"\"\"Doc.\"\"\"\n",
+            ),
+            (
+                "src/pkg/loose.py",
+                "\"\"\"Doc.\"\"\"\n\n__all__ = sorted([\"value\"])\n\nvalue = 1\n",
+            ),
+        ];
+
+        /// Returns the violations for `PACKAGE_FILES`, with `files` added or replaced.
+        fn find_violations_with(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
+            let mut all_files = PACKAGE_FILES.to_vec();
+            all_files.retain(|(path, _)| files.iter().all(|(other, _)| other != path));
+            all_files.extend_from_slice(files);
+            find_import_violations(&all_files)
+        }
+
+        /// Returns an expected `PM020` violation.
+        fn downward(path: &str, subject: &str) -> (Rule, String, String) {
+            (Rule::DownwardImport, path.to_owned(), subject.to_owned())
+        }
+
+        /// Returns an expected `PM021` violation.
+        fn hidden(path: &str, subject: &str) -> (Rule, String, String) {
+            (Rule::HiddenNameImport, path.to_owned(), subject.to_owned())
+        }
+
+        /// An `__init__.py` file may import its package and subpackages, but not a module inside a subpackage.
+        #[test]
+        fn an_init_file_imports_its_own_modules_and_subpackages() {
+            assert_eq!(find_violations_with(&[]), []);
+            let violations = find_violations_with(&[(
+                "src/pkg/__init__.py",
+                "\"\"\"Doc.\"\"\"\n\nimport pkg\nfrom pkg import sub\nfrom pkg.sub import shown\nfrom pkg.sub.inner import shown\n\n__all__ = []\n",
+            )]);
+            assert_eq!(
+                violations,
+                [downward("src/pkg/__init__.py", "pkg.sub.inner")]
+            );
+        }
+
+        /// Imports inside functions and `TYPE_CHECKING` blocks count for the import checks.
+        #[test]
+        fn imports_in_functions_and_type_checking_blocks_count() {
+            let violations = find_violations_with(&[(
+                "src/pkg/user.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.sub.inner\n\n__all__ = []\n\n\ndef run():\n    from pkg.sub.inner import *\n    import json\n",
+            )]);
+            assert_eq!(
+                violations,
+                [
+                    downward("src/pkg/user.py", "pkg.sub.inner"),
+                    downward("src/pkg/user.py", "pkg.sub.inner"),
+                ]
+            );
+        }
+
+        /// Relative imports resolve to absolute names before the import checks run.
+        #[test]
+        fn relative_imports_resolve_before_the_check() {
+            let violations = find_violations_with(&[(
+                "src/pkg/user.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom .sub import shown\nfrom .sub.inner import hidden\nfrom .loose import value\n\n__all__ = []\n",
+            )]);
+            assert_eq!(
+                violations,
+                [
+                    downward("src/pkg/user.py", "pkg.sub.inner"),
+                    hidden("src/pkg/user.py", "pkg.sub.inner.hidden"),
+                ]
+            );
+        }
+
+        /// A test file is checked as its source module, and a test file without one is skipped.
+        #[test]
+        fn a_test_file_is_checked_as_its_source_module() {
+            let violations = find_violations_with(&[
+                (
+                    "src/pkg/sub/test_inner.py",
+                    "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden, shown\nfrom pkg import loose\n",
+                ),
+                (
+                    "src/pkg/test_orphan.py",
+                    "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner import hidden\n",
+                ),
+            ]);
+            assert_eq!(
+                violations,
+                [hidden("src/pkg/sub/test_inner.py", "pkg.sub.inner.hidden")]
+            );
+        }
     }
 }

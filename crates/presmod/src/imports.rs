@@ -295,6 +295,7 @@ fn find_strongly_connected_components(successors: &[Vec<usize>]) -> Vec<Vec<usiz
 
 #[cfg(test)]
 mod tests {
+    //! Shows how imports are bound, located, and ordered by their dependencies.
     use super::*;
 
     fn unit_import(
@@ -325,6 +326,7 @@ mod tests {
         }
     }
 
+    /// The imports that the interface uses are marked, and the other imports are not.
     #[test]
     fn interface_imports_are_marked() {
         let mut found = vec![
@@ -351,6 +353,7 @@ mod tests {
         assert_eq!(used, [true, true, false, true, false]);
     }
 
+    /// A unit comes after the units that it imports.
     #[test]
     fn dependencies_come_before_dependents() {
         // `parse` imports `tokens`, and `evaluate` imports `parse`.
@@ -373,6 +376,7 @@ mod tests {
         );
     }
 
+    /// Units without dependencies between them are ordered by name.
     #[test]
     fn independent_units_are_in_name_order() {
         let graph = ImportGraph::new(3, []);
@@ -387,6 +391,7 @@ mod tests {
         );
     }
 
+    /// An import that the interface does not use is removed first, which breaks a cycle.
     #[test]
     fn the_first_step_removes_imports_that_the_interface_does_not_use() {
         // `_profile` (0) imports `_context` (1) only for methods, and `_context` imports
@@ -402,6 +407,7 @@ mod tests {
         assert_eq!(order, [OrderedUnit::Single(0), OrderedUnit::Single(1)]);
     }
 
+    /// Type checking imports are removed when the remaining imports still form a cycle.
     #[test]
     fn the_second_step_removes_type_checking_imports() {
         let graph = ImportGraph::new(
@@ -416,6 +422,7 @@ mod tests {
         assert_eq!(order, [OrderedUnit::Single(1), OrderedUnit::Single(0)]);
     }
 
+    /// A cycle that remains is placed as one unit in the order.
     #[test]
     fn a_remaining_cycle_takes_one_position() {
         let graph = ImportGraph::new(

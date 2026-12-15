@@ -12,12 +12,13 @@ use serde_json::{Value, json};
 
 use crate::code_changes::{CodeChange, CodeLocation, DemonstrationState};
 use crate::diff::{
-    Change, ChapterContent, DemonstrationChange, DiffLine, EntryContent, ModuleChange, NewModuleId,
-    OrderChange, PosterDiff, ProjectDiff, StorylineMark, ViolationChange, ViolationChangeKind,
-    create_line_diff,
+    ModuleChange, NewModuleId, PosterDiff, ProjectDiff, StorylineMark, ViolationChange,
+    ViolationChangeKind,
 };
+use crate::diff_model::{Change, ChapterContent, DemonstrationChange, EntryContent, OrderChange};
 use crate::git::RevisionRange;
 use crate::index::{ModuleId, ProjectIndex};
+use crate::line_diff::{DiffLine, create_line_diff};
 
 /// The inputs for the JSON output of a `ProjectDiff`.
 pub struct DiffDocument<'d> {
@@ -309,4 +310,89 @@ pub fn create_diff_json(document: &DiffDocument<'_>) -> Value {
         "modules": modules,
         "violations": violations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows the JSON document for the poster changes between two revisions.
+
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use super::*;
+    use crate::commands::load_diff;
+    use crate::diff::RevisionOptions;
+    use crate::git_testing::{create_repository, write_files};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
+
+    /// Returns the JSON for a working tree where the docstring of `demo.tokens` changed.
+    fn create_changed_json(directory: &Path) -> Value {
+        write_files(
+            directory,
+            &[(
+                "src/demo/tokens.py",
+                "\"\"\"Splits text into words.\"\"\"\n\nimport re\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text: str) -> list[str]:\n    \"\"\"Split `text` at whitespace.\"\"\"\n    return re.split(r\"\\s+\", text)\n",
+            )],
+        );
+        let range = RevisionRange::parse(None);
+        let options = RevisionOptions {
+            current_directory: directory,
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        };
+        let loaded = load_diff(options, &[], None).unwrap();
+        let added_posters = HashMap::new();
+        create_diff_json(&loaded.create_document(&range, &added_posters))
+    }
+
+    /// The document names the revisions and lists the changed module.
+    #[test]
+    fn the_document_lists_the_changed_modules() {
+        let directory = create_repository(DEMO_FILES);
+        let json = create_changed_json(directory.path());
+        let text = json.to_string();
+        assert!(text.contains("demo.tokens"), "{text}");
+        assert!(text.contains("words"), "{text}");
+    }
+
+    /// Equal texts have no line diff, and different texts have one line for each change.
+    #[test]
+    fn a_line_diff_is_null_for_equal_texts() {
+        assert_eq!(create_line_diff_json("a\n", "a\n"), Value::Null);
+        let diff = create_line_diff_json("a\n", "b\n");
+        assert_eq!(diff, serde_json::json!(["-a", "+b"]));
+    }
+
+    /// A document that has no changes names the two commits and contains empty lists.
+    #[test]
+    fn a_document_without_changes_has_the_commits_and_empty_lists() {
+        let project = load_memory_project(DEMO_FILES);
+        let range = RevisionRange::parse(Some("old..new"));
+        let diff = ProjectDiff {
+            storylines: Vec::new(),
+            modules: Vec::new(),
+            violations: Vec::new(),
+            lint_changed: true,
+        };
+        let added_posters = HashMap::new();
+        let document = DiffDocument {
+            range: &range,
+            old_commit: "1111111",
+            new_commit: Some("2222222"),
+            old: &project.index,
+            new: &project.index,
+            diff: &diff,
+            added_posters: &added_posters,
+        };
+        let expected = serde_json::json!({
+            "old": "1111111",
+            "new": "2222222",
+            "lint_changed": true,
+            "storylines": [],
+            "modules": [],
+            "violations": [],
+        });
+        assert_eq!(create_diff_json(&document), expected);
+    }
 }

@@ -1,7 +1,7 @@
 //! Contains `collect_imports`, which reads the import statements in a Python file.
 //!
 //! The relative imports depend on the package of the file, so the caller passes the base
-//! for them. The result uses the types in `imports.rs`.
+//! for them. The result uses the types in `imports.rs`, which do not depend on the language.
 
 use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::Ranged;
@@ -181,9 +181,10 @@ fn collect_body_imports(
 mod tests {
     //! Shows how import statements bind names and how their places are recorded.
     use super::*;
+    use crate::language::Language;
 
     fn imports(source: &str, base: RelativeImportBase<'_>) -> Vec<ImportSummary> {
-        let file = SourceFile::parse("a.py".to_owned(), source.to_owned());
+        let file = SourceFile::parse(Language::Python, "a.py".to_owned(), source.to_owned());
         collect_imports(&file, base)
     }
 

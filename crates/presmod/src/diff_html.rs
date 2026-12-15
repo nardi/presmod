@@ -7,9 +7,9 @@
 
 use std::fmt::{self, Write};
 
-use crate::diff::{DiffLine, create_line_diff};
-use crate::highlighting::{NameKinds, write_escaped_html, write_highlighted_python};
+use crate::highlighting::{NameKinds, write_escaped_html, write_highlighted_code};
 use crate::html::PosterRenderer;
+use crate::line_diff::{DiffLine, create_line_diff};
 use crate::poster_comparison::{
     BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun,
     compare_posters, compare_tokens, fold_unchanged_blocks, measure_heading_level, split_heading,
@@ -136,11 +136,7 @@ fn write_code_line_diff<W: Write>(
         if !label.is_empty() {
             write!(output, "<span class=\"visually-hidden\">{label}</span>")?;
         }
-        if language == "python" {
-            write_highlighted_python(output, text, names)?;
-        } else {
-            write_escaped_html(output, text)?;
-        }
+        write_highlighted_code(output, language, text, names)?;
         output.write_str("\n</span>")?;
     }
     output.write_str("</code></pre>\n")
@@ -298,6 +294,7 @@ pub fn write_poster_diff_html<W: Write>(
 
 #[cfg(test)]
 mod tests {
+    //! Shows how poster diffs are rendered as HTML, with changed words, lines and blocks marked.
     use super::*;
 
     /// The header blocks for a poster in a test, which `compare_posters` does not compare.
@@ -318,6 +315,7 @@ mod tests {
         output
     }
 
+    /// Marked tokens keep the leading and trailing white space outside the mark element.
     #[test]
     fn marked_tokens_exclude_the_white_space_at_the_ends() {
         let mut output = String::new();
@@ -328,6 +326,7 @@ mod tests {
         assert_eq!(output, " ");
     }
 
+    /// Changed words in a paragraph are marked as deleted or inserted.
     #[test]
     fn changed_paragraphs_have_word_highlights() {
         let output = render_diff(
@@ -345,6 +344,7 @@ mod tests {
         assert!(output.contains("<span class=\"visually-hidden\">Deleted: </span>"));
     }
 
+    /// Changed heading words are highlighted in the heading text, not in the section number.
     #[test]
     fn changed_headings_have_highlights_in_the_content_only() {
         let output = render_diff(
@@ -355,6 +355,7 @@ mod tests {
         assert!(output.contains("1. <del>Old</del> title</h3>"), "{output}");
     }
 
+    /// A changed heading level and a changed paragraph with emphasis get no word highlights.
     #[test]
     fn other_changed_blocks_have_no_word_highlights() {
         let output = render_diff(
@@ -365,6 +366,7 @@ mod tests {
         assert!(output.contains("<h2"), "{output}");
     }
 
+    /// Changed code blocks show line diffs, with deleted and unchanged lines marked in the gutter.
     #[test]
     fn changed_code_blocks_have_line_diffs() {
         let output = render_diff(
@@ -387,6 +389,21 @@ mod tests {
         assert!(output.contains("<p>New.</p>"), "{output}");
     }
 
+    /// A changed code block is highlighted with the highlighter for the language of its tag.
+    #[test]
+    fn changed_code_blocks_are_highlighted_for_their_language() {
+        let output = render_diff(
+            Some(&format!("{HEADER}Before.\n\n```rust\nlet x = 1;\n```\n")),
+            Some(&format!("{HEADER}Before.\n\n```rust\nlet x = 2;\n```\n")),
+        );
+        assert!(
+            output.contains("<code class=\"language-rust\">"),
+            "{output}"
+        );
+        assert!(output.contains("<span class=\"kd\">let</span>"), "{output}");
+    }
+
+    /// An added, removed or moved poster gets a sentence that says what happened.
     #[test]
     fn added_removed_and_moved_posters_have_a_sentence() {
         let poster = format!("{HEADER}Text.\n");
@@ -411,5 +428,21 @@ mod tests {
             unchanged,
             "<article class=\"poster diff\">\n<p>Text.</p>\n</article>\n"
         );
+    }
+
+    /// The stylesheet has a rule for each class of a deleted block and an inserted block.
+    #[test]
+    fn the_stylesheet_styles_the_classes_in_the_output() {
+        let output = render_diff(
+            Some(&format!("{HEADER}Old paragraph.\n")),
+            Some(&format!("{HEADER}New paragraph.\n")),
+        );
+        for class in ["deleted", "inserted"] {
+            assert!(
+                output.contains(&format!("class=\"diff-block {class}\"")),
+                "{output}"
+            );
+            assert!(DIFF_STYLESHEET.contains(&format!(".diff-block.{class} {{")));
+        }
     }
 }
