@@ -9,8 +9,11 @@ commands.
 | Path | Content |
 | --- | --- |
 | `crates/presmod/` | The Rust crate, with the library and the `presmod` binary. |
-| `crates/presmod/tests/` | The integration tests, which run the binary on the projects in `tests/fixtures/` and compare the output with `tests/snapshots/`. |
+| `crates/presmod/src/language.rs` | The `Language` enum, with a variant for each supported language. |
+| `crates/presmod/src/python/`, `crates/presmod/src/rust/` | The frontend packages, which read the files of one language. |
+| `crates/presmod/tests/` | The integration tests, which run the binary on the projects in `tests/fixtures/` and `examples/` and compare the output with `tests/snapshots/`. |
 | `crates/presmod/benches/targets.rs` | The benchmark for the performance targets. |
+| `examples/` | The example project from the README in each language, with a patch for the poster changes. |
 | `editors/vscode/` | The VS Code extension, in TypeScript. |
 | `pyproject.toml` | The maturin configuration for the PyPI package, which contains only the binary. |
 | `.github/workflows/` | The CI workflow, the release workflow and the workflow that deploys the API documentation to GitHub Pages. |
@@ -141,9 +144,42 @@ can be reviewed on its own.
 ## Rule definitions
 
 Each rule is an entry in the `define_rules!` call in `rules.rs`. The entry contains the
-code, the name and the texts that `presmod explain` prints. The macro creates the `Rule`
-variant with a doc comment from the same texts. `Rule::default_level` in `checks.rs`
-contains the default level for each rule.
+code, the name and the texts that `presmod explain` prints. The summary and the
+explanation are the same for each language. The entry also contains a profile for each
+language that the rule applies to, with the details and the fix in the syntax of that
+language. The list of profiles is therefore the list of languages for the rule. The macro
+creates the `Rule` variant with a doc comment from the same texts. `Rule::default_level`
+in `rules.rs` contains the default level for each rule.
+
+A new rule gets the next free code, whatever its languages. The codes do not change when a
+rule gets a profile for another language.
+
+## Language profiles
+
+The README defines the convention in terms that apply to each language, and a language
+profile maps the terms to one language. These steps add a language:
+
+1. Add a variant to `Language` in `language.rs`, add it to `Language::ALL`, and add its
+   arms to the methods of `Language`. The compiler then reports each other `match` on
+   `Language` without an arm for the variant, such as in `frontend.rs`, `sources.rs` and
+   `settings.rs`. `Language::identifier` names the language for `--language` and for its
+   cache subdirectory in a project with more than one language.
+2. Add a frontend package next to `python` and `rust`. It reads the files of the language
+   into the summaries and posters of the language-neutral modules, and `frontend.rs` calls
+   it.
+3. Add a highlighter for the code blocks to `highlighting.rs`.
+4. Add a profile for the language to each rule in `rules.rs` that applies to it. Add a
+   rule for each requirement that applies only to the language. Add a paragraph for the
+   language to `describe_language_profile`, which `presmod -h --agent` prints.
+5. Add a table of TextMate scopes to `POSTER_TOKEN_SCOPES` in
+   `editors/vscode/src/tokenColors.ts`, and add the language to `SOURCE_LANGUAGES` in
+   `editors/vscode/src/projects.ts`.
+6. Add the example project and its patch to `examples/`. Add the language to
+   `example_projects_match_the_snapshots` and to
+   `readme_contains_the_examples_and_the_rule_table` in `tests/cli.rs`.
+7. Add the language to the README: a column in the table in "Language profiles", a section
+   with its profile, the example project in the usage sections, and a row in the
+   configuration table.
 
 ## API documentation
 

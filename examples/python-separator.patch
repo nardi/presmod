@@ -1,0 +1,27 @@
+diff --git a/src/demo/test_tokens.py b/src/demo/test_tokens.py
+--- a/src/demo/test_tokens.py
++++ b/src/demo/test_tokens.py
+@@ -15,6 +15,10 @@ class TestBasics:
+         """
+         assert [token.text for token in tokenize(SAMPLE_TEXT)] == ["a", "bc"]
+ 
++    def test_separator(self) -> None:
++        """A separator replaces the whitespace."""
++        assert [token.text for token in tokenize("a,bc", ",")] == ["a", "bc"]
++
+ 
+ class TestEdgeCases:
+     """Inputs that tend to break tokenizers."""
+diff --git a/src/demo/tokens.py b/src/demo/tokens.py
+--- a/src/demo/tokens.py
++++ b/src/demo/tokens.py
+@@ -13,6 +13,6 @@ class Token:
+     """The characters of the word."""
+ 
+ 
+-def tokenize(text: str) -> list[Token]:
+-    """Split `text` at whitespace."""
+-    return [Token(word) for word in text.split()]
++def tokenize(text: str, separator: str | None = None) -> list[Token]:
++    """Split `text` at `separator`, or at whitespace without a separator."""
++    return [Token(word) for word in text.split(separator)]
