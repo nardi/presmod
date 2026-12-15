@@ -1,19 +1,20 @@
-//! Contains `load_project`, which reads the settings, the file list and the cache of a
-//! project, and `resolve_override_file`, which maps a file from standard input to a path in
+//! Contains `load_project` and `load_projects`, which read the settings, the file list and
+//! the cache of a project, and `resolve_override_file`, which maps a file from standard input to a path in
 //! the project.
 //!
 //! The commands and the loading of revisions both use these functions, so they are not in
 //! `commands.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::cache::Cache;
 use crate::command_error::CommandError;
+use crate::language::Language;
 use crate::layout::{ProjectFile, relative_project_path, walk_project_files};
 use crate::project::{DiskReader, Project};
-use crate::settings::load_settings;
+use crate::settings::{Settings, find_project_languages, load_language_settings, load_settings};
 
 /// The options that control how `load_project` reads a project.
 pub struct LoadOptions<'o> {
@@ -83,6 +84,53 @@ pub(crate) fn resolve_override_file(
 /// Finds the project from the current directory upward and loads its index.
 pub fn load_project(options: LoadOptions<'_>) -> Result<LoadedProject, CommandError> {
     let settings = load_settings(options.current_directory)?;
+    let cache_directory = settings.cache_dir.clone();
+    load_language_project(settings, cache_directory, options)
+}
+
+/// Finds the project from the current directory upward and loads one index for each
+/// language that the project root sets, in the order of `Language::ALL`.
+///
+/// With `requested`, the result contains only that language, as `find_project_languages`
+/// describes. The projects share the project root, and their file lists differ because
+/// each language has its own source file extension. When the result has more than one
+/// project, each project has its cache in the subdirectory of the cache directory that
+/// is named after its language. A shared cache would lose the entries of the other
+/// languages each time that a command saves it.
+pub fn load_projects(
+    options: LoadOptions<'_>,
+    requested: Option<Language>,
+) -> Result<Vec<LoadedProject>, CommandError> {
+    let (project_root, languages) = find_project_languages(options.current_directory, requested)?;
+    let multiple_languages = languages.len() > 1;
+    languages
+        .into_iter()
+        .map(|language| {
+            let settings = load_language_settings(project_root.clone(), language)?;
+            let cache_directory = if multiple_languages {
+                settings.cache_dir.join(language.identifier())
+            } else {
+                settings.cache_dir.clone()
+            };
+            let language_options = LoadOptions {
+                current_directory: options.current_directory,
+                uses_cache: options.uses_cache,
+                override_file: options
+                    .override_file
+                    .as_ref()
+                    .map(|(path, text)| (*path, text.clone())),
+            };
+            load_language_project(settings, cache_directory, language_options)
+        })
+        .collect()
+}
+
+/// Loads the index for the project with `settings`, with the cache in `cache_directory`.
+fn load_language_project(
+    settings: Settings,
+    cache_directory: PathBuf,
+    options: LoadOptions<'_>,
+) -> Result<LoadedProject, CommandError> {
     let project_root = settings.project_root.clone();
     let override_file = resolve_override_file(
         &project_root,
@@ -90,7 +138,7 @@ pub fn load_project(options: LoadOptions<'_>) -> Result<LoadedProject, CommandEr
         options.override_file,
     )?;
     let mut cache = if options.uses_cache {
-        Cache::open(&settings.cache_dir)
+        Cache::open(&cache_directory)
     } else {
         Cache::disabled()
     };
@@ -171,6 +219,40 @@ mod tests {
         assert!(loaded.project.index.find_module("demo.tokens").is_some());
         assert_eq!(loaded.override_file, None);
         assert!(loaded.input_hash.is_some());
+    }
+
+    /// `load_projects` loads one project for each language with a settings table, or only the requested language.
+    #[test]
+    fn load_projects_loads_each_language_of_the_project_root() {
+        let directory = write_project_directory(&[
+            ("pyproject.toml", "[tool.presmod]\n"),
+            ("Cargo.toml", "[package.metadata.presmod]\n"),
+            ("src/demo/__init__.py", "\"\"\"Demo.\"\"\"\n"),
+            ("src/lib.rs", "//! Demo.\n"),
+        ]);
+        let load = |requested| {
+            let options = LoadOptions {
+                current_directory: directory.path(),
+                uses_cache: true,
+                override_file: Some((Path::new("src/lib.rs"), "//! Changed.\n".to_owned())),
+            };
+            load_projects(options, requested).unwrap()
+        };
+        let loaded = load(None);
+        let languages: Vec<Language> = loaded
+            .iter()
+            .map(|loaded| loaded.project.settings.language)
+            .collect();
+        assert_eq!(languages, [Language::Python, Language::Rust]);
+        let paths: Vec<Vec<&str>> = loaded
+            .iter()
+            .map(|loaded| loaded.files.iter().map(|file| file.path.as_str()).collect())
+            .collect();
+        assert_eq!(paths, [["src/demo/__init__.py"], ["src/lib.rs"]]);
+        assert!(loaded.iter().all(|loaded| loaded.input_hash.is_none()));
+        let only_rust = load(Some(Language::Rust));
+        assert_eq!(only_rust.len(), 1);
+        assert_eq!(only_rust[0].project.settings.language, Language::Rust);
     }
 
     /// A file from standard input replaces the file on disk and removes the input hash.

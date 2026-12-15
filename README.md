@@ -323,6 +323,14 @@ assert tokenize("") == []
 
 `--format json` and `--format html` print the changes as JSON or as HTML fragments. `--check` sets the exit status to 1 when the change introduces a rule violation with the severity error.
 
+### Mixed projects
+
+A project root can have a `presmod` table in more than one project file. For example, a Python package with a Rust extension has a `pyproject.toml` and a `Cargo.toml` in the same directory. In that case, `presmod check` checks the files of each language and prints all rule violations in one list. The summary counts the files and the rule violations of all languages together. The exit status is 1 when the check finds an error in any language.
+
+Each language reads its own table, so the tables do not conflict. The `package` setting in each table names the package of its language. `--language python` or `--language rust` limits the check to one language, also when its project file has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. The rules do not compare the files of different languages.
+
+The other commands read one language only. They report an error when the project root has a `presmod` table for more than one language.
+
 ### Coverage reports
 
 `presmod` does not run tests. To check rule `PM015`, it can read a `coverage.py` JSON report that records for every line which test(s) execute it. With `pytest-cov`, these commands create the report and pass it to `presmod`:
