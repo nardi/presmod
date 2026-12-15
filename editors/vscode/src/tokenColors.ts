@@ -8,6 +8,8 @@
  * dependency on the `vscode` API, so that the tests can import it.
  */
 
+import type { SourceLanguage } from "./projects.ts";
+
 /** The settings of a token color rule. */
 export interface TokenColorSettings {
   /** The text color. */
@@ -38,36 +40,57 @@ export interface ThemeTokenColors {
 interface PosterTokenScope {
   /** The CSS variable in the webview for the color. */
   variable: string;
-  /** The TextMate scope that the Python grammar or Pylance gives to such a token. */
+  /** The TextMate scope that the grammar for the language gives to such a token. */
   scope: string;
-  /** The semantic token type that Pylance gives to such a token. */
+  /** The semantic token type that the language server gives to such a token. */
   semanticType?: string;
 }
 
 /**
- * The scope for each token class in the poster code. The scopes are the scopes of the
- * VS Code Python grammar, or the TextMate scopes that VS Code uses for the semantic
- * tokens from Pylance when the theme has no color for the semantic token type.
+ * The scope for each token class in the poster code, for each language. The scopes are
+ * the scopes of the VS Code grammar for the language, or the TextMate scopes that VS Code
+ * uses for the semantic tokens when the theme has no color for the semantic token type.
+ * A token class that the code in a language does not contain has no entry.
  */
-const POSTER_TOKEN_SCOPES: PosterTokenScope[] = [
-  { variable: "--control", scope: "keyword.control.flow.python" },
-  { variable: "--import", scope: "keyword.control.import.python" },
-  { variable: "--declaration", scope: "storage.type.function.python" },
-  { variable: "--constant", scope: "constant.language.python" },
-  { variable: "--operator-word", scope: "keyword.operator.logical.python" },
-  { variable: "--operator", scope: "keyword.operator.python" },
-  { variable: "--punctuation", scope: "punctuation.separator.python" },
-  { variable: "--string", scope: "string.quoted.single.python" },
-  { variable: "--comment", scope: "comment.line.number-sign.python" },
-  { variable: "--number", scope: "constant.numeric.dec.python" },
-  { variable: "--function", scope: "entity.name.function.python", semanticType: "function" },
-  { variable: "--decorator", scope: "entity.name.function.decorator.python", semanticType: "decorator" },
-  { variable: "--class", scope: "entity.name.type.class.python", semanticType: "class" },
-  { variable: "--builtin", scope: "support.function.builtin.python" },
-  { variable: "--self", scope: "variable.language.special.self.python" },
-  { variable: "--module", scope: "entity.name.namespace.python", semanticType: "namespace" },
-  { variable: "--variable", scope: "variable.other.readwrite.python", semanticType: "variable" },
-];
+const POSTER_TOKEN_SCOPES: Record<SourceLanguage, PosterTokenScope[]> = {
+  python: [
+    { variable: "--control", scope: "keyword.control.flow.python" },
+    { variable: "--import", scope: "keyword.control.import.python" },
+    { variable: "--declaration", scope: "storage.type.function.python" },
+    { variable: "--constant", scope: "constant.language.python" },
+    { variable: "--operator-word", scope: "keyword.operator.logical.python" },
+    { variable: "--operator", scope: "keyword.operator.python" },
+    { variable: "--punctuation", scope: "punctuation.separator.python" },
+    { variable: "--string", scope: "string.quoted.single.python" },
+    { variable: "--comment", scope: "comment.line.number-sign.python" },
+    { variable: "--number", scope: "constant.numeric.dec.python" },
+    { variable: "--function", scope: "entity.name.function.python", semanticType: "function" },
+    { variable: "--decorator", scope: "entity.name.function.decorator.python", semanticType: "decorator" },
+    { variable: "--class", scope: "entity.name.type.class.python", semanticType: "class" },
+    { variable: "--builtin", scope: "support.function.builtin.python" },
+    { variable: "--self", scope: "variable.language.special.self.python" },
+    { variable: "--module", scope: "entity.name.namespace.python", semanticType: "namespace" },
+    { variable: "--variable", scope: "variable.other.readwrite.python", semanticType: "variable" },
+  ],
+  rust: [
+    { variable: "--control", scope: "keyword.control.rust" },
+    { variable: "--import", scope: "keyword.other.rust" },
+    { variable: "--declaration", scope: "keyword.other.fn.rust" },
+    { variable: "--constant", scope: "constant.language.bool.rust" },
+    { variable: "--operator", scope: "keyword.operator.math.rust" },
+    { variable: "--punctuation", scope: "punctuation.comma.rust" },
+    { variable: "--string", scope: "string.quoted.double.rust" },
+    { variable: "--comment", scope: "comment.line.double-slash.rust" },
+    { variable: "--number", scope: "constant.numeric.decimal.rust" },
+    { variable: "--function", scope: "entity.name.function.rust", semanticType: "function" },
+    { variable: "--decorator", scope: "meta.attribute.rust" },
+    { variable: "--class", scope: "entity.name.type.rust" },
+    { variable: "--primitive-type", scope: "storage.type.primitive.rust" },
+    { variable: "--self", scope: "variable.language.self.rust" },
+    { variable: "--module", scope: "entity.name.namespace.rust", semanticType: "namespace" },
+    { variable: "--variable", scope: "variable.other.rust", semanticType: "variable" },
+  ],
+};
 
 /** The rules that the shorthand keys in `editor.tokenColorCustomizations` stand for. */
 const CUSTOMIZATION_SCOPES: Record<string, string[]> = {
@@ -247,13 +270,14 @@ function findDefaultForeground(theme: ThemeTokenColors, rules: TokenColorRule[])
 }
 
 /**
- * Returns the value for each CSS variable for the poster code colors, or `undefined` when
- * the theme has no default foreground. A token class without a matching rule has the
- * default foreground, as in the editor. A color for a semantic token type has priority
- * over the rules, as in the editor with semantic highlighting.
+ * Returns the value for each CSS variable for the colors of poster code in `language`, or
+ * `undefined` when the theme has no default foreground. A token class without a matching
+ * rule has the default foreground, as in the editor. A color for a semantic token type
+ * has priority over the rules, as in the editor with semantic highlighting.
  */
 export function createPosterTokenColors(
   theme: ThemeTokenColors,
+  language: SourceLanguage,
   customizations: TokenColorRule[] = [],
 ): Record<string, string> | undefined {
   const rules = [...theme.rules, ...customizations];
@@ -262,10 +286,10 @@ export function createPosterTokenColors(
     return undefined;
   }
   const colors: Record<string, string> = { "--code-foreground": defaultForeground };
-  for (const { variable, scope, semanticType } of POSTER_TOKEN_SCOPES) {
+  for (const { variable, scope, semanticType } of POSTER_TOKEN_SCOPES[language]) {
     const semantic = semanticType === undefined ? undefined : theme.semanticColors[semanticType];
     const semanticForeground = typeof semantic === "string" ? semantic : semantic?.foreground;
-    colors[variable] = semanticForeground ?? resolveTokenForeground(rules, ["source.python", scope]) ?? defaultForeground;
+    colors[variable] = semanticForeground ?? resolveTokenForeground(rules, [`source.${language}`, scope]) ?? defaultForeground;
   }
   return colors;
 }

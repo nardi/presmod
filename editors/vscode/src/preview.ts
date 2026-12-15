@@ -1,8 +1,8 @@
 /**
- * Contains the poster editor, a custom editor for Python files that shows the poster for
+ * Contains the poster editor, a custom editor for source files that shows the poster for
  * the module or, in the changes mode, the diff page for the module.
  *
- * Each poster editor has a Python file as its resource. Because of this, the editor
+ * Each poster editor has a source file as its resource. Because of this, the editor
  * history, the back and forward commands and the Explorer selection include the posters
  * as they include the editors for the files.
  */
@@ -14,11 +14,18 @@ import * as vscode from "vscode";
 
 import type { BinaryLocator } from "./binary.ts";
 import { findPageFiles, findPageTitle, findPosterFile } from "./pages.ts";
-import { createProjectPath, findProjectRoot } from "./projects.ts";
+import {
+  createProjectPath,
+  findProjectRoot,
+  findSourceLanguage,
+  isSourceFile,
+  isSourceLanguage,
+  SOURCE_LANGUAGE_NAMES,
+} from "./projects.ts";
 import { createDiffArguments, findDiffBase, findModuleFile, listRevisions } from "./revisions.ts";
 import { runProcess } from "./runner.ts";
 import { findWordPosition } from "./sourcePositions.ts";
-import { loadPosterTokenColors } from "./themes.ts";
+import { loadPosterTokenColors, type PosterTokenColors } from "./themes.ts";
 
 /** The view type of the poster editor. */
 const POSTER_VIEW_TYPE = "presmod.poster";
@@ -50,11 +57,11 @@ interface PosterState {
   scrollId?: string;
 }
 
-/** The poster editor resource for a Python file and the file to render the poster from. */
+/** The poster editor resource for a source file and the file to render the poster from. */
 interface PosterTarget {
   /** The module file for the poster, which is the resource of the poster editor. */
   uri: vscode.Uri;
-  /** The Python file that the user selected, such as the test file for the module. */
+  /** The source file that the user selected, such as the test file for the module. */
   sourceFilePath: string;
 }
 
@@ -97,12 +104,12 @@ class PosterPreview {
   /** The ID of the element to scroll to with the next update in the webview. */
   private scrollId: string | undefined;
   /** The colors for the poster code, or `undefined` for the colors in the stylesheet. */
-  private tokenColors: Record<string, string> | undefined;
+  private tokenColors: PosterTokenColors | undefined;
   /** The number of the last render request. An older result is ignored. */
   private request = 0;
   /** The webview panel. */
   readonly panel: vscode.WebviewPanel;
-  /** The Python file that is the resource of the editor. */
+  /** The source file that is the resource of the editor. */
   readonly uri: vscode.Uri;
   /** The module that the editor shows. */
   source: PosterSource;
@@ -127,7 +134,7 @@ class PosterPreview {
    * file name.
    */
   updateTitle(): void {
-    const name = this.title ?? path.basename(this.uri.fsPath, ".py");
+    const name = this.title ?? path.basename(this.uri.fsPath, path.extname(this.uri.fsPath));
     const kind = this.changes ? "Changes" : "Poster";
     const base = this.changes && this.base !== undefined ? ` (${this.base})` : "";
     this.panel.title = `${this.locked ? "[Locked] " : ""}${kind} ${name}${base}`;
@@ -211,7 +218,7 @@ class PosterPreview {
   /** Marks the webview as ready and sends the code colors and the last rendered HTML. */
   receiveReady(): void {
     this.ready = true;
-    void this.panel.webview.postMessage({ type: "tokenColors", colors: this.tokenColors ?? {} });
+    this.sendTokenColors();
     this.sendCurrentHtml();
   }
 
@@ -228,11 +235,18 @@ class PosterPreview {
   }
 
   /** Sets the colors for the poster code and sends them to the webview. */
-  setTokenColors(colors: Record<string, string> | undefined): void {
+  setTokenColors(colors: PosterTokenColors | undefined): void {
     this.tokenColors = colors;
     if (this.ready) {
-      void this.panel.webview.postMessage({ type: "tokenColors", colors: colors ?? {} });
+      this.sendTokenColors();
     }
+  }
+
+  /** Sends the colors for the language of the module file to the webview. */
+  private sendTokenColors(): void {
+    const language = findSourceLanguage(this.uri.fsPath);
+    const colors = language === undefined ? undefined : this.tokenColors?.[language];
+    void this.panel.webview.postMessage({ type: "tokenColors", colors: colors ?? {} });
   }
 }
 
@@ -258,7 +272,7 @@ function isPosterTab(tab: vscode.Tab, uri: vscode.Uri): boolean {
 
 /**
  * Creates and updates the poster editors. A poster editor that is not locked follows the
- * active Python editor in another editor group, as the Markdown preview does.
+ * active source file editor in another editor group, as the Markdown preview does.
  */
 export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vscode.Disposable {
   /** The open poster editors. */
@@ -272,7 +286,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   /** The pending render timer for each document. */
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** The colors for the poster code in the active color theme. */
-  private tokenColors: Record<string, string> | undefined;
+  private tokenColors: PosterTokenColors | undefined;
   /** The event subscriptions. */
   private readonly subscriptions: vscode.Disposable[] = [];
   /** The extension context, which contains the path of the webview assets. */
@@ -302,7 +316,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
     );
   }
 
-  /** Returns a document for the Python file at `uri`. The poster editor reads no content from it. */
+  /** Returns a document for the source file at `uri`. The poster editor reads no content from it. */
   openCustomDocument(uri: vscode.Uri): vscode.CustomDocument {
     return { uri, dispose: () => undefined };
   }
@@ -347,20 +361,20 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   }
 
   /**
-   * Opens the poster for the active Python file. In the active group, the command opens a
+   * Opens the poster for the active source file. In the active group, the command opens a
    * new poster editor beside the tab of the file. Beside the active group, a poster editor
    * that is not locked shows the poster in place of its module, as the Markdown preview
    * reuses its preview.
    */
   async openPoster(column: vscode.ViewColumn, changes = false): Promise<void> {
     const editor = vscode.window.activeTextEditor;
-    if (editor === undefined || editor.document.languageId !== "python") {
-      void vscode.window.showInformationMessage("Open a Python file to show its poster.");
+    if (editor === undefined || !isSourceLanguage(editor.document.languageId)) {
+      void vscode.window.showInformationMessage(`Open a ${SOURCE_LANGUAGE_NAMES} file to show its poster.`);
       return;
     }
     const root = findProjectRoot(editor.document.uri.fsPath);
     if (root === undefined) {
-      void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` file.");
+      void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` or `Cargo.toml` file.");
       return;
     }
     const target = await this.resolvePosterTarget(root, editor.document.uri.fsPath);
@@ -373,7 +387,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   }
 
   /**
-   * Returns the poster editor resource for the Python file `filePath`. For a test file,
+   * Returns the poster editor resource for the source file `filePath`. For a test file,
    * the resource is the module file for the poster that contains the tests.
    */
   private async resolvePosterTarget(root: string, filePath: string): Promise<PosterTarget> {
@@ -479,21 +493,21 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
   }
 
   /**
-   * Opens the diff page for a Python file beside the active group. The file is the
+   * Opens the diff page for a source file beside the active group. The file is the
    * resource argument, such as a file in the Source Control view, or else the file of the
-   * active editor. Without a Python file, the diff page is for the top-level package of a
+   * active editor. Without a source file, the diff page is for the top-level package of a
    * project. With `selectRevision` set, the user selects the old revision.
    */
   async showPosterChanges(resource?: unknown, selectRevision = false): Promise<void> {
-    const uri = findResourceUri(resource) ?? findActivePythonFile();
-    if (uri !== undefined && !uri.fsPath.endsWith(".py")) {
-      void vscode.window.showInformationMessage("presmod shows the poster changes for Python files only.");
+    const uri = findResourceUri(resource) ?? findActiveSourceFile();
+    if (uri !== undefined && !isSourceFile(uri.fsPath)) {
+      void vscode.window.showInformationMessage(`presmod shows the poster changes for ${SOURCE_LANGUAGE_NAMES} files only.`);
       return;
     }
     const root = uri === undefined ? await this.selectProjectRoot() : findProjectRoot(uri.fsPath);
     if (root === undefined) {
       if (uri !== undefined) {
-        void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` file.");
+        void vscode.window.showErrorMessage("The file is not in a directory with a `pyproject.toml` or `Cargo.toml` file.");
       }
       return;
     }
@@ -535,7 +549,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
 
   /**
    * Returns the project root for the file of the active editor. Without such a root, the
-   * user selects one of the directories with a `pyproject.toml` file in the workspace.
+   * user selects one of the directories with a `pyproject.toml` or `Cargo.toml` file in the workspace.
    * Returns `undefined` when the workspace has no project or the user cancels.
    */
   private async selectProjectRoot(): Promise<string | undefined> {
@@ -546,10 +560,13 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
     if (activeRoot !== undefined) {
       return activeRoot;
     }
-    const files = await vscode.workspace.findFiles("**/pyproject.toml", "**/{node_modules,.git,.venv,venv,.tox}/**");
+    const files = await vscode.workspace.findFiles(
+      "**/{pyproject.toml,Cargo.toml}",
+      "**/{node_modules,.git,.venv,venv,.tox,target}/**",
+    );
     const roots = [...new Set(files.map((file) => path.dirname(file.fsPath)))].sort();
     if (roots.length === 0) {
-      void vscode.window.showErrorMessage("The workspace contains no `pyproject.toml` file.");
+      void vscode.window.showErrorMessage("The workspace contains no `pyproject.toml` or `Cargo.toml` file.");
       return undefined;
     }
     if (roots.length === 1) {
@@ -635,7 +652,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
    * from the file of the editor, so that the page shows the unsaved changes in it.
    */
   private async followEditor(editor: vscode.TextEditor | undefined): Promise<void> {
-    if (editor === undefined || editor.document.languageId !== "python" || editor.document.uri.scheme !== "file") {
+    if (editor === undefined || !isSourceLanguage(editor.document.languageId) || editor.document.uri.scheme !== "file") {
       return;
     }
     const filePath = editor.document.uri.fsPath;
@@ -674,7 +691,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
 
   /** Scrolls each poster editor to the heading for the cursor line in `editor`. */
   private scrollToSelection(editor: vscode.TextEditor): void {
-    if (editor.document.languageId !== "python") {
+    if (!isSourceLanguage(editor.document.languageId)) {
       return;
     }
     const filePath = editor.document.uri.fsPath;
@@ -689,7 +706,7 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
 
   /** Renders the poster editors for `document` again after the change delay. */
   private scheduleRender(document: vscode.TextDocument): void {
-    if (document.languageId !== "python" || document.uri.scheme !== "file") {
+    if (!isSourceLanguage(document.languageId) || document.uri.scheme !== "file") {
       return;
     }
     const filePath = document.uri.fsPath;
@@ -789,13 +806,13 @@ function findResourceUri(resource: unknown): vscode.Uri | undefined {
 }
 
 /**
- * Returns the file of the active editor when it is a Python file, also for a poster
+ * Returns the file of the active editor when it is a source file, also for a poster
  * editor, or `undefined` for another editor.
  */
-function findActivePythonFile(): vscode.Uri | undefined {
+function findActiveSourceFile(): vscode.Uri | undefined {
   const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
   const uri = input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom ? input.uri : undefined;
-  return uri !== undefined && uri.scheme === "file" && uri.fsPath.endsWith(".py") ? uri : undefined;
+  return uri !== undefined && uri.scheme === "file" && isSourceFile(uri.fsPath) ? uri : undefined;
 }
 
 /**

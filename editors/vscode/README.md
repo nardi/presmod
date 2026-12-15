@@ -1,6 +1,6 @@
 # presmod for VS Code
 
-The presmod extension shows the poster for a Python module and its changes next to the
+The presmod extension shows the poster for a Python or Rust module and its changes next to the
 editor and shows the presmod rule violations in the Problems panel. The [presmod
 repository](https://github.com/nardi/presmod) describes the posters and the rules.
 
@@ -8,26 +8,26 @@ repository](https://github.com/nardi/presmod) describes the posters and the rule
 
 | Command | Key binding | Result |
 | --- | --- | --- |
-| presmod: Open Poster | Ctrl+Shift+V | Opens the poster for the active Python file in a new tab in the same editor group. |
+| presmod: Open Poster | Ctrl+Shift+V | Opens the poster for the active Python or Rust file in a new tab in the same editor group. |
 | presmod: Open Poster to the Side | Ctrl+K V | Opens the poster in the editor group beside the editor. |
 | presmod: Open Project Poster | none | Opens the poster for the top-level package of a project in a new tab. |
 | presmod: Toggle Poster Locking | none | Locks the poster editor to its current module, or unlocks it. |
 
-The key bindings apply when the active editor contains a Python file. On macOS, the key
+The key bindings apply when the active editor contains a Python or Rust file. On macOS, the key
 bindings use Cmd in place of Ctrl.
 
 "presmod: Open Project Poster" opens the poster for the project of the active file.
-Without such a project, you select one of the directories with a `pyproject.toml` file
-in the workspace.
+Without such a project, you select one of the directories with a `pyproject.toml` or
+`Cargo.toml` file in the workspace.
 
-The poster editor is a custom editor for the Python file, with the name "presmod
-Poster". "Reopen Editor With..." also opens it. Because the tab belongs to the Python
+The poster editor is a custom editor for the Python or Rust file, with the name "presmod
+Poster". "Reopen Editor With..." also opens it. Because the tab belongs to the source
 file, the Explorer selects that file, and the Back and Forward commands go to the
 posters you opened before. A link to another module opens the poster for that module in
 place of the current poster, so Back returns to the previous poster. For a test file,
 the tab belongs to the source module.
 
-A poster editor that is not locked shows the poster for the active Python file when that
+A poster editor that is not locked shows the poster for the active Python or Rust file when that
 file is in another editor group. For a test file, it shows the poster for the source
 module. When the poster already contains the active file, such as the test file for the
 module, the poster keeps its scroll position. The poster updates 300 ms after the last
@@ -56,7 +56,7 @@ comment`.
 | Command | Result |
 | --- | --- |
 | presmod: Toggle Poster Changes | Switches the poster editor between the poster and the diff page for the module. |
-| presmod: Show Poster Changes | Opens the diff page for the active Python file in a poster editor. |
+| presmod: Show Poster Changes | Opens the diff page for the active Python or Rust file in a poster editor. |
 | presmod: Show Poster Changes with Revision... | Opens the diff page against an old revision that you select or type. |
 
 The toolbar of the poster editor also contains a button for "presmod: Toggle Poster
@@ -66,7 +66,7 @@ diff page shows all unchanged blocks.
 
 "presmod: Show Poster Changes" and "presmod: Show Poster Changes with Revision..." are
 also in the context menu for a file in the Source Control view. When the active editor
-does not contain a Python file, the commands open the diff page for the top-level
+does not contain a Python or Rust file, the commands open the diff page for the top-level
 package of a project.
 
 The setting `presmod.diffBase` contains the old revision, such as `main`. When it is
@@ -77,10 +77,16 @@ selected revision in place of the setting, and the tab title contains the revisi
 ## Rule violations
 
 The extension runs `presmod check` for each workspace folder when the folder opens and
-after each save of a Python file or `pyproject.toml`. While you type, it checks the
-unsaved content of the edited file. The rule levels come from `pyproject.toml`, and the
+after each save of a Python file, a Rust file, `pyproject.toml` or `Cargo.toml`. While you type, it checks the
+unsaved content of the edited file. The rule levels come from `pyproject.toml` or `Cargo.toml`, and the
 extension has no linter settings of its own. The quick fix "Explain PMxxx" on a
 diagnostic shows the explanation for its rule.
+
+## Rust projects
+
+The poster for a Rust file uses the colors of the Python token classes of the theme. The
+Rust grammar of VS Code gives different scope names, so the poster colors can differ from
+the editor colors in a Rust file.
 
 ## Binary
 
