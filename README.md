@@ -146,7 +146,7 @@ $ presmod check --output-format json --quiet
 
 ### Posters
 
-`presmod show [module path or file path]` shows the poster for a module. If given a test file, `presmod show` shows the poster for its source module, and without a target it shows the poster for the top-level package. `presmod demo.tokens` is short for `presmod show demo.tokens`.
+`presmod show [module path or file path]` shows the poster for a module. A Rust module path can use `::`, as in `demo::tokens`. If given a test file, `presmod show` shows the poster for its source module, and without a target it shows the poster for the top-level package. `presmod demo.tokens` is short for `presmod show demo.tokens`.
 
 In an interactive terminal, `presmod show` starts a local server and opens the poster in the browser, otherwise it prints the poster as markdown. `--print` and `--serve` select the mode explicitly:
 
@@ -335,6 +335,8 @@ presmod check --coverage coverage.json
 
 Coverage is measured per-module (i.e. a module should test itself), as part of the convention.
 
+For a Rust project, `presmod check --coverage` reads the JSON report of `cargo llvm-cov --json`. This report has no information about which test executes a line. A line counts as executed when any test in the run executes it, so a test in another module can satisfy `PM015` for a module. To limit this, run the tests of one module with `cargo llvm-cov --json -- module::tests` and check the report for that module. The `diff` command cannot relate demonstrations to changed lines with a Rust report.
+
 ### Coding agents
 
 Instead of an MCP server, there is a special help command for coding agents so they can use the tool. You can (for example) add the following to your `AGENTS.md` file:
@@ -373,6 +375,34 @@ PM012 = "off"
 Rules can be set to 3 levels: `"error"`, `"warning"` or `"off"`. A level in `per-path-rules` replaces the project level for the files that match the pattern. This lets a project adopt the PresMod convention one part at a time, with some rules or some paths at `"warning"` or `"off"` at first.
 
 The linter scope applies only to rule violations, so `presmod` still reads a file outside the scope for the posters. `presmod` skips files that git ignores, and hidden files and directories.
+
+### Rust projects
+
+`presmod` detects the language of a project from the project file in the project root. A `pyproject.toml` file selects Python, and a `Cargo.toml` file selects Rust. If both files exist, exactly one of them must contain a `presmod` table, which selects the language. The settings table is `[tool.presmod]` for Python and `[package.metadata.presmod]` or `[workspace.metadata.presmod]` for Rust. The keys `cache-dir` and `lint` have the same meaning in both languages.
+
+A Rust module is a source file. The module path follows from the file path, as in `src/rust/layout.rs` for the module `rust::layout`, and not from the `mod` declarations. The files `main.rs` and `build.rs` and the directory `bin/` are not modules. A file `x.rs` and a directory `x/` together make one package, as do `x/mod.rs` and `lib.rs`.
+
+The test module is the inline `#[cfg(test)] mod tests` at the end of the source file. The same file is the source module and the test file. The `//!` comment in the file is the module docstring, and the `///` comments are the docstrings of items and tests.
+
+These rules apply to Rust in the same way as to Python: `PM001`, `PM005`, `PM008` to `PM015`, `PM017`, `PM018`, `PM020` and `PM021`. The interface is the set of items that are not private, together with the names that a `pub use` item binds. These rules are only for Rust:
+
+| Rule | Requirement |
+| --- | --- |
+| `PM022` | A module is one file. Only the test module can be inline, and `#[path]` is allowed only for it. |
+| `PM023` | The test module is an inline `#[cfg(test)] mod tests` at the end of the file. |
+| `PM024` | No `pub use` item re-exports with a glob. |
+| `PM025` | An inherent `impl` block is in the module that defines its type. |
+| `PM026` | A trait `impl` block is in the package of the trait or in the package of the type. |
+
+The rules `PM002` to `PM004`, `PM006`, `PM007`, `PM016` and `PM019` have no counterpart in Rust and are not reported.
+
+The Rust frontend has these limits:
+
+- `presmod` does not expand macros. An item that a macro defines is not in the interface, and `PM021` skips an import from a module that contains an item-level macro.
+- `presmod` collects only the top-level `use` items as imports. A path in a function body is not an import for `PM014`, `PM020` and `PM021`.
+- A demonstration uses an item when the body of the test contains the name of the item as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts.
+- `PM015` for Rust reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
+- Module paths in posters and messages use `::` as separator. Links and file names such as `shapes.geometry.md` use `.`.
 
 ### VS Code extension
 
@@ -475,7 +505,7 @@ Recommendations:
 
 ### Coverage of the interface
 
-1. Each defined name in `__all__` is used by at least one demonstration in the module's own test file, which imports the name from the module itself, as in `from demo.tokens import tokenize`. [`PM012`]
+1. Each defined name in `__all__` is used by at least one demonstration in the module's own test file, which imports the name from the module itself, as in `from demo.tokens import tokenize`. A use in the code between the demonstrations, such as a helper or a fixture in the same test file, also counts. A use in another file does not count, because the poster does not show that file. [`PM012`]
 2. Together, the demonstrations in the module's own test file execute the code of each defined name in `__all__`. This can be validated by running the tests in the module's own test file while measuring line coverage of only the source module. [`PM015`]
 
 ### Storyline

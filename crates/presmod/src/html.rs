@@ -2,9 +2,9 @@
 //! an HTML fragment and as a page with the navigation column.
 //!
 //! The renderer parses the poster markdown with pulldown-cmark and changes four kinds of
-//! events. Python code blocks get syntax highlighting, math becomes MathML, links to
-//! other posters become links to their pages, and each heading for an entry or a
-//! demonstration gets the file and the line that it comes from.
+//! events. Code blocks in a supported language get syntax highlighting, math becomes
+//! MathML, links to other posters become links to their pages, and each heading for an
+//! entry or a demonstration gets the file and the line that it comes from.
 
 use std::collections::HashMap;
 use std::fmt::{self, Write};
@@ -13,7 +13,7 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, Parser, Tag, TagEnd};
 use pulldown_latex::config::DisplayMode;
 use pulldown_latex::{RenderConfig, Storage, push_mathml};
 
-use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlighted_python};
+use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlighted_code};
 use crate::imports::ImportBinding;
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::markdown::markdown_options;
@@ -269,11 +269,7 @@ impl<'m> EventConverter<'_, 'm> {
                         html.push('"');
                     }
                     html.push('>');
-                    let _ = if language == "python" {
-                        write_highlighted_python(&mut html, &text, self.names)
-                    } else {
-                        write_escaped_html(&mut html, &text)
-                    };
+                    let _ = write_highlighted_code(&mut html, &language, &text, self.names);
                     html.push_str("</code></pre>\n");
                     return Some(Event::Html(html.into()));
                 }
@@ -728,17 +724,23 @@ pub fn write_error_page_html<W: Write>(output: &mut W, message: &str) -> fmt::Re
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the poster pages render links, math, code, navigation and summaries.
     use super::*;
     use crate::markdown::write_poster_markdown;
     use crate::posters::{PosterInputs, create_poster};
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::settings::RuleLevels;
     use crate::testing::assert_write_errors_are_returned;
     use crate::violations::ViolationSink;
 
-    /// Renders the page for a module in a memory project.
-    fn render_page(files: &[(&str, &str)], module_path: &str, theme: PageTheme) -> String {
+    /// Creates the poster and the poster markdown for a module in a memory project, and
+    /// calls `action` with the project index, the poster and the markdown.
+    fn with_poster_markdown<Output>(
+        files: &[(&str, &str)],
+        module_path: &str,
+        action: impl FnOnce(&ProjectIndex, &Poster<'_>, &str) -> Output,
+    ) -> Output {
         let project = load_memory_project(files);
         let module = project.index.find_module(module_path).unwrap();
         let test_source = project
@@ -757,19 +759,28 @@ mod tests {
         let poster = create_poster(&inputs, &mut sink);
         let mut markdown = String::new();
         write_poster_markdown(&mut markdown, &project.index, &poster, &mut sink).unwrap();
-        let mut page = String::new();
-        write_page_html(&mut page, &project.index, &poster, &markdown, theme).unwrap();
-        assert_write_errors_are_returned(|output| {
-            write_page_html(output, &project.index, &poster, &markdown, theme)
-        });
-        page
+        action(&project.index, &poster, &markdown)
     }
 
+    /// Renders the page for a module in a memory project.
+    fn render_page(files: &[(&str, &str)], module_path: &str, theme: PageTheme) -> String {
+        with_poster_markdown(files, module_path, |index, poster, markdown| {
+            let mut page = String::new();
+            write_page_html(&mut page, index, poster, markdown, theme).unwrap();
+            assert_write_errors_are_returned(|output| {
+                write_page_html(output, index, poster, markdown, theme)
+            });
+            page
+        })
+    }
+
+    /// `write_error_page_html` returns an error when its output fails to write.
     #[test]
     fn write_errors_in_the_error_page_are_returned() {
         assert_write_errors_are_returned(|output| write_error_page_html(output, "No project."));
     }
 
+    /// `PageTheme::from_parameter` selects the light or dark theme, and any other value selects the system theme.
     #[test]
     fn the_theme_comes_from_the_query_parameter() {
         assert_eq!(PageTheme::from_parameter(Some("light")), PageTheme::Light);
@@ -779,6 +790,7 @@ mod tests {
         assert_eq!(PageTheme::Light.attribute(), "light");
     }
 
+    /// `split_poster_link` splits a link to a poster into its module path and anchor, and returns None for other links.
     #[test]
     fn poster_links_become_page_links() {
         assert_eq!(
@@ -791,6 +803,7 @@ mod tests {
         assert_eq!(split_poster_link(".md"), None);
     }
 
+    /// The page for a module contains its navigation entries, heading sources and highlighted code.
     #[test]
     fn the_page_contains_navigation_entries_and_highlighted_code() {
         let page = render_page(DEMO_FILES, "demo.tokens", PageTheme::Dark);
@@ -817,6 +830,7 @@ mod tests {
         assert!(page.contains("new EventSource('/events')"));
     }
 
+    /// The links in a package poster point to the pages of its modules.
     #[test]
     fn package_posters_link_to_module_pages() {
         let page = render_page(DEMO_FILES, "demo", PageTheme::Auto);
@@ -824,6 +838,7 @@ mod tests {
         assert!(page.contains("<a href=\"/demo.tokens#tokenize\" data-poster=\"demo.tokens\">"));
     }
 
+    /// Inline and display math become MathML, and other code blocks are escaped as text.
     #[test]
     fn math_becomes_mathml_and_other_code_is_escaped() {
         let files = [
@@ -843,6 +858,7 @@ mod tests {
         assert!(page.contains("<a href=\"https://example.com\">the site</a>"));
     }
 
+    /// `write_plain_summary` keeps the text of math, code spans and links, and writes a line break as a space.
     #[test]
     fn plain_summaries_keep_the_text_of_math_and_line_breaks() {
         let mut output = String::new();
@@ -853,6 +869,7 @@ mod tests {
         assert_eq!(output, "Uses the solver.");
     }
 
+    /// The navigation marks a module with a changed poster differently from a module with only changed code.
     #[test]
     fn changed_module_names_show_whether_the_poster_changed() {
         let project = load_memory_project(DEMO_FILES);
@@ -904,6 +921,7 @@ mod tests {
         );
     }
 
+    /// The navigation lists a subpackage that is not on the path to the page as a closed package item.
     #[test]
     fn closed_subpackages_are_in_the_navigation() {
         let mut files = DEMO_FILES.to_vec();
@@ -912,6 +930,7 @@ mod tests {
         assert!(page.contains("<li class=\"package\"><details><summary><a href=\"/demo.extra\""));
     }
 
+    /// A poster link keeps its title, and a code block keeps only its text without inline HTML.
     #[test]
     fn poster_links_keep_their_title_and_code_blocks_keep_only_text() {
         let heading_sources = HashMap::new();
@@ -947,6 +966,7 @@ mod tests {
         );
     }
 
+    /// `insert_file_name_kinds` records module, class and function kinds for imported names, and leaves other names without a kind.
     #[test]
     fn imported_names_have_the_kind_of_their_target() {
         let mut files = DEMO_FILES.to_vec();
@@ -976,6 +996,7 @@ mod tests {
         assert_eq!(names.get("tokenize"), None);
     }
 
+    /// A module without a docstring or `__all__` still has a page.
     #[test]
     fn modules_without_a_docstring_or_all_have_a_page() {
         let mut files = DEMO_FILES.to_vec();
@@ -984,6 +1005,133 @@ mod tests {
         assert!(
             page.contains("<a href=\"/demo.extra\" class=\"current\" aria-current=\"page\">"),
             "{page}"
+        );
+    }
+
+    /// A page for a Rust module shows the code blocks with highlighted Rust.
+    #[test]
+    fn rust_code_blocks_are_highlighted() {
+        let files: &[(&str, &str)] = &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            (
+                "src/lib.rs",
+                "//! Contains `answer`, which returns a number.\n\n/// Returns 42.\npub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    //! Shows the answer.\n\n    use super::*;\n\n    /// The answer is 42.\n    #[test]\n    fn is_forty_two() {\n        assert_eq!(answer(), 42);\n    }\n}\n",
+            ),
+        ];
+        let page = render_page(files, "demo", PageTheme::Auto);
+        assert!(page.contains("<code class=\"language-rust\">"), "{page}");
+        assert!(page.contains("<span class=\"kd\">fn</span>"), "{page}");
+    }
+
+    /// A `PosterRenderer` adds the source file and line to each heading, and a renderer without sources adds none.
+    #[test]
+    fn headings_have_sources_only_when_the_renderer_has_a_poster() {
+        with_poster_markdown(DEMO_FILES, "demo.tokens", |index, poster, markdown| {
+            let mut with_sources = String::new();
+            PosterRenderer::new(index, poster)
+                .write_html(&mut with_sources, markdown)
+                .unwrap();
+            assert!(
+                with_sources.contains("<h3 id=\"tokenize\" class=\"entry\" data-file=\"src/demo/tokens.py\" data-line=\"8\">"),
+                "{with_sources}"
+            );
+            let mut without_sources = String::new();
+            PosterRenderer::without_sources()
+                .write_html(&mut without_sources, markdown)
+                .unwrap();
+            assert!(
+                without_sources.contains("<h3 id=\"tokenize\">"),
+                "{without_sources}"
+            );
+            assert!(!without_sources.contains("data-file"), "{without_sources}");
+        });
+    }
+
+    /// `write_poster_html` writes the poster in an `article` element, without the page frame and the navigation.
+    #[test]
+    fn poster_fragments_are_articles_without_a_page_frame() {
+        with_poster_markdown(DEMO_FILES, "demo.tokens", |index, poster, markdown| {
+            let mut fragment = String::new();
+            write_poster_html(&mut fragment, index, poster, markdown).unwrap();
+            assert!(
+                fragment.starts_with("<article class=\"poster\">\n<h1 "),
+                "{fragment}"
+            );
+            assert!(fragment.ends_with("</article>\n"), "{fragment}");
+            assert!(!fragment.contains("<nav"), "{fragment}");
+            assert!(!fragment.contains("<html"), "{fragment}");
+            assert_write_errors_are_returned(|output| {
+                write_poster_html(output, index, poster, markdown)
+            });
+        });
+    }
+
+    /// The page start has the theme, the escaped title and the extra stylesheet, and the page end has the script.
+    #[test]
+    fn page_start_and_page_end_frame_the_content() {
+        let mut page = String::new();
+        write_page_start(&mut page, "a<b", PageTheme::Light, "p { margin: 0 }\n").unwrap();
+        write_page_end(&mut page).unwrap();
+        assert!(
+            page.starts_with("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\">"),
+            "{page}"
+        );
+        assert!(page.contains("<title>a&lt;b · presmod</title>"), "{page}");
+        assert!(
+            page.contains(&format!("{PAGE_STYLESHEET}p {{ margin: 0 }}\n</style>")),
+            "{page}"
+        );
+        assert!(
+            page.contains("<div class=\"layout\">\n</main>\n</div>\n<script>\n"),
+            "{page}"
+        );
+        assert!(page.ends_with("</script>\n</body>\n</html>\n"), "{page}");
+        assert_write_errors_are_returned(|output| {
+            write_page_start(output, "a", PageTheme::Auto, "")
+        });
+        assert_write_errors_are_returned(write_page_end);
+    }
+
+    /// A `RemovedNavigationEntry` is a deleted item in the navigation after its anchor module, or before all modules without an anchor.
+    #[test]
+    fn removed_modules_are_deleted_items_after_their_anchor() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let package = index.find_module("demo").unwrap();
+        let tokens = index.find_module("demo.tokens").unwrap();
+        let changes = NavigationChanges {
+            range: "HEAD".to_owned(),
+            module_changes: HashMap::new(),
+            removed: vec![
+                RemovedNavigationEntry {
+                    package,
+                    anchor: Some(tokens),
+                    name: "old",
+                    path: "demo.old",
+                },
+                RemovedNavigationEntry {
+                    package,
+                    anchor: None,
+                    name: "first",
+                    path: "demo.first",
+                },
+            ],
+            current_removed: Some("demo.old"),
+        };
+        let mut output = String::new();
+        write_navigation(&mut output, index, None, Some(&changes)).unwrap();
+        assert!(
+            output
+                .contains("<ul><li class=\"removed\"><a href=\"/demo.first\"><del>first</del></a>"),
+            "{output}"
+        );
+        assert!(
+            output.contains("</a></li><li class=\"removed\"><a href=\"/demo.old\" class=\"current\" aria-current=\"page\"><del>old</del></a><span class=\"scm\" title=\"Deleted\">D</span></li>"),
+            "{output}"
+        );
+        assert!(
+            output.contains("<span class=\"toggle-current\"><code>old</code></span>"),
+            "{output}"
         );
     }
 }

@@ -161,6 +161,25 @@ fn sibling_posters_match_the_snapshots() {
 }
 
 #[test]
+fn rust_posters_and_violations_match_the_snapshots() {
+    let directory = copy_fixture("rust");
+    for module in ["shapes", "shapes.geometry"] {
+        let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(&format!("rust/{module}.md"), &read_stdout(&output));
+    }
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("rust/check.txt", &read_stdout(&output));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--coverage", "coverage.json"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("rust/check-coverage.txt", &read_stdout(&output));
+}
+
+#[test]
 fn check_reports_the_summary_docstring_order_and_import_rules() {
     let directory = copy_fixture("rules");
     let output = run_presmod(directory.path(), &["-q", "check"]);

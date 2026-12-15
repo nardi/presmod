@@ -9,8 +9,8 @@
 
 use std::fmt::{self, Write};
 
-use crate::diff::{DiffLine, create_line_diff};
 use crate::git::RevisionRange;
+use crate::line_diff::{DiffLine, create_line_diff};
 use crate::poster_comparison::{
     BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock, TokenRun,
     compare_posters, compare_tokens, fold_unchanged_blocks, measure_heading_level, split_heading,
@@ -503,6 +503,7 @@ pub fn write_diff_markdown<W: Write>(
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the markdown diff marks changed blocks and writes module pages.
     use super::*;
     use crate::testing::assert_write_errors_are_returned;
 
@@ -527,6 +528,7 @@ mod tests {
         changed[0].text.clone()
     }
 
+    /// Deleted text gets `~~` markup, and an inserted code block becomes a `diff` block.
     #[test]
     fn deleted_and_inserted_blocks_get_markup() {
         let quote = create_quote(
@@ -539,6 +541,7 @@ mod tests {
         assert_eq!(quote, expected);
     }
 
+    /// An inserted note keeps its first line outside the `<ins>` markup.
     #[test]
     fn a_note_keeps_its_first_line() {
         let quote = create_quote(
@@ -550,12 +553,14 @@ mod tests {
         assert_eq!(quote, expected);
     }
 
+    /// An inserted paragraph is joined onto one line and marked as a whole.
     #[test]
     fn a_paragraph_is_joined_and_marked_whole() {
         let quote = create_quote("Kept.\n\n- item", "Kept.\n\nTwo\nlines.");
         assert_eq!(quote, "> - ~~item~~\n>\n> <ins>Two lines.</ins>");
     }
 
+    /// Display math gets no markup, so a changed formula is written as a deleted and an inserted block.
     #[test]
     fn display_math_has_no_markup() {
         let quote = create_quote("Kept.\n\n$$\na\n$$", "Kept.\n\n$$\nb\n$$");
@@ -564,6 +569,7 @@ mod tests {
         assert_eq!(quote, "> $$ x $$");
     }
 
+    /// Similar paragraphs and headings mark only the changed tokens, and keep the new demonstration number.
     #[test]
     fn similar_blocks_mark_the_changed_tokens() {
         let quote = create_quote(
@@ -575,6 +581,7 @@ mod tests {
         assert_eq!(quote, expected);
     }
 
+    /// Changes in white space alone have no markup.
     #[test]
     fn white_space_changes_have_no_markup() {
         assert_eq!(mark_changed_tokens("a  b", "a b"), "a b");
@@ -582,6 +589,7 @@ mod tests {
         assert_eq!(mark_changed_tokens("a", "a b"), "a <ins>b</ins>");
     }
 
+    /// Similar code blocks at the same position become one `diff` block that keeps the unchanged lines.
     #[test]
     fn similar_code_blocks_are_a_line_diff_in_place() {
         let quote = create_quote(
@@ -594,12 +602,14 @@ mod tests {
         assert_eq!(quote, expected);
     }
 
+    /// A code fence has more backticks than the longest backtick run in the code.
     #[test]
     fn a_fence_is_longer_than_each_backtick_run() {
         let quote = create_quote("Kept.", "Kept.\n\n````python\nx = \"```\"\n````");
         assert_eq!(quote, "> ````diff\n> +x = \"```\"\n> ````");
     }
 
+    /// An unchanged block ends a blockquote, so each run of changed blocks is its own quote.
     #[test]
     fn unchanged_blocks_end_a_quote() {
         let blocks = create_body_blocks("A.\n\nB.\n\nC.", "A.\n\nX.\n\nC.\n\nD.");
@@ -616,6 +626,7 @@ mod tests {
         assert_eq!(texts, expected);
     }
 
+    /// A module page states whether the module was added, removed or moved, before the poster.
     #[test]
     fn the_page_states_an_added_removed_or_moved_module() {
         let poster = format!("{HEADER}Text.\n");
@@ -644,6 +655,7 @@ mod tests {
         }
     }
 
+    /// With a context of one, a module page folds the unchanged blocks that are not next to a change.
     #[test]
     fn unchanged_blocks_are_folded_after_the_header() {
         let old = "## Section\n\nOne.\n\nTwo.\n\nThree.\n\nOld.\n";
@@ -662,6 +674,7 @@ mod tests {
         assert_eq!(page, expected);
     }
 
+    /// `write_diff_markdown` returns write errors, and writes a no-change line when no poster changed.
     #[test]
     fn write_errors_are_returned() {
         let range = RevisionRange::parse(Some("HEAD..HEAD"));

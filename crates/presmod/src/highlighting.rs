@@ -1,9 +1,11 @@
-//! Contains `write_highlighted_python`, which writes Python code as HTML with a `span`
-//! element for each token, and `write_escaped_html`.
+//! Contains `write_highlighted_code`, which writes code as HTML with a `span` element for
+//! each token, with the highlighter for the language of the code block, and
+//! `write_escaped_html`.
 //!
 //! The pages highlight the code on the server, so that they need no highlighting
-//! library. The token kinds come from the Ruff lexer, and the class names are the short
-//! token names that Pygments uses, so that a Pygments stylesheet also applies.
+//! library. The Python tokens come from the Ruff lexer, and the Rust tokens come from the
+//! lexer in `ra_ap_rustc_lexer`. The class names are the short token names that Pygments
+//! uses for each language, so that a Pygments stylesheet also applies.
 //!
 //! A name gets the class for its kind, such as a module or a class, when the code block
 //! defines or imports it, or when `NameKinds` for the poster contains it.
@@ -11,9 +13,27 @@
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
+use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind as RustTokenKind, tokenize};
 use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextSize};
+
+use crate::language::Language;
+
+/// Writes `code` as HTML, with the highlighter for the language whose code fence tag is
+/// `tag`. Code with a tag that no language uses is written as escaped text.
+pub fn write_highlighted_code<W: Write>(
+    output: &mut W,
+    tag: &str,
+    code: &str,
+    names: &NameKinds,
+) -> fmt::Result {
+    match Language::from_code_fence_tag(tag) {
+        Some(Language::Python) => write_highlighted_python(output, code, names),
+        Some(Language::Rust) => write_highlighted_rust(output, code, names),
+        None => write_escaped_html(output, code),
+    }
+}
 
 /// Writes text with the characters `&`, `<`, `>`, `"` and `'` replaced by HTML entities.
 pub fn write_escaped_html<W: Write>(output: &mut W, text: &str) -> fmt::Result {
@@ -314,7 +334,7 @@ fn collect_local_name_kinds(code: &str, tokens: &[Token]) -> NameKinds {
 /// `names` contains the kinds for the names that the code uses without a definition or
 /// an import. The code does not need to be valid Python. The lexer continues after an
 /// error, so a signature without a body is also highlighted.
-pub fn write_highlighted_python<W: Write>(
+fn write_highlighted_python<W: Write>(
     output: &mut W,
     code: &str,
     names: &NameKinds,
@@ -389,8 +409,183 @@ pub fn write_highlighted_python<W: Write>(
     write_escaped_html(output, &code[usize::from(position)..])
 }
 
+/// The keywords that Rust reserves, except those with their own class.
+const RUST_KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "continue", "crate", "dyn", "else", "extern", "for", "if",
+    "in", "loop", "match", "move", "pub", "ref", "return", "super", "unsafe", "where", "while",
+    "yield",
+];
+
+/// The keywords that start a declaration.
+const RUST_DECLARATION_KEYWORDS: &[&str] = &[
+    "const", "enum", "fn", "impl", "let", "mod", "mut", "static", "struct", "trait", "type",
+    "union",
+];
+
+/// The primitive types of Rust.
+const RUST_PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "str", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
+/// Returns the Pygments class for a Rust token that is not a name, or `None` for a token
+/// that has no class.
+fn select_rust_token_class(kind: RustTokenKind) -> Option<&'static str> {
+    match kind {
+        RustTokenKind::LineComment { .. } => Some("c1"),
+        RustTokenKind::BlockComment { .. } => Some("cm"),
+        RustTokenKind::Literal { kind, .. } => Some(match kind {
+            LiteralKind::Int { .. } => "mi",
+            LiteralKind::Float { .. } => "mf",
+            LiteralKind::Char { .. } | LiteralKind::Byte { .. } => "sc",
+            _ => "s",
+        }),
+        RustTokenKind::Lifetime { .. }
+        | RustTokenKind::RawLifetime
+        | RustTokenKind::UnknownPrefixLifetime => Some("nl"),
+        RustTokenKind::OpenParen
+        | RustTokenKind::CloseParen
+        | RustTokenKind::OpenBrace
+        | RustTokenKind::CloseBrace
+        | RustTokenKind::OpenBracket
+        | RustTokenKind::CloseBracket
+        | RustTokenKind::Semi
+        | RustTokenKind::Comma
+        | RustTokenKind::Dot => Some("p"),
+        RustTokenKind::At
+        | RustTokenKind::Pound
+        | RustTokenKind::Tilde
+        | RustTokenKind::Question
+        | RustTokenKind::Colon
+        | RustTokenKind::Dollar
+        | RustTokenKind::Eq
+        | RustTokenKind::Bang
+        | RustTokenKind::Lt
+        | RustTokenKind::Gt
+        | RustTokenKind::Minus
+        | RustTokenKind::And
+        | RustTokenKind::Or
+        | RustTokenKind::Plus
+        | RustTokenKind::Star
+        | RustTokenKind::Slash
+        | RustTokenKind::Caret
+        | RustTokenKind::Percent => Some("o"),
+        _ => None,
+    }
+}
+
+/// Returns the Pygments class for a Rust word.
+///
+/// `following` is the text after the word, and `previous_word` is the last keyword or name
+/// that sets the class of the next name.
+fn select_rust_word_class(
+    word: &str,
+    following: &str,
+    previous_word: &str,
+    names: &NameKinds,
+) -> &'static str {
+    let following = following.trim_start_matches([' ', '\t']);
+    let is_macro = following.starts_with('!') && !following.starts_with("!=");
+    if matches!(word, "true" | "false") {
+        "kc"
+    } else if word == "use" {
+        "kn"
+    } else if RUST_DECLARATION_KEYWORDS.contains(&word) {
+        "kd"
+    } else if RUST_KEYWORDS.contains(&word) {
+        "k"
+    } else if RUST_PRIMITIVE_TYPES.contains(&word) {
+        "kt"
+    } else if word == "self" || word == "Self" {
+        "bp"
+    } else if is_macro || previous_word == "fn" {
+        "nf"
+    } else if matches!(
+        previous_word,
+        "struct" | "enum" | "trait" | "union" | "type"
+    ) {
+        "nc"
+    } else if let Some(kind) = names.get(word) {
+        kind.class()
+    } else if word.starts_with(char::is_uppercase) {
+        "nc"
+    } else if following.starts_with('(') {
+        "nf"
+    } else {
+        "n"
+    }
+}
+
+/// Writes Rust code as HTML, with a `span` element and a Pygments class for each token.
+///
+/// `names` contains the kinds for the names that the poster defines. The code does not need
+/// to be valid Rust, so a signature without a body is also highlighted. The highlighter
+/// reads tokens only. It does not parse the code, so it classifies a name by the token
+/// before and after it. An attribute is one token for the highlighter, from the `#` to
+/// the `]` that closes it.
+fn write_highlighted_rust<W: Write>(output: &mut W, code: &str, names: &NameKinds) -> fmt::Result {
+    let mut position = 0;
+    // The last keyword or name that sets the class of the next name.
+    let mut previous_word = "";
+    let mut tokens = tokenize(code, FrontmatterAllowed::No);
+    while let Some(token) = tokens.next() {
+        let mut end = position + token.len as usize;
+        let is_word = matches!(
+            token.kind,
+            RustTokenKind::Ident
+                | RustTokenKind::RawIdent
+                | RustTokenKind::ForcedKeywordIdent
+                | RustTokenKind::UnknownPrefix
+        );
+        let class = if is_word {
+            let word = &code[position..end];
+            let class = select_rust_word_class(word, &code[end..], previous_word, names);
+            previous_word = word;
+            Some(class)
+        } else if token.kind == RustTokenKind::Pound
+            && (code[position..].starts_with("#[") || code[position..].starts_with("#!["))
+        {
+            // Consumes the tokens up to the bracket that closes the attribute. A bracket
+            // in a string or a comment is not a token of its own, so it does not count.
+            let mut depth = 0;
+            for inner in tokens.by_ref() {
+                end += inner.len as usize;
+                match inner.kind {
+                    RustTokenKind::OpenBracket => depth += 1,
+                    RustTokenKind::CloseBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some("nd")
+        } else {
+            select_rust_token_class(token.kind)
+        };
+        // Whitespace keeps the previous word, so `struct Name` still sees `struct`.
+        if !is_word && token.kind != RustTokenKind::Whitespace {
+            previous_word = "";
+        }
+        let text = &code[position..end];
+        match class {
+            Some(class) => {
+                write!(output, "<span class=\"{class}\">")?;
+                write_escaped_html(output, text)?;
+                output.write_str("</span>")?;
+            }
+            None => write_escaped_html(output, text)?,
+        }
+        position = end;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    //! Shows how the Python highlighter writes escaped HTML with classed spans.
     use super::*;
     use crate::testing::assert_write_errors_are_returned;
 
@@ -402,6 +597,7 @@ mod tests {
         output
     }
 
+    /// `write_escaped_html` replaces the characters `<`, `>`, `&`, `"` and `'` with HTML entities.
     #[test]
     fn escaped_html_replaces_the_special_characters() {
         let mut output = String::new();
@@ -412,6 +608,23 @@ mod tests {
         );
     }
 
+    /// `write_highlighted_code` selects the highlighter from the code fence tag, and writes
+    /// code with an unknown tag as escaped text.
+    #[test]
+    fn code_fence_tags_select_the_highlighter() {
+        let names = NameKinds::default();
+        let mut outputs = Vec::new();
+        for tag in ["python", "rust", "text"] {
+            let mut output = String::new();
+            write_highlighted_code(&mut output, tag, "fn f() -> u8", &names).unwrap();
+            outputs.push(output);
+        }
+        assert!(outputs[0].contains("<span class=\"n\">fn</span>"));
+        assert!(outputs[1].contains("<span class=\"kd\">fn</span>"));
+        assert_eq!(outputs[2], "fn f() -&gt; u8");
+    }
+
+    /// A function signature without a body gets classes for its keyword, name, and annotations.
     #[test]
     fn a_signature_without_body_is_highlighted() {
         assert_eq!(
@@ -422,6 +635,7 @@ mod tests {
         );
     }
 
+    /// Names get their class from the token before them, such as `from`, `@`, or `class`.
     #[test]
     fn names_have_roles_from_the_token_before_them() {
         let output = highlight(
@@ -442,6 +656,7 @@ mod tests {
         }
     }
 
+    /// Calls get name classes, and `lambda` and `class` get keyword classes.
     #[test]
     fn calls_and_declarations_have_classes() {
         let output = highlight("g = lambda x: len(x) + h(x)\nclass C(B): pass\n");
@@ -456,6 +671,7 @@ mod tests {
         }
     }
 
+    /// Names get the class of their kind, from the name table, the definitions, and the imports.
     #[test]
     fn names_have_the_kinds_from_definitions_and_imports() {
         let mut names = NameKinds::default();
@@ -482,6 +698,7 @@ mod tests {
         }
     }
 
+    /// F-strings, numbers, and the `and` operator get their classes.
     #[test]
     fn f_strings_and_numbers_have_classes() {
         let output = highlight("f\"{a}\" + 2 and not b");
@@ -490,8 +707,127 @@ mod tests {
         assert!(output.contains("<span class=\"ow\">and</span>"));
     }
 
+    /// Text after the last token is written without a class.
     #[test]
     fn text_after_the_last_token_is_kept() {
         assert_eq!(highlight("x\n\n"), "<span class=\"n\">x</span>\n\n");
+    }
+
+    /// Returns the HTML that `write_highlighted_rust` writes for `code`.
+    fn highlight_rust(code: &str) -> String {
+        let mut output = String::new();
+        let names = NameKinds::default();
+        write_highlighted_rust(&mut output, code, &names).unwrap();
+        assert_write_errors_are_returned(|output| write_highlighted_rust(output, code, &names));
+        output
+    }
+
+    /// A function declaration has a keyword, a function name, types and punctuation.
+    #[test]
+    fn rust_declarations_have_classes_for_keywords_names_and_types() {
+        assert_eq!(
+            highlight_rust("pub fn area(side: f64) -> Square {\n    Square::new(side)\n}"),
+            "<span class=\"k\">pub</span> <span class=\"kd\">fn</span> <span class=\"nf\">area</span><span class=\"p\">(</span><span class=\"n\">side</span><span class=\"o\">:</span> <span class=\"kt\">f64</span><span class=\"p\">)</span> <span class=\"o\">-</span><span class=\"o\">&gt;</span> <span class=\"nc\">Square</span> <span class=\"p\">{</span>\n    <span class=\"nc\">Square</span><span class=\"o\">:</span><span class=\"o\">:</span><span class=\"nf\">new</span><span class=\"p\">(</span><span class=\"n\">side</span><span class=\"p\">)</span>\n<span class=\"p\">}</span>"
+        );
+    }
+
+    /// Comments, attributes, strings, characters and lifetimes have their own classes.
+    #[test]
+    fn rust_literals_comments_and_attributes_have_classes() {
+        let html = highlight_rust(
+            "#[test] // line\n/* a /* nested */ b */ \"a\\\"b\" r#\"raw \"x\"\"# b\"bytes\" 'c' '\\n' &'a str 12 3.5 1.max",
+        );
+        assert!(html.contains("<span class=\"nd\">#[test]</span>"), "{html}");
+        assert!(html.contains("<span class=\"c1\">// line</span>"), "{html}");
+        assert!(
+            html.contains("<span class=\"cm\">/* a /* nested */ b */</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"s\">&quot;a\\&quot;b&quot;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"s\">r#&quot;raw &quot;x&quot;&quot;#</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"s\">b&quot;bytes&quot;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"sc\">&#x27;c&#x27;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"sc\">&#x27;\\n&#x27;</span>"),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"nl\">&#x27;a</span>"), "{html}");
+        assert!(html.contains("<span class=\"mi\">12</span>"), "{html}");
+        assert!(html.contains("<span class=\"mf\">3.5</span>"), "{html}");
+    }
+
+    /// Macros, `self`, booleans, `use` and declared type names have their own classes.
+    #[test]
+    fn rust_macros_and_special_names_have_classes() {
+        let html = highlight_rust("use a::b;\nstruct Point;\nassert_eq!(self, true);\nx != y");
+        assert!(html.contains("<span class=\"kn\">use</span>"), "{html}");
+        assert!(html.contains("<span class=\"nc\">Point</span>"), "{html}");
+        assert!(
+            html.contains("<span class=\"nf\">assert_eq</span>"),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"bp\">self</span>"), "{html}");
+        assert!(html.contains("<span class=\"kc\">true</span>"), "{html}");
+        assert!(html.contains("<span class=\"n\">x</span>"), "{html}");
+    }
+
+    /// A name after `struct`, `enum`, `trait`, `union` or `type` is a class even in lower case.
+    #[test]
+    fn rust_declared_type_names_are_classes() {
+        let html = highlight_rust("struct point;\nenum shape {}\ntype alias = u8;");
+        for name in ["point", "shape", "alias"] {
+            assert!(
+                html.contains(&format!("<span class=\"nc\">{name}</span>")),
+                "{html}"
+            );
+        }
+    }
+
+    /// An attribute can contain nested brackets.
+    #[test]
+    fn rust_attributes_can_contain_brackets() {
+        let html = highlight_rust("#[doc = include!(a[0])] x");
+        assert!(
+            html.contains("<span class=\"nd\">#[doc = include!(a[0])]</span>"),
+            "{html}"
+        );
+    }
+
+    /// A name that the poster defines has the class of its kind.
+    #[test]
+    fn rust_names_from_the_poster_have_their_kind() {
+        let mut names = NameKinds::default();
+        names.insert("tokenize", NameKind::Function);
+        let mut output = String::new();
+        write_highlighted_rust(&mut output, "tokenize", &names).unwrap();
+        assert_eq!(output, "<span class=\"nf\">tokenize</span>");
+    }
+
+    /// Unterminated comments, strings, attributes and quotes extend to the end of the text.
+    #[test]
+    fn unterminated_rust_tokens_extend_to_the_end() {
+        for code in [
+            "/* open", "\"open", "r#\"open", "#[open", "'", "'\\", "#![open",
+        ] {
+            let html = highlight_rust(code);
+            assert!(html.starts_with("<span"), "{code}: {html}");
+        }
+        assert_eq!(
+            highlight_rust("é ü"),
+            "<span class=\"n\">é</span> <span class=\"n\">ü</span>"
+        );
+        assert_eq!(highlight_rust("\u{2603}"), "\u{2603}");
     }
 }

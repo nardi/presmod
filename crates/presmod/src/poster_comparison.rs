@@ -488,8 +488,10 @@ pub fn fold_unchanged_blocks(blocks: &[FoldableBlock], context: usize) -> Vec<Fo
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the comparison splits, compares and folds poster markdown.
     use super::*;
 
+    /// `split_markdown_blocks` gives each top-level block its text and a kind, such as heading or code block.
     #[test]
     fn blocks_have_their_kinds() {
         let markdown = "# Title {#title}\n\nSome *text* `c`.\n\n```python\nx = 1\n```\n\n- item\n\n---\n\n    indented\n";
@@ -516,6 +518,7 @@ mod tests {
         assert_eq!(blocks[4].text, "---");
     }
 
+    /// `create_comparison_text` removes demonstration numbers from headings and demonstration links, and keeps other numbers.
     #[test]
     fn comparison_texts_omit_the_demonstration_numbers() {
         let compare =
@@ -542,6 +545,7 @@ mod tests {
         assert_eq!(compare("Plain [1](#a)", paragraph), "Plain [1](#a)");
     }
 
+    /// `split_markdown_tokens` keeps code spans, math, links and HTML tags as one token each.
     #[test]
     fn tokens_keep_spans_together() {
         let text = "a `b c` $x y$ $$z$$ [l m](u) <br> \\* word_2, `open [open $";
@@ -577,6 +581,7 @@ mod tests {
             .collect()
     }
 
+    /// Blocks in only one poster become inserted or deleted runs, and shared blocks become unchanged runs.
     #[test]
     fn unchanged_inserted_and_deleted_blocks_are_runs() {
         assert_eq!(compare("A.\n\nB.\n", "A.\n\nB.\n"), ["=A.", "=B."]);
@@ -588,6 +593,7 @@ mod tests {
         );
     }
 
+    /// A renumbered demonstration stays unchanged in `compare_posters`.
     #[test]
     fn renumbered_demonstrations_are_unchanged() {
         let old = "### 1. Title {#a}\n\nDemonstrated in: [1](#a)\n";
@@ -598,6 +604,7 @@ mod tests {
         );
     }
 
+    /// Similar code blocks form one line diff, and dissimilar code blocks form a deleted and an inserted block.
     #[test]
     fn similar_code_blocks_are_line_diffs() {
         let old = "```python\nx = 1\ny = 2\n```\n";
@@ -610,6 +617,7 @@ mod tests {
         assert_eq!(different, ["-```\nabc\n```", "+```\nxyz\n```"]);
     }
 
+    /// Two paragraphs without emphasis, or two headings of one level, at the same position form a word diff.
     #[test]
     fn paired_prose_blocks_are_word_diffs() {
         assert_eq!(
@@ -622,6 +630,7 @@ mod tests {
         );
     }
 
+    /// `compare_posters` returns the header from the new poster as an unchanged run.
     #[test]
     fn the_header_comes_from_the_new_poster() {
         let runs = compare_posters("# `a`\n\n`a`\n", "# `b`\n\n`b`\n");
@@ -630,6 +639,7 @@ mod tests {
         assert_eq!(runs.len(), 2);
     }
 
+    /// `compare_tokens` puts each replaced stretch into one `TokenRun::Replaced` run.
     #[test]
     fn replaced_tokens_form_one_run() {
         assert_eq!(
@@ -681,6 +691,7 @@ mod tests {
             .collect()
     }
 
+    /// `fold_unchanged_blocks` folds unchanged blocks far from a change, but keeps single blocks in place.
     #[test]
     fn unchanged_blocks_far_from_a_change_are_folded() {
         // A change at the start, in the middle and at the end of the page.
@@ -693,9 +704,33 @@ mod tests {
         assert_eq!(fold_layout("....", 3), "[4]");
     }
 
+    /// The nearest heading of each level above a change stays on the page.
     #[test]
     fn the_enclosing_headings_of_a_change_stay() {
         assert_eq!(fold_layout("2..3..3....c..", 1), "2[5]3[3].c..");
         assert_eq!(fold_layout("2..2...3..c", 0), "[3]2[3]3[2]c");
+    }
+
+    /// A heading splits into its prefix with the demonstration number, its content and its attribute.
+    #[test]
+    fn headings_split_into_prefix_content_and_attribute() {
+        assert_eq!(
+            split_heading("### 1.2. Title {#name}"),
+            ("### 1.2. ", "Title", " {#name}")
+        );
+        assert_eq!(
+            split_heading("## 2025 results"),
+            ("## ", "2025 results", "")
+        );
+        assert_eq!(split_heading("# `m`"), ("# ", "`m`", ""));
+        assert_eq!(split_heading("# a {b"), ("# ", "a {b", ""));
+    }
+
+    /// The level of a heading is the number of `#` characters at its start.
+    #[test]
+    fn heading_levels_count_the_number_signs() {
+        assert_eq!(measure_heading_level("# Title"), 1);
+        assert_eq!(measure_heading_level("### 1.2. Title"), 3);
+        assert_eq!(measure_heading_level("Title #"), 0);
     }
 }
