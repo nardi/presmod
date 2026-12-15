@@ -175,6 +175,7 @@ The release workflow starts when the release is published. It compares the tag w
 versions and stops when they differ. It then builds these packages:
 
 - A wheel for each platform and a source distribution, which it publishes on PyPI.
+- The crate, which it publishes on crates.io.
 - An archive with the binary for each platform and the file `SHA256SUMS`, which it
   uploads to the GitHub release.
 - An extension package for each VS Code platform, with the binary for that platform, and
@@ -189,6 +190,10 @@ The workflow needs this configuration in the repository and in the package regis
 
 - A trusted publisher on PyPI for the project `presmod`, with the workflow `release.yml`
   and the environment `pypi`. The repository has an environment with the same name.
+- A trusted publisher on crates.io for the crate `presmod`, with the workflow
+  `release.yml` and the environment `crates-io`. The repository has an environment with
+  the same name. crates.io accepts trusted publishing only for a crate that exists, so
+  the first version is published by hand with `cargo publish -p presmod`.
 - A trusted publishing policy for the publisher `nardi` on the Visual Studio
   Marketplace, with the repository owner `nardi`, the repository `presmod`, the workflow
   `release.yml` and no environment.

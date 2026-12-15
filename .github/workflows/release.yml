@@ -242,6 +242,22 @@ jobs:
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
+  crates-io:
+    if: github.event_name == 'release'
+    needs: [binaries, sdist]
+    runs-on: ubuntu-latest
+    # crates.io accepts the upload through trusted publishing for this environment.
+    environment: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - *checkout
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --locked -p presmod
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
   marketplaces:
     if: github.event_name == 'release'
     # The universal extension package downloads the binary from the release, so the
