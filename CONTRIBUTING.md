@@ -11,6 +11,7 @@ commands.
 | `crates/presmod/` | The Rust crate, with the library and the `presmod` binary. |
 | `crates/presmod/src/language.rs` | The `Language` enum, with a variant for each supported language. |
 | `crates/presmod/src/python/`, `crates/presmod/src/rust/` | The frontend packages, which read the files of one language. |
+| `crates/presmod/src/cython.rs` | The scanner for the Cython declarations in `.pyx` and `.pxd` files, which the Python frontend merges into the module summaries. |
 | `crates/presmod/tests/` | The integration tests, which run the binary on the projects in `tests/fixtures/` and `examples/` and compare the output with `tests/snapshots/`. |
 | `crates/presmod/benches/targets.rs` | The benchmark for the performance targets. |
 | `examples/` | The example project from the README in each language, with a patch for the poster changes. |
