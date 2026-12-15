@@ -1,0 +1,1 @@
+src/cydemo/sloppy.pyx:1: error[PM002] The module has no `__all__`.

@@ -146,7 +146,10 @@ pub enum FileRole<'p> {
 #[cfg(test)]
 mod tests {
     //! Shows how the names in `__all__` are read.
-    use super::{AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
+    use super::{
+        AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary,
+        merge_companion_summary,
+    };
     use crate::language::Language;
 
     /// A companion summary fills the docstring, the `__all__` names, the definitions and

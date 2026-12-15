@@ -191,6 +191,38 @@ fn rust_posters_and_violations_match_the_snapshots() {
     assert_snapshot("rust/check-coverage.txt", &read_stdout(&output));
 }
 
+#[test]
+fn cython_posters_and_violations_match_the_snapshots() {
+    let directory = copy_fixture("cython");
+    for module in ["cydemo._native", "cydemo.sloppy"] {
+        let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(&format!("cython/{module}.md"), &read_stdout(&output));
+    }
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("cython/check.txt", &read_stdout(&output));
+    // A `.pxd` path on the command line checks the logical module, and a non-source path
+    // is reported as skipped.
+    let output = run_presmod(
+        directory.path(),
+        &["--no-cache", "check", "src/cydemo/_native.pxd"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        read_stderr(&output).contains("Checked 1 file"),
+        "{}",
+        read_stderr(&output)
+    );
+    let output = run_presmod(directory.path(), &["--no-cache", "check", "pyproject.toml"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        read_stderr(&output).contains("Skipped 1 selected path"),
+        "{}",
+        read_stderr(&output)
+    );
+}
+
 /// Copies the Python fixture `rules` and the Rust fixture `rust` into one directory, and
 /// adds a `presmod` table to `pyproject.toml` if `python_table` is true.
 fn copy_mixed_fixture(python_table: bool) -> TempDir {
