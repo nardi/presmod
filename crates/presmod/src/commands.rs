@@ -253,7 +253,14 @@ where
             layout
                 .source_modules
                 .iter()
-                .map(|module| module.file.path.as_str())
+                .flat_map(|module| {
+                    std::iter::once(module.file.path.as_str()).chain(
+                        module
+                            .companions
+                            .iter()
+                            .map(|companion| companion.path.as_str()),
+                    )
+                })
                 .chain(layout.test_files.iter().map(|file| file.path.as_str()))
                 .filter(|path| is_checked(&loaded.project, selection, path))
                 .count()
@@ -285,6 +292,33 @@ where
         .filter(|violation| violation.severity == Severity::Error)
         .count();
     let file_noun = if file_count == 1 { "file" } else { "files" };
+    // A selected path that matches no source file was skipped, for example a file with
+    // an extension that no language reads. The note keeps a silent pass visible in CI.
+    let skipped_count: usize = loaded_projects
+        .iter()
+        .zip(&checked_projects)
+        .map(|(loaded, (selection, _))| match selection {
+            CheckSelection::Paths(paths) => paths
+                .iter()
+                .filter(|path| {
+                    !loaded.files.iter().any(|file| {
+                        file.path == **path || file.path.starts_with(&format!("{path}/"))
+                    })
+                })
+                .count(),
+            CheckSelection::All => 0,
+        })
+        .sum();
+    if skipped_count > 0 {
+        let (skipped_noun, verb) = if skipped_count == 1 {
+            ("path", "matches")
+        } else {
+            ("paths", "match")
+        };
+        let _ = status.write_warning(format_args!(
+            "Skipped {skipped_count} selected {skipped_noun} that {verb} no source files."
+        ));
+    }
     // The status lines are optional output, so an error that writes them is ignored.
     let _ = status.write_status(
         "Checked",

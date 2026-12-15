@@ -134,10 +134,14 @@ pub fn load_memory_project(files: &[(&str, &str)]) -> Project {
         .map_or("", |(_, text)| *text);
     let settings =
         parse_language_settings(language, PathBuf::from("/project"), project_file).unwrap();
-    let extension = format!(".{}", language.source_extension());
+    let extensions: Vec<String> = language
+        .source_extensions()
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .collect();
     let mut project_files: Vec<ProjectFile> = files
         .iter()
-        .filter(|(path, _)| path.ends_with(&extension))
+        .filter(|(path, _)| extensions.iter().any(|extension| path.ends_with(extension)))
         .map(|(path, text)| ProjectFile {
             path: (*path).to_owned(),
             size: text.len() as u64,

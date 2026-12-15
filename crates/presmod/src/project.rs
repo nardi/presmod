@@ -18,7 +18,7 @@ use crate::language::Language;
 use crate::layout::{LayoutError, ProjectFile};
 use crate::settings::Settings;
 use crate::sources::{FileId, SourceFile, SourceStore};
-use crate::summaries::{FileRole, FileSummary};
+use crate::summaries::{FileRole, FileSummary, merge_companion_summary};
 
 /// The source of the file content for a project.
 pub trait FileReader {
@@ -102,6 +102,8 @@ pub struct Project {
     pub sources: SourceStore,
     /// The parsed file for each source module, if it is parsed.
     module_sources: Vec<Option<FileId>>,
+    /// The parsed companion files for each source module, if they are parsed.
+    companion_sources: Vec<Vec<FileId>>,
     /// The parsed file for each test file, if it is parsed.
     test_sources: Vec<Option<FileId>>,
 }
@@ -120,6 +122,7 @@ impl Project {
         let layout = discover_layout(&settings, files).map_err(ProjectError::Layout)?;
         let mut sources = SourceStore::new(settings.language);
         let mut module_sources = Vec::with_capacity(layout.source_modules.len());
+        let mut companion_sources = Vec::with_capacity(layout.source_modules.len());
         let mut module_summaries = Vec::with_capacity(layout.source_modules.len());
         for module in &layout.source_modules {
             let package = if module.is_package {
@@ -136,10 +139,20 @@ impl Project {
                     module_path: &module.module_path,
                 },
             };
-            let (summary, file) =
+            let (mut summary, file) =
                 summarize_project_file(&module.file, role, None, reader, cache, &mut sources)?;
+            let mut companions = Vec::with_capacity(module.companions.len());
+            for companion in &module.companions {
+                let (companion_summary, companion_file) =
+                    summarize_project_file(companion, role, None, reader, cache, &mut sources)?;
+                merge_companion_summary(&mut summary, &companion.path, companion_summary);
+                if let Some(companion_file) = companion_file {
+                    companions.push(companion_file);
+                }
+            }
             module_summaries.push(summary);
             module_sources.push(file);
+            companion_sources.push(companions);
         }
         let mut test_sources = Vec::with_capacity(layout.test_files.len());
         let mut test_summaries = Vec::with_capacity(layout.test_files.len());
@@ -165,11 +178,13 @@ impl Project {
             index: ProjectIndex::new(layout, module_summaries, test_summaries),
             sources,
             module_sources,
+            companion_sources,
             test_sources,
         })
     }
 
-    /// Parses the source module and the test file for a poster, if they are not parsed.
+    /// Parses the source module, its companions and the test file for a poster, if they
+    /// are not parsed.
     pub fn parse_module<R: FileReader>(
         &mut self,
         module: ModuleId,
@@ -179,6 +194,16 @@ impl Project {
             let path = self.index.module_file(module).to_owned();
             self.module_sources[module.index()] =
                 Some(parse_file(path, reader, &mut self.sources)?);
+        }
+        let companion_paths: Vec<String> = self.index.layout.source_modules[module.index()]
+            .companions
+            .iter()
+            .map(|companion| companion.path.clone())
+            .collect();
+        let parsed = &mut self.companion_sources[module.index()];
+        while parsed.len() < companion_paths.len() {
+            let path = companion_paths[parsed.len()].clone();
+            parsed.push(parse_file(path, reader, &mut self.sources)?);
         }
         if let Some(test_file) = self.index.test_file(module)
             && self.test_sources[test_file].is_none()
@@ -198,6 +223,15 @@ impl Project {
     /// Returns the parsed source module, if it is parsed.
     pub fn module_source(&self, module: ModuleId) -> Option<&SourceFile> {
         self.module_sources[module.index()].map(|file| self.sources.get(file))
+    }
+
+    /// Returns the parsed companion files of the source module, such as its `.pxd` and
+    /// `.pyi` files.
+    pub fn companion_sources(&self, module: ModuleId) -> Vec<&SourceFile> {
+        self.companion_sources[module.index()]
+            .iter()
+            .map(|file| self.sources.get(*file))
+            .collect()
     }
 
     /// Returns the parsed test file, if it is parsed.
@@ -286,6 +320,59 @@ mod tests {
     use crate::settings::parse_settings;
     use std::fs;
     use std::io;
+
+    /// A `.pyx` module with a `.pxd` companion gets the declarations of the companion in
+    /// its summary, and the companion satisfies `PMI001` through its declarations.
+    #[test]
+    fn a_pxd_companion_merges_into_the_module_summary() {
+        let project = load_memory_project(&[
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_native.pyx",
+                "cimport os\nfrom cydemo cimport sloppy\ncpdef int run(int x):\n    \"\"\"Runs.\"\"\"\n    return x\n",
+            ),
+            (
+                "src/cydemo/_native.pxd",
+                "cpdef int run(int x)\ncdef class Native:\n    pass\n",
+            ),
+            ("tests/test_native.py", "def test_run():\n    pass\n"),
+        ]);
+        let module = project.index.find_module("cydemo._native").unwrap();
+        let summary = &project.index.module(module).summary;
+        let mut names: Vec<&str> = summary
+            .all_items
+            .items()
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Native", "run"]);
+        let definition_names: Vec<&str> = summary
+            .definitions
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(definition_names.contains(&"run"));
+        assert!(definition_names.contains(&"Native"));
+        let imported: Vec<&str> = summary
+            .imports
+            .iter()
+            .map(|import| match &import.binding {
+                crate::imports::ImportBinding::Module { module, .. }
+                | crate::imports::ImportBinding::Name { module, .. }
+                | crate::imports::ImportBinding::Star { module } => module.as_str(),
+            })
+            .collect();
+        assert!(imported.contains(&"os"));
+        assert!(imported.contains(&"cydemo"));
+        let companions = project.companion_sources(module);
+        assert_eq!(companions.len(), 1);
+        assert_eq!(companions[0].path, "src/cydemo/_native.pxd");
+    }
 
     /// A project in memory has all of its files parsed.
     #[test]

@@ -45,6 +45,17 @@ pub(crate) fn resolve_relative_module(
     path
 }
 
+/// Returns the module that an import statement names in Cython pure Python mode.
+///
+/// In this mode, `from cython.cimports.pkg.mod import name` is a `cimport` of `pkg.mod`.
+/// Any other module path is returned unchanged.
+fn resolve_cython_cimports(module: String) -> String {
+    match module.strip_prefix("cython.cimports.") {
+        Some(imported) => imported.to_owned(),
+        None => module,
+    }
+}
+
 /// Returns whether an `if` test is `TYPE_CHECKING` or an attribute named `TYPE_CHECKING`.
 fn is_type_checking_test(test: &Expr) -> bool {
     match test {
@@ -92,11 +103,12 @@ fn collect_body_imports(
         match statement {
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    let module = alias.name.as_str().to_owned();
+                    let written = alias.name.as_str();
+                    let module = resolve_cython_cimports(written.to_owned());
                     let (bound_name, bound_module) = match &alias.asname {
                         Some(asname) => (asname.as_str().to_owned(), module.clone()),
                         None => {
-                            let first = module.split('.').next().unwrap_or_default().to_owned();
+                            let first = written.split('.').next().unwrap_or_default().to_owned();
                             (first.clone(), first)
                         }
                     };
@@ -108,11 +120,11 @@ fn collect_body_imports(
                 }
             }
             Stmt::ImportFrom(import) => {
-                let module = resolve_relative_module(
+                let module = resolve_cython_cimports(resolve_relative_module(
                     base,
                     import.level,
                     import.module.as_ref().map(|module| module.as_str()),
-                );
+                ));
                 for alias in &import.names {
                     let name = alias.name.as_str();
                     if name == "*" {
@@ -236,6 +248,46 @@ mod tests {
         assert_eq!(
             resolve_relative_module(RelativeImportBase::Package("demo"), 2, None),
             ""
+        );
+    }
+
+    /// A `cython.cimports` import in pure Python mode names the module that it imports.
+    #[test]
+    fn cython_cimports_name_the_imported_module() {
+        let found = imports(
+            "from cython.cimports.pkg.mod import f\nimport cython.cimports.pkg.mod as m\nimport cython.cimports.pkg.mod\nimport cython\nfrom cython import int\n",
+            RelativeImportBase::TestFile,
+        );
+        let bindings: Vec<ImportBinding> = found.into_iter().map(|import| import.binding).collect();
+        assert_eq!(
+            bindings,
+            [
+                ImportBinding::Name {
+                    module: "pkg.mod".to_owned(),
+                    name: "f".to_owned(),
+                    bound_name: "f".to_owned()
+                },
+                ImportBinding::Module {
+                    module: "pkg.mod".to_owned(),
+                    bound_name: "m".to_owned(),
+                    bound_module: "pkg.mod".to_owned()
+                },
+                ImportBinding::Module {
+                    module: "pkg.mod".to_owned(),
+                    bound_name: "cython".to_owned(),
+                    bound_module: "cython".to_owned()
+                },
+                ImportBinding::Module {
+                    module: "cython".to_owned(),
+                    bound_name: "cython".to_owned(),
+                    bound_module: "cython".to_owned()
+                },
+                ImportBinding::Name {
+                    module: "cython".to_owned(),
+                    name: "int".to_owned(),
+                    bound_name: "int".to_owned()
+                },
+            ]
         );
     }
 

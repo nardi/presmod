@@ -235,12 +235,13 @@ pub(crate) fn is_project_change(
         return false;
     }
     event.paths.iter().any(|path| {
-        let is_input = path
-            .extension()
-            .is_some_and(|extension| extension == language.source_extension())
-            || path
-                .file_name()
-                .is_some_and(|name| name == language.project_file_name());
+        let is_input = path.extension().is_some_and(|extension| {
+            language
+                .source_extensions()
+                .contains(&extension.to_str().unwrap_or_default())
+        }) || path
+            .file_name()
+            .is_some_and(|name| name == language.project_file_name());
         is_input && !path.starts_with(cache_directory)
     })
 }
