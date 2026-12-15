@@ -16,16 +16,21 @@ interface SourceLanguageProfile {
   id: SourceLanguage;
   /** The language name in messages. */
   name: string;
-  /** The extension of the source files. */
-  extension: string;
+  /** The extensions of the source files. */
+  extensions: string[];
   /** The file that marks a project root. */
   projectFileName: string;
 }
 
 /** The languages that `presmod` reads. */
 const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
-  { id: "python", name: "Python", extension: ".py", projectFileName: "pyproject.toml" },
-  { id: "rust", name: "Rust", extension: ".rs", projectFileName: "Cargo.toml" },
+  {
+    id: "python",
+    name: "Python",
+    extensions: [".py", ".pyx", ".pxd", ".pyi"],
+    projectFileName: "pyproject.toml",
+  },
+  { id: "rust", name: "Rust", extensions: [".rs"], projectFileName: "Cargo.toml" },
 ];
 
 /** The language ids of the source files that `presmod` reads. */
@@ -46,7 +51,9 @@ export function isSourceLanguage(languageId: string): boolean {
 
 /** Returns the language of the source file `filePath` from its extension, or `undefined`. */
 export function findSourceLanguage(filePath: string): SourceLanguage | undefined {
-  return SOURCE_LANGUAGES.find((language) => filePath.endsWith(language.extension))?.id;
+  return SOURCE_LANGUAGES.find((language) =>
+    language.extensions.some((extension) => filePath.endsWith(extension)),
+  )?.id;
 }
 
 /** Returns whether `filePath` has the extension of a source file. */

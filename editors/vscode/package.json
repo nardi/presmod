@@ -20,6 +20,7 @@
   ],
   "activationEvents": [
     "onLanguage:python",
+    "onLanguage:cython",
     "onLanguage:rust",
     "workspaceContains:pyproject.toml",
     "workspaceContains:Cargo.toml"
