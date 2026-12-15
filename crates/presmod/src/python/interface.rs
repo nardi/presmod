@@ -652,7 +652,7 @@ pub fn create_python_interface_section<'a>(
                         .unwrap_or(node);
                     if last_node.docstring(source).is_none() {
                         sink.report(
-                            Rule::MissingEntryDocstring,
+                            Rule::MissingEntryDocs,
                             file,
                             ViolationLocation::Line(source.line_number(last_node.name_start())),
                             Some(name.into()),
@@ -678,7 +678,7 @@ pub fn create_python_interface_section<'a>(
             };
             if origin == EntryOrigin::Unresolved {
                 sink.report(
-                    Rule::UnresolvedAllName,
+                    Rule::UnresolvedInterfaceName,
                     file,
                     ViolationLocation::Line(entry.line),
                     Some(name.into()),
@@ -696,14 +696,24 @@ pub fn create_python_interface_section<'a>(
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the interface of a module is read and reported.
     use super::*;
-    use crate::project::testing::{DEMO_FILES, render_markdown_poster};
+    use crate::language::Language;
+    use crate::poster_model::{Signature, SignatureParameter};
+    use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
+    use crate::rules::{RuleLevel, Severity};
+    use crate::settings::RuleLevels;
 
     /// Returns `__all__` for the module source `text`.
     fn read_all(text: &str) -> AllNames {
-        read_all_names(&SourceFile::parse("a.py".to_owned(), text.to_owned()))
+        read_all_names(&SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            text.to_owned(),
+        ))
     }
 
+    /// The `__all__` value is read only when it is a literal list or tuple of strings.
     #[test]
     fn all_is_a_literal_list_or_tuple_of_strings() {
         assert_eq!(
@@ -728,10 +738,11 @@ mod tests {
         );
     }
 
+    /// Declaration names include the bases of public classes and the values of public type aliases.
     #[test]
     fn declarations_include_public_members() {
         let text = "__all__ = [\"Outer\", \"Alias\"]\n\nclass Outer(Base):\n    class Inner:\n        pass\n\n    class Other(Mixin):\n        pass\n\n    type Member = Thing\n\n\ntype Alias = Value\n";
-        let source = SourceFile::parse("a.py".to_owned(), text.to_owned());
+        let source = SourceFile::parse(Language::Python, "a.py".to_owned(), text.to_owned());
         let definitions = collect_definitions(source.statements());
         let all_names = read_all_names(&source);
         let mut names: Vec<String> = collect_declaration_names(&source, &definitions, &all_names)
@@ -741,6 +752,7 @@ mod tests {
         assert_eq!(names, ["Base", "Mixin", "Thing", "Value"]);
     }
 
+    /// A function with only `overload` stubs shows its last overload in the poster.
     #[test]
     fn a_function_with_only_overloads_shows_its_last_overload() {
         let mut files = DEMO_FILES.to_vec();
@@ -764,16 +776,113 @@ mod tests {
         let (_, violations) = render_markdown_poster(&files, "demo.tokens");
         violations
             .into_iter()
-            .filter(|(rule, _)| *rule == Rule::MissingEntryDocstring)
+            .filter(|(rule, _)| *rule == Rule::MissingEntryDocs)
             .filter_map(|(_, subject)| subject)
             .collect()
     }
 
+    /// Entries without a docstring are reported under `PM018`, and a string after an assignment counts as one.
     #[test]
     fn entries_without_a_docstring_are_reported() {
         let missing = find_missing_docstrings(
             "\"\"\"Doc.\"\"\"\n\nfrom typing import overload\n\nfrom demo.parse import parse\n\n__all__ = [\"tokenize\", \"Kind\", \"LIMIT\", \"WIDTH\", \"parse\", \"Fallback\"]\n\n\n@overload\ndef tokenize(text: str) -> list[str]: ...\n\n\ndef tokenize(text):\n    \"\"\"Doc.\"\"\"\n\n\nclass Kind:\n    pass\n\n\nLIMIT = 1\n\"\"\"The limit.\"\"\"\n\nWIDTH = 2\n\n\nclass Fallback:\n    \"\"\"Doc.\"\"\"\n\n\nFallback = None\n",
         );
         assert_eq!(missing, ["Kind", "WIDTH", "Fallback"]);
+    }
+
+    /// A function, a class and a documented assignment are definition nodes with their own statements.
+    #[test]
+    fn definition_nodes_hold_the_statement_of_each_kind() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "def scale(value):\n    \"\"\"Scales.\"\"\"\n\n\nclass Box:\n    \"\"\"Holds.\"\"\"\n\n\nLIMIT = 3\n\"\"\"The limit.\"\"\"\n"
+                .to_owned(),
+        );
+        let definitions: Vec<DefinitionNode<'_>> = collect_definitions(source.statements());
+        let names: Vec<&str> = definitions.iter().map(|node| node.name).collect();
+        assert_eq!(names, ["scale", "Box", "LIMIT"]);
+        assert!(matches!(
+            definitions[0].statement,
+            DefinitionStatement::Function(_)
+        ));
+        assert!(matches!(
+            definitions[1].statement,
+            DefinitionStatement::Class(_)
+        ));
+        assert!(matches!(
+            definitions[2].statement,
+            DefinitionStatement::Attribute {
+                docstring: Some(_),
+                ..
+            }
+        ));
+        let docstrings: Vec<String> = definitions
+            .iter()
+            .map(|node| node.docstring(&source).unwrap().text.to_owned())
+            .collect();
+        assert_eq!(docstrings, ["Scales.", "Holds.", "The limit."]);
+    }
+
+    /// The signature of a function lists the markers for positional-only and keyword-only parameters.
+    #[test]
+    fn a_signature_lists_the_markers_and_the_variadic_parameters() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "async def scale[T](value: T, /, other, *items, factor: float = 2.0, **options) -> T:\n    return value\n"
+                .to_owned(),
+        );
+        let function = source
+            .statements()
+            .iter()
+            .find_map(|statement| statement.as_function_def_stmt())
+            .unwrap();
+        assert_eq!(
+            create_signature(&source, function),
+            Signature {
+                is_async: true,
+                name: "scale",
+                type_parameters: Some("[T]"),
+                parameters: vec![
+                    SignatureParameter::Parameter("value: T"),
+                    SignatureParameter::PositionalOnlyMarker,
+                    SignatureParameter::Parameter("other"),
+                    SignatureParameter::VariadicPositional("*items"),
+                    SignatureParameter::Parameter("factor: float = 2.0"),
+                    SignatureParameter::VariadicKeyword("**options"),
+                ],
+                return_annotation: Some("T"),
+            }
+        );
+    }
+
+    /// A module with `__all__` has an entry for each name in it, and a missing name violates `PM004`.
+    #[test]
+    fn the_interface_section_has_an_entry_for_each_name_in_all() {
+        let mut files = DEMO_FILES.to_vec();
+        files.retain(|(path, _)| *path != "src/demo/tokens.py");
+        files.push((
+            "src/demo/tokens.py",
+            "\"\"\"Splits text.\"\"\"\n\n__all__ = [\"tokenize\", \"missing\"]\n\n\ndef tokenize(text):\n    \"\"\"Splits.\"\"\"\n",
+        ));
+        let project = load_memory_project(&files);
+        let module = project.index.find_module("demo.tokens").unwrap();
+        let source = project.module_source(module).unwrap();
+        let levels = RuleLevels([RuleLevel::Reported(Severity::Warning); Rule::COUNT]);
+        let mut sink = ViolationSink::new(levels, levels);
+        let section = create_python_interface_section(&project.index, module, source, &mut sink);
+        assert!(matches!(
+            &section,
+            InterfaceSection::Declared(entries)
+                if entries.iter().map(|entry| entry.name).collect::<Vec<_>>()
+                    == ["tokenize", "missing"]
+        ));
+        let reported: Vec<_> = sink
+            .violations
+            .iter()
+            .map(|violation| (violation.rule, violation.subject.as_deref()))
+            .collect();
+        assert_eq!(reported, [(Rule::UnresolvedInterfaceName, Some("missing"))]);
     }
 }

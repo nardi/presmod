@@ -48,7 +48,9 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         .collect();
     let base = match role {
         FileRole::SourceModule { package } => RelativeImportBase::Package(package),
-        FileRole::TestFile => RelativeImportBase::TestFile,
+        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
+            RelativeImportBase::TestFile
+        }
     };
     let mut imports = collect_imports(source, base);
     let mut tests = Vec::new();
@@ -63,7 +65,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
                 .collect();
             mark_interface_imports(&mut imports, &names, &declaration_names);
         }
-        FileRole::TestFile => {
+        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
             for definition in &definition_nodes {
                 match definition.statement {
                     DefinitionStatement::Function(_) if is_test_function_name(definition.name) => {
@@ -90,5 +92,51 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         definitions,
         imports,
         tests,
+        has_macro_items: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows which names count as tests and what the summary of a Python file contains.
+    use super::*;
+    use crate::language::Language;
+
+    /// Pytest collects functions that start with `test` and classes that start with `Test`.
+    #[test]
+    fn test_names_follow_the_pytest_rules() {
+        assert!(is_test_function_name("test_tokens"));
+        assert!(!is_test_function_name("helper"));
+        assert!(is_test_class_name("TestTokens"));
+        assert!(!is_test_class_name("Tokens"));
+    }
+
+    /// The summary lists the definitions, the imports and the first docstring paragraph.
+    #[test]
+    fn a_summary_lists_definitions_and_imports() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "demo.py".to_owned(),
+            "\"\"\"Does a thing.\n\nMore.\"\"\"\nimport os\n__all__ = [\"run\"]\n\n\ndef run():\n    \"\"\"Runs.\"\"\"\n".to_owned(),
+        );
+        let summary = summarize_python_file(&source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(summary.docstring_summary.as_deref(), Some("Does a thing."));
+        assert_eq!(summary.definitions.len(), 1);
+        assert_eq!(summary.definitions[0].name, "run");
+        assert!(summary.all_names.contains("run"));
+        assert_eq!(summary.imports.len(), 1);
+    }
+
+    /// The summary of a test file lists the anchors of its tests.
+    #[test]
+    fn a_test_file_summary_lists_the_tests() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "test_demo.py".to_owned(),
+            "def test_a():\n    pass\n\n\nclass TestB:\n    def test_c(self):\n        pass\n"
+                .to_owned(),
+        );
+        let summary = summarize_python_file(&source, FileRole::TestFile);
+        assert!(!summary.tests.is_empty());
     }
 }

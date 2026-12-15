@@ -399,9 +399,10 @@ impl Drop for Spinner {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the terminal output is styled, counted, and formatted.
     use super::*;
     use crate::index::to_module_id;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::testing::{FailingWriter, assert_write_errors_are_returned};
     use crate::violations::{ViolationFile, ViolationLocation};
@@ -418,6 +419,7 @@ mod tests {
         String::from_utf8(writer.stream.into_inner()).unwrap()
     }
 
+    /// The styled Markdown output colors struck text, inserted text, and changed lines in diffs.
     #[test]
     fn quoted_code_and_changed_text_have_colors() {
         let markdown = "> ### ~~a~~ <ins>b</ins> {#c}\n>\n> ```diff\n>  -context\n> -old\n\
@@ -432,6 +434,7 @@ mod tests {
         assert_write_errors_are_returned(|output| write_styled_markdown(output, markdown));
     }
 
+    /// A status line writes its verb in bold green, right aligned to 12 columns.
     #[test]
     fn status_lines_have_a_colored_verb() {
         let mut writer = status_writer(ColorChoice::Always, false);
@@ -444,6 +447,7 @@ mod tests {
         );
     }
 
+    /// Quiet mode writes warnings and errors, and drops status lines and summaries.
     #[test]
     fn quiet_mode_keeps_only_warnings_and_errors() {
         let mut writer = status_writer(ColorChoice::Never, true);
@@ -461,6 +465,7 @@ mod tests {
         );
     }
 
+    /// The violation summary counts errors and warnings in singular and plural forms.
     #[test]
     fn the_summary_counts_errors_and_warnings() {
         let mut writer = status_writer(ColorChoice::Never, false);
@@ -473,12 +478,14 @@ mod tests {
         );
     }
 
+    /// Durations below one second are formatted in milliseconds, and longer ones in seconds.
     #[test]
     fn durations_use_milliseconds_below_one_second() {
         assert_eq!(format_duration(Duration::from_millis(41)), "41ms");
         assert_eq!(format_duration(Duration::from_millis(1500)), "1.50s");
     }
 
+    /// Paths are shown relative to the current directory, with `..` when needed.
     #[test]
     fn paths_are_relative_to_the_current_directory() {
         // The directories exist, so that each path is absolute on every platform.
@@ -493,6 +500,7 @@ mod tests {
         assert_eq!(outside.display("src/x.py"), "b/src/x.py");
     }
 
+    /// Paths with no common ancestor with the base directory are shown as absolute paths.
     #[test]
     fn paths_without_common_ancestor_are_absolute() {
         let directory = tempfile::tempdir().unwrap();
@@ -506,7 +514,7 @@ mod tests {
     fn sample_violations<'a>() -> Vec<RuleViolation<'a>> {
         vec![
             RuleViolation {
-                rule: Rule::UnresolvedAllName,
+                rule: Rule::UnresolvedInterfaceName,
                 severity: Severity::Error,
                 file: ViolationFile::SourceModule {
                     module: to_module_id(1),
@@ -515,7 +523,7 @@ mod tests {
                 subject: Some("missing".into()),
             },
             RuleViolation {
-                rule: Rule::MissingTestFileDocstring,
+                rule: Rule::MissingTestModuleDocs,
                 severity: Severity::Warning,
                 file: ViolationFile::TestFile { test_file: 0 },
                 location: ViolationLocation::File,
@@ -524,6 +532,7 @@ mod tests {
         ]
     }
 
+    /// The text output writes one line for each violation, and it returns write errors.
     #[test]
     fn text_output_has_one_line_for_each_violation() {
         let project = load_memory_project(DEMO_FILES);
@@ -549,6 +558,7 @@ mod tests {
         );
     }
 
+    /// The JSON output is a list with one object for each violation.
     #[test]
     fn json_output_is_a_list_of_objects() {
         let project = load_memory_project(DEMO_FILES);
@@ -563,6 +573,7 @@ mod tests {
         assert_eq!(value[1]["message"], "The test file has no docstring.");
     }
 
+    /// A spinner stops when it finishes or when it is dropped, with or without a delay.
     #[test]
     fn a_spinner_stops_before_and_after_its_delay() {
         Spinner::start("Scanning", false).finish();

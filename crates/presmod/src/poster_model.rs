@@ -3,8 +3,8 @@
 //! A poster contains the content of each section, but no rendered text. The renderers in
 //! `markdown.rs` and `html.rs` write the text from these types, so the types contain the
 //! decisions that both renderers share: which sections a poster has, which demonstrations
-//! refer to an entry, and which rule violation explains a missing part. The `python`
-//! package creates the sections, and `posters.rs` combines them.
+//! refer to an entry, and which rule violation explains a missing part. The frontends
+//! create the sections, and `posters.rs` combines them.
 
 use ruff_python_ast::Stmt;
 use ruff_text_size::TextRange;
@@ -46,9 +46,9 @@ pub struct Signature<'a> {
 pub enum SignatureParameter<'a> {
     /// A parameter, with its annotation and default value, as in `text: str = ""`.
     Parameter(&'a str),
-    /// The variadic positional parameter, as in `*args`, without the star.
+    /// The variadic positional parameter, as in `*args`. The text can start with the star.
     VariadicPositional(&'a str),
-    /// The variadic keyword parameter, as in `**kwargs`, without the stars.
+    /// The variadic keyword parameter, as in `**kwargs`. The text can start with the stars.
     VariadicKeyword(&'a str),
     /// The `/` marker after the positional-only parameters.
     PositionalOnlyMarker,
@@ -80,6 +80,14 @@ pub enum DefinitionKind<'a> {
     Attribute {
         /// The source text for the annotation, if the attribute has one.
         annotation: Option<&'a str>,
+    },
+    /// An item in a language other than Python, as a label and a slice of the source.
+    Source {
+        /// The keyword that introduces the item, such as `fn` or `struct`.
+        label: &'a str,
+        /// The declaration, as the source text from the visibility to the end of the
+        /// signature or of the item.
+        text: &'a str,
     },
     /// A type alias from a `type` statement.
     TypeAlias {
@@ -177,8 +185,12 @@ pub struct Demonstration<'a> {
     pub description: Option<Docstring<'a>>,
     /// The function body without the docstring, or `None` if the body is only the docstring.
     pub body: Option<IndentedCode<'a>>,
-    /// The statements in the body without the docstring.
+    /// The statements in the body without the docstring. The list is empty for a
+    /// Rust test function.
     pub statements: &'a [Stmt],
+    /// The identifiers in the body of a Rust test function, which includes the tokens in
+    /// macro calls. The list is empty for a Python test function.
+    pub identifiers: Vec<String>,
 }
 
 /// The anchor for a demonstration, which is unique on its poster.
@@ -257,10 +269,12 @@ pub enum Numbering {
 /// The demonstrations section, which depends on the test file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DemonstrationsSection<'a> {
-    /// The module has no defined name in `__all__` and no test file.
+    /// The module has no defined name in its interface and no test module.
     NotNeeded,
-    /// The module has a defined name in `__all__` and no test file.
-    MissingTestFile { expected_path: &'a str },
+    /// The module has a defined name in its interface and no test module. The path is the
+    /// expected path of the test file, or `None` when the test module is part of the
+    /// source file.
+    MissingTestModule { expected_path: Option<&'a str> },
     /// The test file name is the same for this module and the other modules.
     SharedTestFile { others: &'a [ModuleId] },
     /// The test file exists and contains no tests.
@@ -273,7 +287,22 @@ pub enum DemonstrationsSection<'a> {
         numbering: Numbering,
         /// The code and the chapters in source order.
         items: Vec<TestFileItem<'a>>,
+        /// The statements in the code blocks of a Python test file, without the imports
+        /// and the tests. The list is empty for a Rust file.
+        setup_statements: Vec<&'a Stmt>,
+        /// The identifiers in the code blocks of a Rust `tests` module, without the `use`
+        /// items and the tests. The list is empty for a Python file.
+        setup_identifiers: Vec<String>,
     },
+}
+
+/// The places on a poster where a defined name is used.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameUse {
+    /// The demonstrations that use the name, as indexes in the demonstration order.
+    pub demonstrations: Vec<u16>,
+    /// Whether a code block between the demonstrations uses the name.
+    pub in_setup_code: bool,
 }
 
 impl<'a> DemonstrationsSection<'a> {
@@ -400,9 +429,120 @@ pub fn find_external_import<'a>(
 
 #[cfg(test)]
 mod tests {
-    //! Shows how the poster model finds the origin of an imported name.
+    //! Shows the parts of the posters for Python and Rust modules and the origin of an imported name.
     use super::*;
+    use std::collections::HashMap;
+
+    use crate::coverage::CoverageReport;
+    use crate::frontend::find_demonstrated_names;
     use crate::imports::ImportLocation;
+    use crate::posters::{PosterInputs, create_poster};
+    use crate::project::Project;
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::violations::ViolationSink;
+
+    /// A Python module with each kind of definition.
+    const SHAPES_SOURCE: &str = concat!(
+        "\"\"\"Contains shapes.\"\"\"\n\n",
+        "__all__ = [\"LIMIT\", \"Shape\", \"area\", \"Number\"]\n\n",
+        "LIMIT: int = 10\n\n",
+        "type Number = int | float\n\n\n",
+        "class Shape[T](Base, metaclass=Meta):\n",
+        "    \"\"\"A shape.\"\"\"\n\n\n",
+        "def area(shape, /, scale: float = 1.0, *args, flag, **options) -> float:\n",
+        "    \"\"\"Returns the area.\"\"\"\n",
+    );
+
+    /// A test file with a loose test function, a test class and code between them.
+    const SHAPES_TESTS: &str = concat!(
+        "\"\"\"Demonstrations for shapes.\"\"\"\n\n",
+        "from demo.shapes import LIMIT, Shape, area\n\n",
+        "SIDE = LIMIT\n\n\n",
+        "def test_a_function_outside_a_class():\n",
+        "    \"\"\"A square has an area.\"\"\"\n",
+        "    assert area(SIDE) == 100\n\n\n",
+        "class TestShape:\n",
+        "    \"\"\"Shape objects.\n\n    More text.\"\"\"\n\n",
+        "    def make_shape(self):\n",
+        "        return Shape()\n\n",
+        "    def test_a_shape_exists(self):\n",
+        "        \"\"\"A shape exists.\"\"\"\n",
+        "        assert Shape\n",
+    );
+
+    /// A Rust crate with a struct, a function and a `tests` module with a helper.
+    const COUNTER_SOURCE: &str = concat!(
+        "//! Contains a counter.\n\n",
+        "/// Counts things.\n",
+        "pub struct Counter {\n    pub count: u32,\n}\n\n",
+        "/// Returns a new counter.\n",
+        "pub fn start() -> Counter {\n    Counter { count: 0 }\n}\n\n",
+        "#[cfg(test)]\n",
+        "mod tests {\n",
+        "    //! Shows the counter.\n\n",
+        "    const LIMIT: u32 = 3;\n\n",
+        "    /// A new counter has the count zero.\n",
+        "    #[test]\n",
+        "    fn a_new_counter_is_zero() {\n",
+        "        assert_eq!(start().count, 0);\n",
+        "    }\n",
+        "}\n",
+    );
+
+    /// Returns the project with the shapes module and its test file.
+    fn load_shapes_project(extra_files: &[(&'static str, &'static str)]) -> Project {
+        let mut files = DEMO_FILES.to_vec();
+        files.push(("src/demo/shapes.py", SHAPES_SOURCE));
+        files.push(("tests/test_shapes.py", SHAPES_TESTS));
+        files.extend_from_slice(extra_files);
+        load_memory_project(&files)
+    }
+
+    /// Returns the poster for the module `module_path`.
+    fn create_demo_poster<'a>(
+        project: &'a Project,
+        module_path: &str,
+        coverage: Option<&'a CoverageReport>,
+    ) -> Poster<'a> {
+        let module = project.index.find_module(module_path).unwrap();
+        let test_source = project
+            .index
+            .test_file(module)
+            .and_then(|test_file| project.test_source(test_file));
+        let inputs = PosterInputs {
+            index: &project.index,
+            module,
+            source: project.module_source(module).unwrap(),
+            test_source,
+            coverage,
+        };
+        let levels = project
+            .settings
+            .lint
+            .levels_for(project.index.module_file(module))
+            .unwrap();
+        let mut sink = ViolationSink::new(levels, levels);
+        create_poster(&inputs, &mut sink)
+    }
+
+    /// Returns the entries in the interface of a poster, which are empty unless `__all__` is a literal.
+    fn list_entries<'a, 'p>(poster: &'a Poster<'p>) -> &'a [InterfaceEntry<'p>] {
+        match &poster.interface {
+            InterfaceSection::Declared(entries) => entries,
+            _ => &[],
+        }
+    }
+
+    /// Returns the definitions in the interface of a poster, in the order of the entries.
+    fn list_definitions<'a, 'p>(poster: &'a Poster<'p>) -> Vec<&'a Definition<'p>> {
+        list_entries(poster)
+            .iter()
+            .filter_map(|entry| match &entry.origin {
+                EntryOrigin::Definition(definition) => Some(definition),
+                _ => None,
+            })
+            .collect()
+    }
 
     fn name_import(module: &str, name: &str, bound_name: &str) -> ImportSummary {
         ImportSummary {
@@ -429,5 +569,370 @@ mod tests {
             })
         );
         assert_eq!(find_external_import(&imports, "y"), None);
+    }
+
+    /// A `Definition` has the kind `DefinitionKind::Class`, `Attribute` or `TypeAlias` with the source text of its parts.
+    #[test]
+    fn a_definition_kind_contains_the_source_text_of_its_parts() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        let kinds: Vec<&DefinitionKind> = list_definitions(&poster)
+            .into_iter()
+            .map(|definition| &definition.kind)
+            .collect();
+        assert_eq!(
+            kinds[0],
+            &DefinitionKind::Attribute {
+                annotation: Some("int")
+            }
+        );
+        assert_eq!(
+            kinds[1],
+            &DefinitionKind::Class {
+                name: "Shape",
+                type_parameters: Some("[T]"),
+                bases: Some("Base, metaclass=Meta"),
+            }
+        );
+        assert!(matches!(kinds[2], DefinitionKind::Function { .. }));
+        assert_eq!(
+            kinds[3],
+            &DefinitionKind::TypeAlias {
+                type_parameters: None,
+                value: "int | float",
+            }
+        );
+    }
+
+    /// A `Signature` lists the parameters of a function with the markers for the parameter kinds.
+    #[test]
+    fn a_signature_lists_the_parameters_with_markers() {
+        let project = load_shapes_project(&[(
+            "src/demo/keywords.py",
+            "__all__ = [\"search\"]\n\n\nasync def search(*, query: str, **options): ...\n",
+        )]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        let definitions = list_definitions(&poster);
+        let expected = Signature {
+            is_async: false,
+            name: "area",
+            type_parameters: None,
+            parameters: vec![
+                SignatureParameter::Parameter("shape"),
+                SignatureParameter::PositionalOnlyMarker,
+                SignatureParameter::Parameter("scale: float = 1.0"),
+                SignatureParameter::VariadicPositional("*args"),
+                SignatureParameter::Parameter("flag"),
+                SignatureParameter::VariadicKeyword("**options"),
+            ],
+            return_annotation: Some("float"),
+        };
+        assert_eq!(
+            definitions[2].kind,
+            DefinitionKind::Function {
+                signature: expected,
+                overloads: Vec::new(),
+            }
+        );
+        let keywords = create_demo_poster(&project, "demo.keywords", None);
+        let signature = &list_definitions(&keywords)[0].kind;
+        assert!(matches!(
+            signature,
+            DefinitionKind::Function {
+                signature: Signature { is_async: true, parameters, .. },
+                ..
+            } if parameters[0] == SignatureParameter::KeywordOnlyMarker
+        ));
+    }
+
+    /// A `Definition` has its line, its docstring and the demonstrations that refer to it.
+    #[test]
+    fn a_definition_has_a_line_a_docstring_and_demonstrations() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        let definitions = list_definitions(&poster);
+        assert_eq!(definitions[1].line, 10);
+        assert_eq!(definitions[1].docstring.unwrap().text, "A shape.");
+        // The demonstration indexes follow the order of the demonstrations on the poster.
+        assert_eq!(definitions[2].demonstrations, [0]);
+        assert_eq!(definitions[1].demonstrations, [1]);
+        assert!(definitions[0].demonstrations.is_empty());
+        assert!(definitions[0].docstring.is_none());
+    }
+
+    /// A `Definition` lists the packages that re-export it.
+    #[test]
+    fn a_definition_lists_the_packages_that_re_export_it() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.tokens", None);
+        let package = project.index.top_package();
+        let definitions = list_definitions(&poster);
+        assert_eq!(definitions[0].reexporting_packages, [(package, "tokenize")]);
+        assert_eq!(definitions[0].demonstrations, [0]);
+    }
+
+    /// A `Definition` has a `CoverageState` that depends on the lines that the tests execute.
+    #[test]
+    fn a_definition_has_a_coverage_state() {
+        let project = load_shapes_project(&[]);
+        let without_report = create_demo_poster(&project, "demo.shapes", None);
+        assert_eq!(
+            list_definitions(&without_report)[0].coverage,
+            CoverageState::NotMeasured
+        );
+        let report = CoverageReport::parse(concat!(
+            "{\"files\": {\"src/demo/shapes.py\": {",
+            "\"executed_lines\": [5, 10, 14, 15], \"missing_lines\": [11],",
+            "\"contexts\": {\"5\": [\"\"], \"10\": [\"\"], \"14\": [\"\"],",
+            "\"15\": [\"tests/test_shapes.py::test_a_function_outside_a_class|run\"]}}}}"
+        ))
+        .unwrap();
+        let poster = create_demo_poster(&project, "demo.shapes", Some(&report));
+        let states: Vec<CoverageState> = list_definitions(&poster)
+            .into_iter()
+            .map(|definition| definition.coverage)
+            .collect();
+        assert_eq!(
+            states,
+            [
+                CoverageState::NoStatements,
+                CoverageState::Measured(0),
+                CoverageState::Measured(100),
+                CoverageState::NoStatements,
+            ]
+        );
+    }
+
+    /// An `InterfaceSection` depends on the `__all__` assignment, and an `InterfaceEntry` has a name and an origin.
+    #[test]
+    fn an_interface_section_depends_on_the_all_assignment() {
+        let project = load_shapes_project(&[
+            ("src/demo/plain.py", "def run(): ...\n"),
+            ("src/demo/computed.py", "__all__ = names()\n"),
+        ]);
+        let plain = create_demo_poster(&project, "demo.plain", None);
+        assert_eq!(plain.interface, InterfaceSection::Undeclared);
+        assert!(list_entries(&plain).is_empty());
+        let computed = create_demo_poster(&project, "demo.computed", None);
+        assert_eq!(computed.interface, InterfaceSection::NotLiteral { line: 1 });
+        let package = create_demo_poster(&project, "demo", None);
+        let entry: &InterfaceEntry = &list_entries(&package)[0];
+        assert_eq!(entry.name, "tokenize");
+        assert_eq!(entry.line, 6);
+        assert!(matches!(entry.origin, EntryOrigin::Reexport { .. }));
+        assert!(list_definitions(&package).is_empty());
+    }
+
+    /// A `DemonstrationsSection` depends on the test file of the module.
+    #[test]
+    fn a_demonstrations_section_depends_on_the_test_file() {
+        let project = load_shapes_project(&[
+            ("src/demo/plain.py", "def run(): ...\n"),
+            ("src/demo/_parse.py", ""),
+            (
+                "src/demo/sub.py",
+                "__all__ = [\"run\"]\n\n\ndef run(): ...\n",
+            ),
+            (
+                "tests/test_sub.py",
+                "\"\"\"Demonstrations for `run`.\"\"\"\n",
+            ),
+        ]);
+        let plain = create_demo_poster(&project, "demo.plain", None);
+        assert_eq!(plain.demonstrations, DemonstrationsSection::NotNeeded);
+        let sub = create_demo_poster(&project, "demo.sub", None);
+        assert_eq!(sub.demonstrations, DemonstrationsSection::NoTests);
+        assert_eq!(sub.demonstrations.numbering(), Numbering::SingleChapter);
+        assert_eq!(sub.demonstrations.chapters().count(), 0);
+        let parse = create_demo_poster(&project, "demo.parse", None);
+        let hidden_parse = project.index.find_module("demo._parse").unwrap();
+        assert_eq!(
+            parse.demonstrations,
+            DemonstrationsSection::SharedTestFile {
+                others: &[hidden_parse]
+            }
+        );
+        let missing = load_memory_project(DEMO_FILES);
+        let package = create_demo_poster(&missing, "demo.parse", None);
+        assert_eq!(
+            package.demonstrations,
+            DemonstrationsSection::MissingTestModule {
+                expected_path: Some("tests/test_parse.py")
+            }
+        );
+    }
+
+    /// A test file with a test class and loose test functions has chapters with multiple chapter numbering.
+    #[test]
+    fn a_test_file_with_two_chapters_has_multiple_chapter_numbering() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        assert_eq!(
+            poster.demonstrations.numbering(),
+            Numbering::MultipleChapters
+        );
+        let chapters: Vec<&Chapter> = poster.demonstrations.chapters().collect();
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].heading, ChapterHeading::Untitled);
+        assert!(matches!(
+            chapters[1].heading,
+            ChapterHeading::TestClass {
+                name: "TestShape",
+                line: 13,
+                title: Title::Docstring("Shape objects."),
+                introduction: Some(_),
+            }
+        ));
+        assert_eq!(poster.demonstrations.demonstrations().count(), 2);
+        assert_eq!(chapters[1].demonstrations().count(), 1);
+    }
+
+    /// A chapter contains the code and the demonstrations in source order, and the file contains code before the chapters.
+    #[test]
+    fn chapters_contain_code_and_demonstrations_in_source_order() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        // The setup statements are the import, the assignment and the helper method.
+        assert!(matches!(
+            &poster.demonstrations,
+            DemonstrationsSection::TestFile {
+                introduction: Some(introduction),
+                items,
+                setup_statements,
+                setup_identifiers,
+                ..
+            } if introduction.text == "Demonstrations for shapes."
+                && items[0] == TestFileItem::Code(IndentedCode {
+                    text: "from demo.shapes import LIMIT, Shape, area\n\nSIDE = LIMIT",
+                    indentation: 0,
+                })
+                && matches!(items[1], TestFileItem::Chapter(_))
+                && setup_statements.len() == 3
+                && setup_identifiers.is_empty()
+        ));
+        let chapters: Vec<&Chapter> = poster.demonstrations.chapters().collect();
+        assert!(matches!(chapters[1].items[0], ChapterItem::Code(_)));
+        assert!(matches!(
+            chapters[1].items[1],
+            ChapterItem::Demonstration(_)
+        ));
+    }
+
+    /// A `Demonstration` has an anchor, a line, a title and the body of the test function.
+    #[test]
+    fn a_demonstration_has_an_anchor_a_title_and_a_body() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        let demonstrations: Vec<&Demonstration> = poster.demonstrations.demonstrations().collect();
+        let in_class: &Demonstration = demonstrations[1];
+        assert_eq!(
+            in_class.anchor,
+            DemonstrationAnchor {
+                class_name: Some("TestShape"),
+                function_name: "test_a_shape_exists",
+            }
+        );
+        assert_eq!(in_class.line, 21);
+        assert_eq!(in_class.title, Title::Docstring("A shape exists."));
+        assert!(in_class.description.is_none());
+        assert_eq!(
+            in_class.body,
+            Some(IndentedCode {
+                text: "        assert Shape",
+                indentation: 8,
+            })
+        );
+        assert_eq!(in_class.statements.len(), 1);
+        assert!(in_class.identifiers.is_empty());
+        assert_eq!(demonstrations[0].anchor.class_name, None);
+    }
+
+    /// A `NameUse` lists the demonstrations that use a name and whether the setup code uses it.
+    #[test]
+    fn a_name_use_lists_demonstrations_and_setup_code() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo.shapes", None);
+        let module = poster.module;
+        let test_file = poster.test_file.as_ref().unwrap().index;
+        let mut name_uses: HashMap<&str, NameUse> =
+            find_demonstrated_names(&project.index, module, test_file, &poster.demonstrations);
+        assert_eq!(
+            name_uses.remove("area"),
+            Some(NameUse {
+                demonstrations: vec![0],
+                in_setup_code: false,
+            })
+        );
+        let limit = name_uses.remove("LIMIT").unwrap();
+        assert!(limit.in_setup_code);
+        assert!(limit.demonstrations.is_empty());
+        assert_eq!(NameUse::default().demonstrations, Vec::<u16>::new());
+    }
+
+    /// A `Poster` has the module, the overview and the test file with its index in the project layout.
+    #[test]
+    fn a_poster_has_a_module_an_overview_and_a_test_file() {
+        let project = load_shapes_project(&[]);
+        let poster: Poster = create_demo_poster(&project, "demo.shapes", None);
+        assert_eq!(
+            poster.module,
+            project.index.find_module("demo.shapes").unwrap()
+        );
+        assert_eq!(poster.overview.unwrap().text, "Contains shapes.");
+        assert_eq!(poster.source.path, "src/demo/shapes.py");
+        let test_file: PosterTestFile = poster.test_file.unwrap();
+        assert_eq!(test_file.index, 0);
+        assert_eq!(test_file.source.path, "tests/test_shapes.py");
+        assert!(poster.shows_note(Rule::MissingTestModule));
+        assert!(matches!(poster.kind, PosterKind::Module));
+        assert_eq!(
+            poster.demonstrations.numbering(),
+            Numbering::MultipleChapters
+        );
+        let off = RuleLevels([RuleLevel::Off; Rule::COUNT]);
+        let silent = Poster {
+            module_levels: off,
+            ..poster
+        };
+        assert!(!silent.shows_note(Rule::MissingTestModule));
+    }
+
+    /// A package poster has the table of contents along the storyline.
+    #[test]
+    fn a_package_poster_has_a_table_of_contents() {
+        let project = load_shapes_project(&[]);
+        let poster = create_demo_poster(&project, "demo", None);
+        assert!(matches!(
+            poster.kind,
+            PosterKind::Package { table_of_contents }
+                if table_of_contents.len() == 3
+                    && table_of_contents == project.index.contents(poster.module)
+        ));
+    }
+
+    /// The poster for a Rust module shows the declarations as source text and the identifiers in its tests.
+    #[test]
+    fn a_rust_poster_has_declarations_and_identifiers() {
+        let project = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", COUNTER_SOURCE),
+        ]);
+        let poster = create_demo_poster(&project, "demo", None);
+        let definitions = list_definitions(&poster);
+        assert_eq!(
+            definitions[1].kind,
+            DefinitionKind::Source {
+                label: "fn",
+                text: "pub fn start() -> Counter",
+            }
+        );
+        assert!(matches!(
+            &poster.demonstrations,
+            DemonstrationsSection::TestFile { setup_identifiers, .. }
+                if setup_identifiers.contains(&"LIMIT".to_owned())
+        ));
+        let demonstration = poster.demonstrations.demonstrations().next().unwrap();
+        assert!(demonstration.identifiers.contains(&"start".to_owned()));
+        assert!(demonstration.statements.is_empty());
     }
 }

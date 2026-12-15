@@ -208,6 +208,7 @@ pub fn remove_alias(name: &str, path_variable: &OsStr) -> Result<PathBuf, AliasE
 
 #[cfg(test)]
 mod tests {
+    //! Shows how `add_alias` and `remove_alias` create and remove launcher scripts.
     use super::*;
     use std::ffi::OsString;
 
@@ -219,6 +220,7 @@ mod tests {
         (directory, path_variable)
     }
 
+    /// The alias is a launcher script next to `presmod`, and removing the alias deletes it.
     #[test]
     fn an_alias_is_a_launcher_next_to_presmod() {
         let (directory, path_variable) = create_installation();
@@ -234,6 +236,7 @@ mod tests {
         assert!(!launcher.exists());
     }
 
+    /// The launcher passes its arguments to `presmod`, and it deletes itself when `presmod` is gone.
     #[cfg(unix)]
     #[test]
     fn the_launcher_runs_presmod_and_removes_itself_without_it() {
@@ -255,6 +258,7 @@ mod tests {
         assert!(!launcher.exists());
     }
 
+    /// Adding or removing an alias fails with `NotInstalled` when `presmod` is not on the `PATH`.
     #[test]
     fn an_alias_needs_presmod_on_the_path() {
         let directory = tempfile::tempdir().unwrap();
@@ -269,6 +273,7 @@ mod tests {
         ));
     }
 
+    /// Adding an alias fails with `NameTaken` when another command with that name is on the `PATH`.
     #[test]
     fn an_alias_does_not_replace_another_command() {
         let (directory, path_variable) = create_installation();
@@ -287,6 +292,7 @@ mod tests {
         drop(directory);
     }
 
+    /// Adding an alias fails with an `Io` error when a directory has the launcher path.
     #[test]
     fn a_launcher_that_cannot_be_written_is_an_error() {
         let (directory, path_variable) = create_installation();
@@ -299,6 +305,7 @@ mod tests {
         );
     }
 
+    /// Removing an alias fails with `NotAnAlias` and keeps a file that is not a launcher.
     #[test]
     fn only_a_launcher_is_removed() {
         let (directory, path_variable) = create_installation();
@@ -311,6 +318,7 @@ mod tests {
         assert!(file.exists());
     }
 
+    /// Alias names that are empty, `presmod`, or not plain file names fail with `InvalidName`.
     #[test]
     fn alias_names_are_plain_file_names() {
         let (_directory, path_variable) = create_installation();
@@ -322,6 +330,7 @@ mod tests {
         }
     }
 
+    /// Each `AliasError` variant formats a message that names the affected alias, path or command.
     #[test]
     fn errors_have_messages() {
         let messages = [

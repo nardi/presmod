@@ -1,9 +1,9 @@
 //! Contains `read_code_block` and `find_comment_start`, which cut the code blocks of a
 //! test file out of its source text.
 //!
-//! A test file is split into code blocks and test items, and a test item owns the comment
-//! lines directly above it. The functions need only the source text, so they do not
-//! depend on the Python syntax tree.
+//! The Python and Rust frontends read a test file in the same way. Both split it into
+//! code blocks and test items, and a test item owns the comment lines directly above it.
+//! Only the comment marker differs, so this module is independent of the language.
 
 use ruff_text_size::TextSize;
 
@@ -75,11 +75,13 @@ mod tests {
     use ruff_text_size::TextSize;
 
     use super::*;
+    use crate::language::Language;
 
     /// `find_comment_start` starts at the first comment line above an item, and not before `limit`.
     #[test]
     fn find_comment_start_moves_over_the_comment_lines_above() {
         let source = SourceFile::parse(
+            Language::Python,
             "a.py".to_owned(),
             "x = 1\n# First.\n# Second.\ndef f(): pass\n".to_owned(),
         );
@@ -97,8 +99,11 @@ mod tests {
     /// `read_code_block` removes the blank lines around the code and the shared indentation.
     #[test]
     fn code_blocks_drop_blank_lines_and_report_the_indentation() {
-        let source =
-            SourceFile::parse("a.py".to_owned(), "\n    a = 1\n      b = 2\n\n".to_owned());
+        let source = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "\n    a = 1\n      b = 2\n\n".to_owned(),
+        );
         let end = TextSize::new(u32::try_from(source.text.len()).unwrap());
         let code = read_code_block(&source, TextSize::new(0), end).unwrap();
         assert_eq!(code.text, "    a = 1\n      b = 2");

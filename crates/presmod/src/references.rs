@@ -7,6 +7,7 @@
 //! for a test file docstring contains the names that the test file imports and the tests
 //! that it defines. In both namespaces, absolute paths in the project also resolve.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
@@ -61,11 +62,13 @@ impl<'i> ReferenceResolver<'i> {
     /// A label is an absolute path, or a name in the namespace. A label with a leading
     /// dot does not resolve, so that each label is a full path as mkdocstrings expects.
     pub fn resolve_label(&self, label: &str) -> ReferenceResolution<'i> {
-        let label = label.trim();
-        if !is_dotted_path(label) || label.starts_with('.') {
+        let Some(label) = self.parse_path(label.trim()) else {
+            return ReferenceResolution::Unresolved;
+        };
+        if label.starts_with('.') {
             return ReferenceResolution::Unresolved;
         }
-        let target = self.resolve_path(label, true);
+        let target = self.resolve_path(&label, true);
         match self.convert_target(target) {
             ReferenceResolution::NotOnPoster => ReferenceResolution::Unresolved,
             resolution => resolution,
@@ -82,26 +85,56 @@ impl<'i> ReferenceResolver<'i> {
         if let Some(stem) = content.strip_suffix(".py") {
             return self.resolve_file_name(stem);
         }
-        if !is_dotted_path(content) {
+        let Some(content) = self.parse_path(content) else {
             return ReferenceResolution::NotReference;
-        }
-        let target = self.resolve_path(content, false);
+        };
+        let target = self.resolve_path(&content, false);
         self.convert_target(target)
+    }
+
+    /// Returns whether `text` is a path in the syntax of the project language.
+    pub fn is_path(&self, text: &str) -> bool {
+        self.parse_path(text.trim()).is_some()
+    }
+
+    /// Returns `text` as a dotted path, or `None` if it is not a path.
+    ///
+    /// A Rust path is converted as `Language::parse_module_path` describes. In a Rust
+    /// test module, `self` is the `tests` module, so `super` is the source module.
+    fn parse_path<'t>(&self, text: &'t str) -> Option<Cow<'t, str>> {
+        let layout = &self.index.layout;
+        let module_path = self.index.module_path(self.poster_module);
+        let path = match self.namespace {
+            ReferenceNamespace::SourceModule { .. } => {
+                layout
+                    .language
+                    .parse_module_path(text, &layout.package, Some(module_path))
+            }
+            ReferenceNamespace::TestFile { .. } => layout.language.parse_module_path(
+                text,
+                &layout.package,
+                Some(&format!("{module_path}.tests")),
+            ),
+        }?;
+        is_dotted_path(&path).then_some(path)
     }
 
     /// Returns whether an unresolved code span looks like a reference into the project.
     ///
-    /// Such a code span starts with the top-level package name or with a dot.
+    /// Such a code span starts with the top-level package name or with a dot. In Rust,
+    /// it can also start with `crate`, `self` or `super`.
     pub fn is_project_path(&self, content: &str) -> bool {
         let content = content.trim();
         let content = content.strip_suffix("()").unwrap_or(content);
+        let Some(content) = self.parse_path(content) else {
+            return false;
+        };
         let package = self.index.layout.package.as_str();
-        is_dotted_path(content)
-            && (content.starts_with('.')
-                || content == package
-                || content
-                    .strip_prefix(package)
-                    .is_some_and(|rest| rest.starts_with('.')))
+        content.starts_with('.')
+            || content == package
+            || content
+                .strip_prefix(package)
+                .is_some_and(|rest| rest.starts_with('.'))
     }
 
     /// Returns the module for a file name without `.py` in the package of the poster module.
@@ -255,7 +288,8 @@ impl<'i> ReferenceResolver<'i> {
     }
 }
 
-/// Returns whether `text` is a Python identifier with ASCII characters.
+/// Returns whether `text` is an identifier with ASCII characters, which starts with a
+/// letter or `_` and contains only letters, digits and `_`.
 pub fn is_identifier(text: &str) -> bool {
     let mut characters = text.chars();
     characters
@@ -272,8 +306,11 @@ pub fn is_dotted_path(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how references resolve to modules, poster entries and tests.
     use super::*;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use std::path::Path;
+
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
 
     fn resolver<'i>(
         index: &'i ProjectIndex,
@@ -309,6 +346,7 @@ mod tests {
         }
     }
 
+    /// A dotted label resolves to a module, a poster entry or a test when the path exists.
     #[test]
     fn labels_resolve_to_posters_entries_and_tests() {
         let project = load_memory_project(DEMO_FILES);
@@ -364,6 +402,7 @@ mod tests {
         );
     }
 
+    /// A code span resolves to a name in the namespace, or the span is reported as not a reference.
     #[test]
     fn code_spans_resolve_in_the_namespace() {
         let project = load_memory_project(DEMO_FILES);
@@ -425,6 +464,7 @@ mod tests {
         );
     }
 
+    /// Code spans in a test file docstring resolve to names in the source module and in the test file.
     #[test]
     fn test_file_docstrings_resolve_imports_and_tests() {
         let project = load_memory_project(DEMO_FILES);
@@ -448,6 +488,7 @@ mod tests {
         );
     }
 
+    /// Each extra leading dot moves the lookup one package up, and too many dots do not resolve.
     #[test]
     fn each_further_dot_moves_to_the_parent_package() {
         let mut files = DEMO_FILES.to_vec();
@@ -463,5 +504,139 @@ mod tests {
             inner.resolve_code_span("...tokens"),
             ReferenceResolution::Unresolved
         );
+    }
+
+    /// A Rust path uses `::` and can start with `crate`, `self` or `super`, and in the
+    /// `tests` module `super` is the source module.
+    #[test]
+    fn rust_paths_resolve_with_their_own_syntax() {
+        let project = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "//! Demo.\npub mod tokens;\npub mod words;\n"),
+            (
+                "src/tokens.rs",
+                "//! Tokens.\n/// Splits.\npub fn tokenize() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            ),
+            ("src/words.rs", "//! Words.\n"),
+        ]);
+        let index = &project.index;
+        let tokens = resolver(index, "demo.tokens", None);
+        for label in ["crate::words", "super::words", "demo::words"] {
+            assert_eq!(
+                destination(&tokens, tokens.resolve_label(label)),
+                "demo.words.md"
+            );
+        }
+        assert_eq!(
+            destination(&tokens, tokens.resolve_code_span("self::tokenize")),
+            "#tokenize"
+        );
+        assert_eq!(
+            destination(&tokens, tokens.resolve_code_span("crate::tokens::tokenize")),
+            "#tokenize"
+        );
+        assert_eq!(
+            tokens.resolve_code_span("crate::missing"),
+            ReferenceResolution::Unresolved
+        );
+        assert!(tokens.is_project_path("crate::missing"));
+        assert!(tokens.is_path(" crate::missing "));
+        assert!(!tokens.is_path("std::fmt::"));
+        assert!(!tokens.is_project_path("Vec::new"));
+        assert!(!tokens.is_project_path(".len"));
+        assert_eq!(
+            tokens.resolve_code_span(".tokenize"),
+            ReferenceResolution::NotReference
+        );
+        assert_eq!(
+            tokens.resolve_label("::std::fmt"),
+            ReferenceResolution::Unresolved
+        );
+        let tests = resolver(index, "demo.tokens", Some(0));
+        assert_eq!(
+            destination(&tests, tests.resolve_code_span("super::tokenize")),
+            "#tokenize"
+        );
+        let target = |text| {
+            index
+                .layout
+                .resolve_target(Some(text), Path::new("/project"), Path::new("/project"))
+        };
+        assert_eq!(target("demo::words"), target("demo.words"));
+        assert_eq!(target("crate::words"), target("demo.words"));
+        assert!(target("demo::words").is_ok());
+        assert!(target("::words").is_err());
+    }
+
+    /// A `LinkTarget` in the poster module writes only its anchor, and a `LinkTarget` in another module writes the poster path.
+    #[test]
+    fn link_targets_write_destinations_with_anchors() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let parse = resolver(index, "demo.parse", None);
+        let tokens_module = index.find_module("demo.tokens").unwrap();
+        let write_target = |target: LinkTarget<'_>| {
+            let mut output = String::new();
+            parse.write_destination(&mut output, target).unwrap();
+            output
+        };
+        assert_eq!(
+            write_target(LinkTarget::Poster {
+                module: tokens_module
+            }),
+            "demo.tokens.md"
+        );
+        assert_eq!(
+            write_target(LinkTarget::Entry {
+                module: tokens_module,
+                name: "tokenize"
+            }),
+            "demo.tokens.md#tokenize"
+        );
+        assert_eq!(
+            write_target(LinkTarget::Demonstration {
+                module: parse.poster_module,
+                anchor: "test_parse"
+            }),
+            "#test_parse"
+        );
+        assert_eq!(
+            write_target(LinkTarget::Poster {
+                module: parse.poster_module
+            }),
+            "demo.parse.md"
+        );
+        assert_eq!(
+            parse.resolve_label("demo.tokens.tokenize"),
+            ReferenceResolution::Linked(LinkTarget::Entry {
+                module: tokens_module,
+                name: "tokenize"
+            })
+        );
+    }
+
+    /// An identifier starts with an ASCII letter or an underscore and contains only ASCII letters, digits and underscores.
+    #[test]
+    fn identifiers_contain_ascii_letters_digits_and_underscores() {
+        assert!(is_identifier("tokenize"));
+        assert!(is_identifier("_private2"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("2fast"));
+        assert!(!is_identifier("a-b"));
+        assert!(!is_identifier("naïve"));
+    }
+
+    /// A dotted path has identifiers that dots separate, and it can start with dots.
+    #[test]
+    fn dotted_paths_have_identifiers_between_dots() {
+        assert!(is_dotted_path("demo.tokens"));
+        assert!(is_dotted_path("tokenize"));
+        assert!(is_dotted_path(".tokens.tokenize"));
+        assert!(is_dotted_path("..up"));
+        assert!(!is_dotted_path(""));
+        assert!(!is_dotted_path("."));
+        assert!(!is_dotted_path("a..b"));
+        assert!(!is_dotted_path("a."));
+        assert!(!is_dotted_path("a.2b"));
     }
 }

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::language::Language;
 use crate::layout::{
     LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, TestLayout, join_path, split_path,
     strip_directory,
@@ -92,6 +93,7 @@ fn find_package_root(
     Err(LayoutError::PackageNotFound)
 }
 
+/// Finds the package, the source modules and the test files in the Python files.
 pub fn discover_python_layout(
     settings: &Settings,
     files: Vec<ProjectFile>,
@@ -158,6 +160,7 @@ pub fn discover_python_layout(
     };
     test_files.sort_by(|first, second| first.path.cmp(&second.path));
     Ok(ProjectLayout::new(
+        Language::Python,
         package,
         package_root,
         test_layout,
@@ -242,6 +245,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    use crate::language::Language;
     use crate::layout::{TestFileLookup, walk_project_files};
     use crate::settings::parse_settings;
 
@@ -464,7 +468,8 @@ mod tests {
         std::fs::create_dir(root.join("src/demo/folder.py")).unwrap();
         std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
         let settings = crate::settings::load_settings(root).unwrap();
-        let layout = discover_python_layout(&settings, walk_project_files(root)).unwrap();
+        let layout =
+            discover_python_layout(&settings, walk_project_files(root, Language::Python)).unwrap();
         assert!(layout.find_module("demo.folder").is_none());
         let name = |index: usize| layout.source_modules[index].module_path.clone();
         assert_eq!(

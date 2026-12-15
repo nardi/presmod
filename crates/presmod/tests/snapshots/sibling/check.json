@@ -102,14 +102,14 @@
     "severity": "warning",
     "path": "src/shapes/test_circle.py",
     "line": 10,
-    "message": "The first docstring paragraph for `test_zero_radius` is not one sentence."
+    "message": "The first paragraph of the docstring for `test_zero_radius` is not one sentence."
   },
   {
     "code": "PM011",
     "severity": "error",
     "path": "src/shapes/test_circle.py",
     "line": 18,
-    "message": "The test class `TestInner` is nested in another test class."
+    "message": "The chapter `TestInner` is nested in another chapter."
   },
   {
     "code": "PM006",
