@@ -1,0 +1,429 @@
+//! Contains `scan_cython`, which reads the Cython-specific declarations of a `.pyx` or
+//! `.pxd` file: `cimport` statements and `cdef`/`cpdef` declarations.
+//!
+//! The Python parser recovers from the Cython syntax, but it does not represent `cdef`
+//! or `cimport`, so this module scans the top-level lines of the file. Only lines that
+//! start at the first column count, so the declarations inside a function or class
+//! body are not read.
+
+use crate::summaries::DefinitionKindName;
+
+/// A `cimport` statement in a Cython file, with the line on which it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CythonImport {
+    /// The cimported module, as a dotted path.
+    pub module: String,
+    /// The name that the module is bound to, for `cimport a.b as c`. Without an alias,
+    /// the module is bound to its first part.
+    pub alias: Option<String>,
+    /// The cimported names with their bound names, as `(name, bound_name)` pairs, for a
+    /// `from` cimport. An empty list means that the whole module is cimported.
+    pub names: Vec<(String, String)>,
+    /// The line, counted from 1.
+    pub line: u32,
+}
+
+/// A top-level `cdef` or `cpdef` declaration in a Cython file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CythonDefinition {
+    /// The declared name.
+    pub name: String,
+    /// The kind of the declaration.
+    pub kind: DefinitionKindName,
+    /// The keyword that introduces the declaration: `cdef` or `cpdef`.
+    pub keyword: &'static str,
+    /// Whether the declaration is part of the public API: a `cpdef` item, a `cdef class`
+    /// or a `cdef public` attribute.
+    pub public: bool,
+    /// The line, counted from 1.
+    pub line: u32,
+    /// The byte offset at which the declaration line starts.
+    pub start: u32,
+    /// The byte offset at which the declaration line ends.
+    pub end: u32,
+    /// The first paragraph of the docstring, with collapsed whitespace.
+    pub docstring: Option<String>,
+}
+
+/// The Cython-specific declarations of a `.pyx` or `.pxd` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CythonFile {
+    /// The `cimport` statements, in source order.
+    pub imports: Vec<CythonImport>,
+    /// The top-level `cdef` and `cpdef` declarations, in source order.
+    pub definitions: Vec<CythonDefinition>,
+}
+
+/// Returns whether `path` has the extension of a Cython source file.
+pub fn is_cython_path(path: &str) -> bool {
+    matches!(
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str()),
+        Some("pyx" | "pxd")
+    )
+}
+
+/// Returns the Cython declarations in `text`, scanning only the top-level lines.
+pub fn scan_cython(text: &str) -> CythonFile {
+    let mut file = CythonFile::default();
+    let mut lines: Vec<(&str, u32)> = Vec::new();
+    let mut offset = 0;
+    for raw_line in text.split_inclusive('\n') {
+        lines.push((raw_line.trim_end_matches(['\n', '\r']), offset));
+        offset += raw_line.len() as u32;
+    }
+    let mut index = 0;
+    while index < lines.len() {
+        let (line, start) = lines[index];
+        let end = start + line.len() as u32;
+        let line_number = (index + 1) as u32;
+        if line.starts_with(|character: char| character.is_whitespace()) || line.trim().is_empty() {
+            index += 1;
+            continue;
+        }
+        let trimmed = line.trim_end();
+        if let Some(rest) = trimmed.strip_prefix("cimport ") {
+            file.imports
+                .extend(parse_cimport_modules(rest, line_number));
+        } else if let Some(rest) = trimmed.strip_prefix("from ") {
+            if let Some((module, names)) = parse_from_cimport(rest) {
+                file.imports.push(CythonImport {
+                    module,
+                    alias: None,
+                    names,
+                    line: line_number,
+                });
+            }
+        } else if let Some((rest, keyword)) = trimmed
+            .strip_prefix("cdef ")
+            .map(|rest| (rest, "cdef"))
+            .or_else(|| trimmed.strip_prefix("cpdef ").map(|rest| (rest, "cpdef")))
+            && let Some(definition) =
+                parse_cdef(rest, keyword, line_number, start, end, &lines, index)
+        {
+            file.definitions.push(definition);
+        }
+        index += 1;
+    }
+    file
+}
+
+/// Returns one module binding for each part of a `cimport a.b, c as d` statement.
+fn parse_cimport_modules(rest: &str, line: u32) -> Vec<CythonImport> {
+    split_top_level_commas(rest)
+        .iter()
+        .map(|part| {
+            let part = part.trim();
+            let (module, alias) = match part.split_once(" as ") {
+                Some((module, alias)) => (module.trim().to_owned(), Some(alias.trim().to_owned())),
+                None => (part.to_owned(), None),
+            };
+            CythonImport {
+                module,
+                alias,
+                names: Vec::new(),
+                line,
+            }
+        })
+        .collect()
+}
+
+/// Returns the module and the names of a `from a.b cimport x, y as z` statement.
+fn parse_from_cimport(rest: &str) -> Option<(String, Vec<(String, String)>)> {
+    let (module, names) = rest.split_once(" cimport ")?;
+    let names = split_top_level_commas(names)
+        .iter()
+        .map(|part| {
+            let part = part.trim();
+            match part.split_once(" as ") {
+                Some((name, bound)) => (name.trim().to_owned(), bound.trim().to_owned()),
+                None => (part.to_owned(), part.to_owned()),
+            }
+        })
+        .collect();
+    Some((module.trim().to_owned(), names))
+}
+
+/// Returns the declaration in a `cdef` or `cpdef` statement, or `None` for a statement
+/// that declares nothing, such as `cdef extern from "header.h":`.
+fn parse_cdef(
+    rest: &str,
+    keyword: &'static str,
+    line: u32,
+    start: u32,
+    end: u32,
+    lines: &[(&str, u32)],
+    index: usize,
+) -> Option<CythonDefinition> {
+    let (name, kind) = if let Some(name) = keyword_declaration(rest, "class") {
+        (name, DefinitionKindName::Class)
+    } else if let Some(name) = keyword_declaration(rest, "enum") {
+        (name, DefinitionKindName::Class)
+    } else if rest.starts_with("extern") || rest.starts_with("typedef") {
+        return None;
+    } else {
+        let before_assignment = rest.split('=').next().unwrap_or_default();
+        let name = match before_assignment.find('(') {
+            Some(position) => identifier_before(&before_assignment[..position])?,
+            None => last_identifier(before_assignment)?,
+        };
+        let kind = if before_assignment.contains('(') {
+            DefinitionKindName::Function
+        } else {
+            DefinitionKindName::Attribute
+        };
+        (name, kind)
+    };
+    let public = keyword == "cpdef" || kind == DefinitionKindName::Class || rest.contains("public");
+    Some(CythonDefinition {
+        name,
+        kind,
+        keyword,
+        public,
+        line,
+        start,
+        end,
+        docstring: read_docstring(lines, index),
+    })
+}
+
+/// Returns the identifier that follows the keyword `keyword` in `rest`.
+fn keyword_declaration(rest: &str, keyword: &str) -> Option<String> {
+    let position = rest.find(keyword)?;
+    let after = rest[position + keyword.len()..].trim_start();
+    let name: String = after
+        .chars()
+        .take_while(|character| character.is_alphanumeric() || *character == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Returns the identifier that ends at the end of `text`.
+fn identifier_before(text: &str) -> Option<String> {
+    let name: String = text
+        .trim_end()
+        .chars()
+        .rev()
+        .take_while(|character| character.is_alphanumeric() || *character == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Returns the last identifier in `text`.
+fn last_identifier(text: &str) -> Option<String> {
+    let mut name = String::new();
+    for character in text.chars().rev() {
+        if character.is_alphanumeric() || character == '_' {
+            name.insert(0, character);
+        } else if !name.is_empty() {
+            break;
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+/// Returns the first paragraph of the docstring that follows the line at `index`, if the
+/// first indented line is a string literal.
+fn read_docstring(lines: &[(&str, u32)], index: usize) -> Option<String> {
+    let (first_line, _) = lines.get(index + 1)?;
+    let first = first_line.trim_start();
+    let quote = if first.starts_with("\"\"\"") {
+        "\"\"\""
+    } else if first.starts_with("'''") {
+        "'''"
+    } else {
+        return None;
+    };
+    let mut collected = String::new();
+    let mut current = index + 1;
+    let mut remaining = first.strip_prefix(quote).unwrap_or_default();
+    loop {
+        if let Some(end) = remaining.find(quote) {
+            collected.push_str(&remaining[..end]);
+            break;
+        }
+        collected.push_str(remaining);
+        collected.push('\n');
+        current += 1;
+        remaining = lines.get(current)?.0;
+    }
+    let paragraph = collected.split("\n\n").next().unwrap_or_default();
+    let collapsed = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
+/// Splits `text` at commas that are not inside brackets or quotes.
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth: u32 = 0;
+    let mut quote = None;
+    let mut start = 0;
+    for (position, character) in text.char_indices() {
+        match character {
+            '"' | '\'' => {
+                if quote == Some(character) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(character);
+                }
+            }
+            '(' | '[' | '{' if quote.is_none() => depth += 1,
+            ')' | ']' | '}' if quote.is_none() => depth = depth.saturating_sub(1),
+            ',' if depth == 0 && quote.is_none() => {
+                parts.push(&text[start..position]);
+                start = position + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows which top-level lines the scanner reads as Cython declarations.
+    use super::{CythonDefinition, CythonFile, CythonImport, is_cython_path, scan_cython};
+    use crate::summaries::DefinitionKindName;
+
+    /// `cimport` statements become module and name bindings.
+    #[test]
+    fn cimport_statements_bind_modules_and_names() {
+        let file = scan_cython(
+            "cimport cyxla\ncimport a.b as c, d\nfrom cyxla._native cimport run, stop as halt\n",
+        );
+        assert_eq!(
+            file.imports,
+            [
+                CythonImport {
+                    module: "cyxla".to_owned(),
+                    alias: None,
+                    names: vec![],
+                    line: 1,
+                },
+                CythonImport {
+                    module: "a.b".to_owned(),
+                    alias: Some("c".to_owned()),
+                    names: vec![],
+                    line: 2,
+                },
+                CythonImport {
+                    module: "d".to_owned(),
+                    alias: None,
+                    names: vec![],
+                    line: 2,
+                },
+                CythonImport {
+                    module: "cyxla._native".to_owned(),
+                    alias: None,
+                    names: vec![
+                        ("run".to_owned(), "run".to_owned()),
+                        ("stop".to_owned(), "halt".to_owned())
+                    ],
+                    line: 3,
+                },
+            ]
+        );
+    }
+
+    /// `cdef` and `cpdef` declarations become definitions with their docstring.
+    #[test]
+    fn cdef_declarations_become_definitions() {
+        let file = scan_cython(concat!(
+            "cdef class Native:\n",
+            "    \"\"\"A native type.\n",
+            "\n",
+            "    More.\"\"\"\n",
+            "cpdef int run(int x):\n",
+            "    \"\"\"Runs.\"\"\"\n",
+            "    return x\n",
+            "cdef int LIMIT = 3\n",
+            "cdef extern from \"header.h\":\n",
+            "    int helper()\n",
+            "ctypedef int word\n",
+        ));
+        let definitions: Vec<(
+            String,
+            DefinitionKindName,
+            &'static str,
+            bool,
+            Option<String>,
+        )> = file
+            .definitions
+            .iter()
+            .map(|definition| {
+                (
+                    definition.name.clone(),
+                    definition.kind,
+                    definition.keyword,
+                    definition.public,
+                    definition.docstring.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            definitions,
+            [
+                (
+                    "Native".to_owned(),
+                    DefinitionKindName::Class,
+                    "cdef",
+                    true,
+                    Some("A native type.".to_owned())
+                ),
+                (
+                    "run".to_owned(),
+                    DefinitionKindName::Function,
+                    "cpdef",
+                    true,
+                    Some("Runs.".to_owned())
+                ),
+                (
+                    "LIMIT".to_owned(),
+                    DefinitionKindName::Attribute,
+                    "cdef",
+                    false,
+                    None
+                ),
+            ]
+        );
+        assert_eq!(file.definitions[0].line, 1);
+        assert_eq!(file.definitions[0].start, 0);
+    }
+
+    /// Indented lines and Python statements are not Cython declarations.
+    #[test]
+    fn only_top_level_lines_are_scanned() {
+        let file = scan_cython("def f():\n    cdef int x\n    cimport os\nimport sys\n");
+        assert!(file.definitions.is_empty());
+        assert!(file.imports.is_empty());
+    }
+
+    /// Only `.pyx` and `.pxd` paths are Cython files, and an empty `CythonFile` has no
+    /// declarations.
+    #[test]
+    fn cython_paths_and_empty_files() {
+        assert!(is_cython_path("src/a.pyx"));
+        assert!(is_cython_path("src/a.pxd"));
+        assert!(!is_cython_path("src/a.py"));
+        assert!(!is_cython_path("src/a.pyi"));
+        let file = CythonFile::default();
+        assert!(file.definitions.is_empty());
+        assert!(file.imports.is_empty());
+        let definition = CythonDefinition {
+            name: "run".to_owned(),
+            kind: DefinitionKindName::Function,
+            keyword: "cpdef",
+            public: true,
+            line: 1,
+            start: 0,
+            end: 16,
+            docstring: None,
+        };
+        assert_eq!(definition.name, "run");
+    }
+}

@@ -8,6 +8,7 @@ use ruff_python_ast::{ModModule, PySourceType, Stmt};
 use ruff_python_parser::{Parsed, parse_unchecked_source};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use crate::cython::{CythonFile, is_cython_path, scan_cython};
 use crate::language::Language;
 use crate::rust_syntax::{RustSyntax, parse_rust_file};
 
@@ -27,6 +28,8 @@ pub struct SourceFile {
     pub text: String,
     /// The syntax tree.
     pub syntax: SyntaxTree,
+    /// The Cython declarations of a `.pyx` or `.pxd` file, or `None` for another file.
+    pub cython: Option<CythonFile>,
     /// The byte offset at which each line starts.
     line_starts: Vec<u32>,
 }
@@ -35,10 +38,12 @@ impl SourceFile {
     /// Parses `text` as the content of the file at `path`, with the parser for `language`.
     ///
     /// The Python parser recovers from syntax errors, so a Python file with an error
-    /// still has a syntax tree for the statements that it can parse. The Rust parser
-    /// does not recover, so a Rust file with an error has an empty syntax tree. An error
-    /// in the body of a Rust function outside test code is not found, because
-    /// `parse_rust_file` removes these bodies.
+    /// still has a syntax tree for the statements that it can parse. A `.pyi` stub file
+    /// is parsed in stub mode, and a `.pyx` or `.pxd` Cython file is parsed in Python
+    /// mode with the Cython declarations scanned separately. The Rust parser does not
+    /// recover, so a Rust file with an error has an empty syntax tree. An error in the
+    /// body of a Rust function outside test code is not found, because `parse_rust_file`
+    /// removes these bodies.
     pub fn parse(language: Language, path: String, text: String) -> SourceFile {
         let line_starts = std::iter::once(0)
             .chain(
@@ -48,14 +53,24 @@ impl SourceFile {
             .collect();
         let syntax = match language {
             Language::Python => {
-                SyntaxTree::Python(parse_unchecked_source(&text, PySourceType::Python))
+                let source_type = match std::path::Path::new(&path)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                {
+                    Some("pyi") => PySourceType::Stub,
+                    _ => PySourceType::Python,
+                };
+                SyntaxTree::Python(parse_unchecked_source(&text, source_type))
             }
             Language::Rust => SyntaxTree::Rust(parse_rust_file(&text)),
         };
+        let cython =
+            (language == Language::Python && is_cython_path(&path)).then(|| scan_cython(&text));
         SourceFile {
             path,
             text,
             syntax,
+            cython,
             line_starts,
         }
     }
@@ -238,6 +253,37 @@ mod tests {
         let rust = SourceFile::parse(Language::Rust, "a.rs".to_owned(), "fn f() {}\n".to_owned());
         assert!(matches!(rust.syntax, SyntaxTree::Rust(_)));
         assert!(rust.rust().is_some());
+    }
+
+    /// A `.pyi` file is parsed in stub mode, and a `.pyx` or `.pxd` file gets the Cython
+    /// declarations in addition to the recovered Python syntax tree.
+    #[test]
+    fn cython_and_stub_files_have_their_own_parse() {
+        let stub = SourceFile::parse(
+            Language::Python,
+            "a.pyi".to_owned(),
+            "def run(x: int) -> int: ...\n".to_owned(),
+        );
+        assert!(stub.cython.is_none());
+        assert_eq!(stub.statements().len(), 1);
+        let pyx = SourceFile::parse(
+            Language::Python,
+            "a.pyx".to_owned(),
+            "cimport os\ncpdef int run(int x):\n    \"\"\"Runs.\"\"\"\n    return x\n".to_owned(),
+        );
+        let cython = pyx.cython.as_ref().unwrap();
+        assert_eq!(cython.imports.len(), 1);
+        assert_eq!(cython.definitions.len(), 1);
+        assert_eq!(cython.definitions[0].name, "run");
+        assert_eq!(cython.definitions[0].docstring.as_deref(), Some("Runs."));
+        let pxd = SourceFile::parse(
+            Language::Python,
+            "a.pxd".to_owned(),
+            "cdef class Native:\n    pass\n".to_owned(),
+        );
+        assert!(pxd.cython.is_some());
+        let plain = SourceFile::parse(Language::Python, "a.py".to_owned(), "x = 1\n".to_owned());
+        assert!(plain.cython.is_none());
     }
 
     /// The last line ends at the end of the text when the text has no final newline.

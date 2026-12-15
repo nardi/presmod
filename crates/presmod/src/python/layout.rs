@@ -17,13 +17,45 @@ use crate::settings::Settings;
 /// The name of the directory that contains the package in a `src` layout.
 const SOURCE_DIRECTORY: &str = "src";
 
+/// The extensions of the module files, which are the source modules of a package.
+const MODULE_EXTENSIONS: [&str; 2] = ["py", "pyx"];
+
+/// The extensions of the companion files, which declare or stub the module with the same
+/// name: `.pxd` declaration files and `.pyi` stub files.
+const COMPANION_EXTENSIONS: [&str; 2] = ["pxd", "pyi"];
+
+/// Returns the stem of a Python source file name, or `None` for a name without a source
+/// extension.
+fn source_stem(file_name: &str) -> Option<&str> {
+    MODULE_EXTENSIONS
+        .iter()
+        .chain(COMPANION_EXTENSIONS.iter())
+        .find_map(|extension| file_name.strip_suffix(&format!(".{extension}")))
+}
+
+/// Returns whether a file name is the file of a source module, a `.py` or `.pyx` file.
+fn is_module_file_name(file_name: &str) -> bool {
+    MODULE_EXTENSIONS
+        .iter()
+        .any(|extension| file_name.ends_with(&format!(".{extension}")))
+}
+
+/// Returns whether a file name is a package marker: an `__init__.py`, `__init__.pyx` or
+/// `__init__.pxd` file. An `__init__.pyi` stub is not a package marker.
+fn is_package_marker(file_name: &str) -> bool {
+    source_stem(file_name) == Some("__init__")
+        && !file_name.ends_with(".pyi")
+        && (is_module_file_name(file_name) || file_name.ends_with(".pxd"))
+}
+
 /// Returns the test file name for a source module file name.
 ///
-/// The name is `test_` followed by the module name without leading underscores. For a
-/// name with two leading and two trailing underscores, such as `__init__.py`, the
-/// trailing underscores are removed as well.
+/// The name is `test_` followed by the module name without leading underscores. A `.pyx`
+/// module has the same test file as the `.py` module with the same name. For a name with
+/// two leading and two trailing underscores, such as `__init__.py`, the trailing
+/// underscores are removed as well.
 pub fn create_test_file_name(file_name: &str) -> String {
-    let stem = file_name.strip_suffix(".py").unwrap_or(file_name);
+    let stem = source_stem(file_name).unwrap_or(file_name);
     let name = match stem
         .strip_prefix("__")
         .and_then(|rest| rest.strip_suffix("__"))
@@ -54,11 +86,15 @@ fn find_package_root(
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .is_ok()
     };
+    let has_package_marker = |directory: &str| {
+        has_file(&format!("{directory}/__init__.py"))
+            || has_file(&format!("{directory}/__init__.pxd"))
+    };
     let find_directory = |package: &str| {
         let with_source = format!("{SOURCE_DIRECTORY}/{package}");
-        if has_file(&format!("{with_source}/__init__.py")) {
+        if has_package_marker(&with_source) {
             Some(with_source)
-        } else if has_file(&format!("{package}/__init__.py")) {
+        } else if has_package_marker(package) {
             Some(package.to_owned())
         } else {
             None
@@ -83,7 +119,7 @@ fn find_package_root(
         let mut packages = files.iter().filter_map(|file| {
             let relative = strip_directory(&file.path, parent)?;
             let (directory, name) = split_path(relative);
-            (name == "__init__.py" && !directory.is_empty() && !directory.contains('/'))
+            (is_package_marker(name) && !directory.is_empty() && !directory.contains('/'))
                 .then_some(directory)
         });
         if let (Some(package), None) = (packages.next(), packages.next()) {
@@ -104,12 +140,15 @@ pub fn discover_python_layout(
         .filter_map(|file| {
             let relative = strip_directory(&file.path, &package_root)?;
             let (directory, name) = split_path(relative);
-            (name == "__init__.py").then_some(directory)
+            is_package_marker(name).then_some(directory)
         })
         .collect();
-    let mut source_modules = Vec::new();
     let mut sibling_tests = Vec::new();
     let mut other_tests = Vec::new();
+    // The files of each module, keyed by its directory and stem. The first module file
+    // becomes the file of the source module, and the other files with the same stem,
+    // such as a `.pxd` or `.pyi` companion, are attached to it.
+    let mut module_files: BTreeMap<(String, String), Vec<&ProjectFile>> = BTreeMap::new();
     for file in &files {
         let Some(relative) = strip_directory(&file.path, &package_root) else {
             if is_test_file_name(split_path(&file.path).1) {
@@ -124,15 +163,43 @@ pub fn discover_python_layout(
         }
         if is_test_file_name(name) {
             sibling_tests.push(file.clone());
-        } else if name != "conftest.py" {
-            source_modules.push(create_source_module(
-                &package,
-                directory,
-                name,
-                file.clone(),
-            ));
+        } else if name != "conftest.py"
+            && let Some(stem) = source_stem(name)
+        {
+            module_files
+                .entry((directory.to_owned(), stem.to_owned()))
+                .or_default()
+                .push(file);
         }
     }
+    let mut source_modules = Vec::new();
+    for ((directory, _stem), group) in module_files {
+        // A `.py` file is the module file when both a `.py` and a `.pyx` file exist.
+        let primary_index = group
+            .iter()
+            .position(|file| split_path(&file.path).1.ends_with(".py"))
+            .or_else(|| {
+                group
+                    .iter()
+                    .position(|file| split_path(&file.path).1.ends_with(".pyx"))
+            })
+            .unwrap_or(0);
+        let primary = group[primary_index];
+        let companions: Vec<ProjectFile> = group
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != primary_index)
+            .map(|(_, file)| (*file).clone())
+            .collect();
+        source_modules.push(create_source_module(
+            &package,
+            &directory,
+            split_path(&primary.path).1,
+            (*primary).clone(),
+            companions,
+        ));
+    }
+    source_modules.sort_by(|first, second| first.file.path.cmp(&second.file.path));
     let test_names: HashSet<(String, String)> = source_modules
         .iter()
         .map(|module| {
@@ -169,14 +236,16 @@ pub fn discover_python_layout(
     ))
 }
 
-/// Creates the record for a source module from its location in the package.
+/// Creates the record for a source module from its location in the package, with the
+/// `.pxd` and `.pyi` companions of the module.
 fn create_source_module(
     package: &str,
     directory: &str,
     name: &str,
     file: ProjectFile,
+    companions: Vec<ProjectFile>,
 ) -> SourceModuleFile {
-    let stem = name.strip_suffix(".py").unwrap_or(name);
+    let stem = source_stem(name).unwrap_or(name);
     let mut module_path = package.to_owned();
     for part in directory.split('/').filter(|part| !part.is_empty()) {
         module_path.push('.');
@@ -189,6 +258,7 @@ fn create_source_module(
     }
     SourceModuleFile {
         file,
+        companions,
         module_path,
         package_directory: directory.to_owned(),
         test_file_name: create_test_file_name(name),
@@ -336,6 +406,73 @@ mod tests {
             TestFileLookup::Missing {
                 expected_path: "tests/unit/syntax/test_init.py".to_owned()
             }
+        );
+    }
+
+    /// A `.pyx` file is a source module with a `.py` test file, and `.pxd` and `.pyi`
+    /// files are companions of the module with the same name.
+    #[test]
+    fn cython_files_form_one_logical_module() {
+        let layout = layout(
+            "[project]\nname = \"cydemo\"\n",
+            &[
+                "src/cydemo/__init__.py",
+                "src/cydemo/__init__.pxd",
+                "src/cydemo/_native.pyx",
+                "src/cydemo/_native.pxd",
+                "src/cydemo/_native.pyi",
+                "src/cydemo/tokens.py",
+                "tests/test_native.py",
+                "tests/test_tokens.py",
+            ],
+        )
+        .unwrap();
+        let paths: Vec<&str> = layout
+            .source_modules
+            .iter()
+            .map(|module| module.module_path.as_str())
+            .collect();
+        assert_eq!(paths, ["cydemo", "cydemo._native", "cydemo.tokens"]);
+        let native = layout.find_module("cydemo._native").unwrap();
+        let module = &layout.source_modules[native];
+        assert_eq!(module.file.path, "src/cydemo/_native.pyx");
+        let companions: Vec<&str> = module
+            .companions
+            .iter()
+            .map(|companion| companion.path.as_str())
+            .collect();
+        assert_eq!(
+            companions,
+            ["src/cydemo/_native.pxd", "src/cydemo/_native.pyi"]
+        );
+        assert_eq!(module.test_file_name, "test_native.py");
+        let test_file = layout.find_test_file_path("tests/test_native.py").unwrap();
+        assert_eq!(
+            layout.find_test_file(native),
+            TestFileLookup::Found(test_file)
+        );
+        assert_eq!(layout.find_source_module(test_file), [native]);
+        // The `__init__.pxd` file is a companion of the package, not a module of its own.
+        let package = layout.find_module("cydemo").unwrap();
+        assert_eq!(
+            layout.source_modules[package].companions[0].path,
+            "src/cydemo/__init__.pxd"
+        );
+    }
+
+    /// A package with only an `__init__.pxd` file is found as well.
+    #[test]
+    fn a_pxd_init_file_marks_a_package() {
+        let layout = layout(
+            "[tool.presmod]\npackage = \"cydemo\"\n",
+            &["src/cydemo/__init__.pxd", "src/cydemo/_native.pyx"],
+        )
+        .unwrap();
+        assert_eq!(layout.package_root, "src/cydemo");
+        let native = layout.find_module("cydemo._native").unwrap();
+        assert_eq!(
+            layout.source_modules[native].file.path,
+            "src/cydemo/_native.pyx"
         );
     }
 

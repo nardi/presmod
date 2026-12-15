@@ -26,6 +26,7 @@ pub mod code_changes;
 pub mod command_error;
 pub mod commands;
 pub mod coverage;
+pub mod cython;
 pub mod diff;
 pub mod diff_html;
 pub mod diff_json;

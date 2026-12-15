@@ -169,6 +169,7 @@ fn create_rust_module(
     }
     SourceModuleFile {
         file: file.clone(),
+        companions: Vec::new(),
         module_path,
         package_directory: directory.to_owned(),
         test_file_name: name.to_owned(),

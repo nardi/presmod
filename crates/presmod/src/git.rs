@@ -400,9 +400,11 @@ pub fn select_source_files(language: Language, files: &[CommitFile]) -> Vec<Proj
     files
         .iter()
         .filter(|file| {
-            Path::new(&file.path)
-                .extension()
-                .is_some_and(|extension| extension == language.source_extension())
+            Path::new(&file.path).extension().is_some_and(|extension| {
+                language
+                    .source_extensions()
+                    .contains(&extension.to_str().unwrap_or_default())
+            })
         })
         .map(|file| ProjectFile {
             path: file.path.clone(),
