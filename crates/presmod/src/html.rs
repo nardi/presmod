@@ -15,9 +15,10 @@ use pulldown_latex::{RenderConfig, Storage, push_mathml};
 
 use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlighted_python};
 use crate::imports::ImportBinding;
-use crate::index::{DefinitionKindName, FileSummary, ModuleId, NameTarget, ProjectIndex};
+use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::markdown::markdown_options;
-use crate::posters::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
+use crate::poster_model::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
+use crate::summaries::{DefinitionKindName, FileSummary};
 
 /// The stylesheet for the poster pages.
 const PAGE_STYLESHEET: &str = include_str!("assets/poster.css");
@@ -728,13 +729,13 @@ pub fn write_error_page_html<W: Write>(output: &mut W, message: &str) -> fmt::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::ViolationSink;
     use crate::markdown::write_poster_markdown;
     use crate::posters::{PosterInputs, create_poster};
     use crate::project::testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::settings::RuleLevels;
     use crate::testing::assert_write_errors_are_returned;
+    use crate::violations::ViolationSink;
 
     /// Renders the page for a module in a memory project.
     fn render_page(files: &[(&str, &str)], module_path: &str, theme: PageTheme) -> String {

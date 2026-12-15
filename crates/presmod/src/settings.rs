@@ -12,8 +12,8 @@ use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::checks::{RuleLevel, Severity};
 use crate::rules::Rule;
+use crate::rules::{RuleLevel, Severity};
 
 /// The name of the project file that contains the settings.
 pub const PROJECT_FILE_NAME: &str = "pyproject.toml";

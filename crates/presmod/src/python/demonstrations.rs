@@ -1,5 +1,5 @@
-//! Contains `create_demonstrations_section`, which divides a test file into code blocks,
-//! chapters and demonstrations, and `find_demonstrated_names`, which finds the
+//! Contains `create_python_demonstrations_section`, which divides a test file into code blocks,
+//! chapters and demonstrations, and `find_python_demonstrated_names`, which finds the
 //! definitions that each demonstration refers to.
 //!
 //! The demonstrations section shows the whole test file in source order. A test item
@@ -12,18 +12,20 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextLen, TextSize};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
-use crate::definition_order::report_late_definitions;
+use crate::code_blocks::read_code_block;
 use crate::docstrings::{read_body_docstring, string_statement};
 use crate::imports::{ImportBinding, ImportSummary};
-use crate::index::{ModuleId, NameTarget, ProjectIndex, is_test_class_name, is_test_function_name};
-use crate::posters::{
+use crate::index::{ModuleId, NameTarget, ProjectIndex};
+use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
     DemonstrationsSection, IndentedCode, Numbering, PosterTestFile, TestFileItem,
 };
+use crate::python::definition_order::report_late_definitions;
+use crate::python::summary::{is_test_class_name, is_test_function_name};
 use crate::rules::Rule;
 use crate::sources::SourceFile;
 use crate::titles::{GeneratedTitleReason, Title, select_title};
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// A statement in a test file or a test class, by its role on the poster.
 enum TestStatement<'a> {
@@ -48,11 +50,6 @@ fn classify_statement(statement: &Stmt) -> TestStatement<'_> {
     }
 }
 
-/// Returns the number of whitespace characters at the start of a line.
-fn measure_line_indentation(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 /// Divides one test file into code blocks, chapters and demonstrations.
 struct TestFileReader<'a, 's> {
     /// The parsed test file.
@@ -67,28 +64,7 @@ impl<'a> TestFileReader<'a, '_> {
     /// Returns the code between two offsets, without the blank lines at the start and the
     /// whitespace at the end, or `None` if it contains only whitespace.
     fn read_code(&self, start: TextSize, end: TextSize) -> Option<IndentedCode<'a>> {
-        if start >= end {
-            return None;
-        }
-        let text = &self.source.text[start.to_usize()..end.to_usize()];
-        let content = text.trim();
-        if content.is_empty() {
-            return None;
-        }
-        // The code starts at the start of its first line that is not blank.
-        let leading = &text[..text.len() - text.trim_start().len()];
-        let first_line_start = leading.rfind('\n').map_or(0, |index| index + 1);
-        let text = text[first_line_start..].trim_end();
-        let indentation = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(measure_line_indentation)
-            .min()
-            .unwrap_or(0);
-        Some(IndentedCode {
-            text,
-            indentation: u16::try_from(indentation).unwrap_or(u16::MAX),
-        })
+        read_code_block(self.source, start, end)
     }
 
     /// Returns the start of the first line that belongs to a test item: its first
@@ -246,7 +222,7 @@ impl<'a> TestFileReader<'a, '_> {
 
 /// Creates the demonstrations section for a test file and reports `PM008` to `PM011` and
 /// `PM019`.
-pub fn create_demonstrations_section<'a>(
+pub fn create_python_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,
 ) -> DemonstrationsSection<'a> {
@@ -423,7 +399,7 @@ impl<'b> Visitor<'b> for ReferenceCollector<'_, '_> {
 /// A demonstration refers to a definition when its body contains a name or attribute
 /// expression that resolves to it through an import from the module itself. An import
 /// through a package that re-exports the definition does not count.
-pub fn find_demonstrated_names<'i>(
+pub fn find_python_demonstrated_names<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
     test_file: usize,
@@ -451,6 +427,7 @@ pub fn find_demonstrated_names<'i>(
 
 #[cfg(test)]
 mod tests {
+    //! Shows how test files become demonstrations in the rendered poster.
     use crate::project::testing::{DEMO_FILES, render_markdown_poster};
     use crate::rules::Rule;
 
@@ -462,6 +439,7 @@ mod tests {
         render_markdown_poster(&files, "demo.tokens")
     }
 
+    /// A test body on the `def` line and a test with only a docstring are both shown.
     #[test]
     fn a_body_on_the_def_line_and_an_empty_body_are_shown() {
         let (markdown, _) = render_with_test_file(
@@ -475,6 +453,7 @@ mod tests {
         );
     }
 
+    /// A test class without a docstring becomes a chapter with its test methods as sections.
     #[test]
     fn test_classes_without_a_docstring_are_chapters() {
         let (markdown, _) = render_with_test_file(
@@ -488,12 +467,14 @@ mod tests {
         );
     }
 
+    /// A test file without tests adds no demonstrations section.
     #[test]
     fn a_test_file_without_tests_has_no_demonstrations() {
         let (markdown, _) = render_with_test_file("\"\"\"Doc.\"\"\"\n\nvalue = 1\n");
         assert!(!markdown.contains("## Demonstrations"), "{markdown}");
     }
 
+    /// Comments directly above a test are not shown, while a comment on an import line is kept.
     #[test]
     fn comments_directly_above_a_test_are_not_shown() {
         let (markdown, _) = render_with_test_file(
@@ -510,6 +491,7 @@ mod tests {
         assert!(!markdown.contains("About the test"), "{markdown}");
     }
 
+    /// A name counts as demonstrated only when the test imports it from the module itself.
     #[test]
     fn only_imports_from_the_module_itself_are_demonstrations() {
         let undemonstrated = |test_file: &str| {

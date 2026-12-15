@@ -13,10 +13,7 @@ use std::path::Path;
 use similar::{Algorithm, DiffTag};
 
 use crate::cache::Cache;
-use crate::checks::{
-    CheckSelection, RuleViolation, Severity, ViolationFile, ViolationSink, check_project,
-    select_checked_modules,
-};
+use crate::checks::{CheckSelection, check_project, select_checked_modules};
 use crate::code_changes::{CodeChange, DemonstrationSources, SourceRevision, create_code_changes};
 use crate::commands::{CommandError, resolve_override_file};
 use crate::coverage::CoverageReport;
@@ -25,17 +22,20 @@ use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_py
 use crate::index::{ModuleId, ProjectIndex, to_module_id};
 use crate::layout::walk_project_files;
 use crate::markdown::{DemonstrationNumber, write_declaration, write_dedented_code};
-use crate::posters::{
+use crate::poster_model::{
     ChapterHeading, ChapterItem, DefinitionKind, Demonstration, EntryOrigin, InterfaceSection,
-    PosterInputs, TestFileItem, create_poster,
+    TestFileItem,
 };
+use crate::posters::{PosterInputs, create_poster};
 use crate::project::{DiskReader, FileReader, Project, ProjectError};
 use crate::rules::Rule;
+use crate::rules::Severity;
 use crate::settings::{
     PROJECT_FILE_NAME, RuleLevels, SettingsError, find_project_root, parse_settings,
     read_lint_table, read_project_file,
 };
 use crate::titles::{TitleSource, write_title};
+use crate::violations::{RuleViolation, ViolationFile, ViolationSink};
 
 /// A module in the index of the old revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -461,7 +461,7 @@ pub fn create_poster_content(project: &Project, module: ModuleId) -> PosterConte
     }
     let numbering = poster.demonstrations.numbering();
     let mut chapter_number = 0;
-    let crate::posters::DemonstrationsSection::TestFile {
+    let crate::poster_model::DemonstrationsSection::TestFile {
         introduction,
         items,
         ..
