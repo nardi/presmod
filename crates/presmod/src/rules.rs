@@ -6,7 +6,47 @@
 
 use std::fmt::{self, Write};
 
-use crate::checks::{RuleLevel, Severity};
+impl Rule {
+    /// Returns the level of the rule when `pyproject.toml` does not set one.
+    pub fn default_level(self) -> RuleLevel {
+        match self {
+            Rule::MissingTestFileDocstring
+            | Rule::MissingTestDocstring
+            | Rule::GeneratedTitle
+            | Rule::UndemonstratedName
+            | Rule::UnresolvedReference
+            | Rule::UncoveredName
+            | Rule::MultiSentenceSummary
+            | Rule::MissingEntryDocstring
+            | Rule::LateTestDefinition => RuleLevel::Reported(Severity::Warning),
+            _ => RuleLevel::Reported(Severity::Error),
+        }
+    }
+}
+
+/// The severity of a rule violation, which sets the exit status of `presmod check`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    /// Returns the name of the severity in lower case, as in the JSON output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// The configured level of a rule for one file, from the defaults or `[tool.presmod.lint]`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RuleLevel {
+    Off,
+    Reported(Severity),
+}
 
 /// The text that explains one rule.
 pub struct RuleText {

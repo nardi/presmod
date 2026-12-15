@@ -1,6 +1,6 @@
 //! Contains `read_all_names`, which reads `__all__` from the syntax tree,
 //! `collect_definitions`, which finds the module-level definitions, and
-//! `create_interface_section`, which applies the interface rules to a module.
+//! `create_python_interface_section`, which applies the interface rules to a module.
 //!
 //! The interface rules depend on the definitions in the module and on the names that its
 //! imports bind, so this module also finds the names that the declarations in the
@@ -12,53 +12,17 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef, StringLiteral};
 use ruff_python_parser::parse_string_annotation;
 use ruff_text_size::{Ranged, TextSize};
-use serde::{Deserialize, Serialize};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{Docstring, read_body_docstring, read_docstring, string_statement};
-use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
-use crate::posters::{
+use crate::poster_model::{
     CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
-    Signature, SignatureParameter,
+    Signature, SignatureParameter, find_external_import,
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
-
-/// A name in `__all__`, with the line on which it is written.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllName {
-    /// The name.
-    pub name: String,
-    /// The line, counted from 1.
-    pub line: u32,
-}
-
-/// The `__all__` assignment in a module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AllNames {
-    /// The module has no `__all__`.
-    Undeclared,
-    /// The `__all__` value is not a list or tuple with only string literals.
-    NotLiteral { line: u32 },
-    /// The names in `__all__` order.
-    Declared(Vec<AllName>),
-}
-
-impl AllNames {
-    /// Returns the names, which is an empty slice unless `__all__` is a literal.
-    pub fn names(&self) -> &[AllName] {
-        match self {
-            AllNames::Declared(names) => names,
-            _ => &[],
-        }
-    }
-
-    /// Returns whether `__all__` contains `name`.
-    pub fn contains(&self, name: &str) -> bool {
-        self.names().iter().any(|entry| entry.name == name)
-    }
-}
+use crate::summaries::{AllName, AllNames};
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Returns the string literals in a list or tuple, or `None` if the value is not such a literal.
 fn read_string_list(source: &SourceFile, value: &Expr) -> Option<Vec<AllName>> {
@@ -640,52 +604,12 @@ fn create_definition<'a>(
     }
 }
 
-/// Returns the origin of an imported name that does not resolve to a definition in the
-/// project, or `None` if no import binds the name.
-fn find_external_import<'a>(
-    imports: &'a [ImportSummary],
-    name: &'a str,
-) -> Option<EntryOrigin<'a>> {
-    for import in imports.iter().rev() {
-        match &import.binding {
-            ImportBinding::Module {
-                bound_name,
-                bound_module,
-                ..
-            } if bound_name == name => {
-                return Some(EntryOrigin::ExternalImport {
-                    module: bound_module,
-                    name: None,
-                });
-            }
-            ImportBinding::Name {
-                module,
-                name: imported,
-                bound_name,
-            } if bound_name == name => {
-                return Some(EntryOrigin::ExternalImport {
-                    module,
-                    name: Some(imported),
-                });
-            }
-            _ => {}
-        }
-    }
-    imports.iter().find_map(|import| match &import.binding {
-        ImportBinding::Star { module } => Some(EntryOrigin::ExternalImport {
-            module,
-            name: Some(name),
-        }),
-        _ => None,
-    })
-}
-
 /// Creates the public interface section for a module and reports `PM002` to `PM004` and
 /// `PM018`.
 ///
 /// The entries for defined names have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
-pub fn create_interface_section<'a>(
+pub fn create_python_interface_section<'a>(
     index: &'a ProjectIndex,
     module: ModuleId,
     source: &'a SourceFile,

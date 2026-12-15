@@ -18,10 +18,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::aliases::AliasError;
 use crate::cache::{Cache, RenderedKind};
-use crate::checks::{
-    CheckSelection, RuleLevel, Severity, ViolationSink, check_project, is_checked,
-    select_checked_modules,
-};
+use crate::checks::{CheckSelection, check_project, is_checked, select_checked_modules};
 use crate::coverage::{CoverageError, CoverageReport};
 use crate::diff::{
     LoadedRevisions, ModuleChange, NewModuleId, ProjectDiff, RevisionOptions, RevisionProject,
@@ -35,15 +32,18 @@ use crate::html::{PageTheme, write_page_html, write_poster_html};
 use crate::index::{ModuleId, to_module_id};
 use crate::layout::{LayoutError, ProjectFile, relative_project_path, walk_project_files};
 use crate::markdown::write_poster_markdown;
-use crate::posters::{Poster, PosterInputs, create_poster};
+use crate::poster_model::Poster;
+use crate::posters::{PosterInputs, create_poster};
 use crate::project::{DiskReader, Project, ProjectError};
 use crate::rules::Rule;
+use crate::rules::{RuleLevel, Severity};
 use crate::rules::{write_rule_explanation, write_rule_list};
 use crate::settings::{SettingsError, load_settings};
 use crate::terminal::{
     PathDisplay, Spinner, StatusWriter, format_duration, write_styled_markdown,
     write_violations_json, write_violations_text,
 };
+use crate::violations::ViolationSink;
 
 /// An error that stops a command.
 #[derive(Debug)]

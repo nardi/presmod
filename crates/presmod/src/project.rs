@@ -12,10 +12,12 @@ use std::io;
 use std::path::Path;
 
 use crate::cache::Cache;
-use crate::index::{FileRole, FileSummary, ModuleId, ProjectIndex, summarize_file};
-use crate::layout::{LayoutError, ProjectFile, ProjectLayout};
+use crate::index::{ModuleId, ProjectIndex};
+use crate::layout::{LayoutError, ProjectFile};
+use crate::python::{discover_python_layout, summarize_python_file};
 use crate::settings::Settings;
 use crate::sources::{FileId, SourceFile, SourceStore};
+use crate::summaries::{FileRole, FileSummary};
 
 /// The source of the file content for a project.
 pub trait FileReader {
@@ -114,7 +116,7 @@ impl Project {
         reader: &mut R,
         cache: &mut Cache,
     ) -> Result<Project, ProjectError> {
-        let layout = ProjectLayout::discover(&settings, files).map_err(ProjectError::Layout)?;
+        let layout = discover_python_layout(&settings, files).map_err(ProjectError::Layout)?;
         let mut sources = SourceStore::default();
         let mut module_sources = Vec::with_capacity(layout.source_modules.len());
         let mut module_summaries = Vec::with_capacity(layout.source_modules.len());
@@ -219,7 +221,7 @@ fn summarize_project_file<R: FileReader>(
         return Ok((summary, None));
     }
     let id = parse_file(file.path.clone(), reader, sources)?;
-    let summary = summarize_file(sources.get(id), role);
+    let summary = summarize_python_file(sources.get(id), role);
     match &blob {
         Some(None) => cache.store_summary(file, &summary),
         Some(Some(blob)) => cache.store_blob_summary(&file.path, blob, &summary),
@@ -236,9 +238,9 @@ pub mod testing {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::checks::ViolationSink;
     use crate::rules::Rule;
     use crate::settings::parse_settings;
+    use crate::violations::ViolationSink;
 
     /// A small project in the mirrored layout, which several test modules use.
     pub const DEMO_FILES: &[(&str, &str)] = &[
