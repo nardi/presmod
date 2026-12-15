@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use anstream::stream::{AsLockedWrite, RawStream};
 use anstream::{AutoStream, ColorChoice};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use futures_util::{FutureExt, TryFutureExt};
 
@@ -22,6 +23,7 @@ use crate::commands::{
 };
 use crate::diff::RevisionOptions;
 use crate::git::RevisionRange;
+use crate::language::Language;
 use crate::project_loading::LoadOptions;
 use crate::rules::write_agent_instructions;
 use crate::server::{BrowserOpener, DiffSource, ServeOptions, ServedPages, serve_pages};
@@ -167,6 +169,14 @@ enum FormatArgument {
     Html,
 }
 
+/// Returns the parser for an option that names a language, which accepts the identifier of
+/// each language.
+fn create_language_parser() -> impl TypedValueParser<Value = Language> {
+    PossibleValuesParser::new(Language::ALL.map(Language::identifier)).map(|identifier| {
+        Language::from_identifier(&identifier).expect("The parser accepts only identifiers.")
+    })
+}
+
 /// The arguments for `presmod check`.
 #[derive(Args)]
 struct CheckArguments {
@@ -177,9 +187,14 @@ struct CheckArguments {
     #[arg(long, value_enum, default_value_t = OutputFormatArgument::Text)]
     output_format: OutputFormatArgument,
     /// A coverage report, which enables `PM015`: a coverage.py JSON report for Python, or
-    /// the output of `cargo llvm-cov --json` for Rust.
+    /// the output of `cargo llvm-cov --json` for Rust. A project with more than one
+    /// language needs one report for each language, so the option can repeat.
     #[arg(long, value_name = "PATH")]
-    coverage: Option<PathBuf>,
+    coverage: Vec<PathBuf>,
+    /// Checks only the files of one language. The default is each language with a
+    /// `presmod` settings table in the project root.
+    #[arg(long, value_name = "LANGUAGE", value_parser = create_language_parser())]
+    language: Option<Language>,
     /// Reads the content for the file at PATH from standard input and checks only that file.
     #[arg(long, value_name = "PATH", conflicts_with = "paths")]
     stdin_filename: Option<PathBuf>,
@@ -537,7 +552,8 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
                 OutputFormatArgument::Text => ViolationFormat::Text,
                 OutputFormatArgument::Json => ViolationFormat::Json,
             },
-            coverage_path: arguments.coverage.as_deref(),
+            coverage_paths: &arguments.coverage,
+            language: arguments.language,
         };
         let has_errors = run_check(
             self.output,

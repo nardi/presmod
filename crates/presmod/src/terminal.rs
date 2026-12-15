@@ -309,26 +309,38 @@ struct JsonViolation<'v> {
     message: String,
 }
 
-/// Writes the rule violations as a JSON list.
+/// The rule violations in the files of one project index.
+pub struct ViolationGroup<'g, 'v> {
+    /// The index that contains the files of the rule violations.
+    pub index: &'g ProjectIndex,
+    /// The conversion from the paths in `index` to the paths in the output.
+    pub paths: &'g PathDisplay,
+    /// The rule violations.
+    pub violations: &'g [RuleViolation<'v>],
+}
+
+/// Writes the rule violations in all `groups` as one JSON list, in the order of the groups.
 pub fn write_violations_json<W: Write>(
     output: &mut W,
-    index: &ProjectIndex,
-    paths: &PathDisplay,
-    violations: &[RuleViolation<'_>],
+    groups: &[ViolationGroup<'_, '_>],
 ) -> io::Result<()> {
-    let json_violations: Vec<JsonViolation<'_>> = violations
+    let json_violations: Vec<JsonViolation<'_>> = groups
         .iter()
-        .map(|violation| {
-            let mut message = String::new();
-            // Writing into a `String` never returns an error.
-            let _ = write_violation_message(&mut message, index, violation);
-            JsonViolation {
-                code: violation.rule.code(),
-                severity: violation.severity.name(),
-                path: paths.display(find_violation_path(index, violation.file)),
-                line: violation.location.line(),
-                message,
-            }
+        .flat_map(|group| {
+            group.violations.iter().map(|violation| {
+                let mut message = String::new();
+                // Writing into a `String` never returns an error.
+                let _ = write_violation_message(&mut message, group.index, violation);
+                JsonViolation {
+                    code: violation.rule.code(),
+                    severity: violation.severity.name(),
+                    path: group
+                        .paths
+                        .display(find_violation_path(group.index, violation.file)),
+                    line: violation.location.line(),
+                    message,
+                }
+            })
         })
         .collect();
     serde_json::to_writer_pretty(&mut *output, &json_violations)?;
@@ -558,19 +570,42 @@ mod tests {
         );
     }
 
-    /// The JSON output is a list with one object for each violation.
+    /// The JSON output is one list with one object for each violation, also for more than one group.
     #[test]
     fn json_output_is_a_list_of_objects() {
         let project = load_memory_project(DEMO_FILES);
         let mut output = Vec::new();
         let paths = PathDisplay::new(Path::new("/a"), Path::new("/a"));
-        write_violations_json(&mut output, &project.index, &paths, &sample_violations()).unwrap();
+        let violations = sample_violations();
+        let group = ViolationGroup {
+            index: &project.index,
+            paths: &paths,
+            violations: &violations,
+        };
+        write_violations_json(&mut output, &[group]).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value[1]["code"], "PM008");
         assert_eq!(value[1]["severity"], "warning");
         assert_eq!(value[1]["path"], "tests/test_tokens.py");
         assert_eq!(value[1]["line"], 1);
         assert_eq!(value[1]["message"], "The test file has no docstring.");
+        let mut output = Vec::new();
+        let groups = [
+            ViolationGroup {
+                index: &project.index,
+                paths: &paths,
+                violations: &violations,
+            },
+            ViolationGroup {
+                index: &project.index,
+                paths: &paths,
+                violations: &violations[..1],
+            },
+        ];
+        write_violations_json(&mut output, &groups).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value.as_array().unwrap().len(), 3);
+        assert_eq!(value[2]["code"], "PM004");
     }
 
     /// A spinner stops when it finishes or when it is dropped, with or without a delay.

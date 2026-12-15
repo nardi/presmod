@@ -13,7 +13,7 @@ use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::language::{Language, LanguageError, detect_language};
+use crate::language::{Language, LanguageError, detect_language, detect_languages};
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
 
@@ -92,6 +92,12 @@ pub enum SettingsError {
     /// A directory contains more than one project file, and the files do not show which
     /// language `presmod` reads.
     AmbiguousLanguage { directory: PathBuf },
+    /// A directory contains a `presmod` settings table for more than one language, and
+    /// the command reads one language.
+    MultipleLanguages { directory: PathBuf },
+    /// `--language` names a language whose project file is in no directory from the
+    /// current directory upward.
+    LanguageNotFound { language: Language, start: PathBuf },
     /// The project file cannot be read.
     Unreadable { path: PathBuf, message: String },
     /// The project file is not valid TOML, or the table has a wrong value.
@@ -130,14 +136,26 @@ impl fmt::Display for SettingsError {
             ),
             Self::AmbiguousLanguage { directory } => write!(
                 formatter,
-                "`{}` contains more than one project file. Add a `presmod` table to exactly \
-                 one of them: {}.",
+                "`{}` contains more than one project file. Add a `presmod` table to at \
+                 least one of them: {}.",
                 directory.display(),
                 list_alternatives(|language| format!(
                     "`{}` in `{}`",
                     language.settings_table_name(),
                     language.project_file_name()
                 ))
+            ),
+            Self::MultipleLanguages { directory } => write!(
+                formatter,
+                "`{}` contains a `presmod` settings table for more than one language. Only \
+                 `presmod check` reads more than one language.",
+                directory.display()
+            ),
+            Self::LanguageNotFound { language, start } => write!(
+                formatter,
+                "No `{}` is in `{}` or a parent directory.",
+                language.project_file_name(),
+                start.display()
             ),
             Self::Unreadable { path, message } => {
                 write!(formatter, "Cannot read `{}`: {message}", path.display())
@@ -220,6 +238,14 @@ impl LevelName {
 /// Finds the project root from `start` upward and reads the settings.
 pub fn load_settings(start: &Path) -> Result<Settings, SettingsError> {
     let (project_root, language) = find_project(start)?;
+    load_language_settings(project_root, language)
+}
+
+/// Reads the settings of `language` from its project file in `project_root`.
+pub fn load_language_settings(
+    project_root: PathBuf,
+    language: Language,
+) -> Result<Settings, SettingsError> {
     let text = read_project_file(&project_root, language)?;
     parse_language_settings(language, project_root, &text)
 }
@@ -252,6 +278,9 @@ fn read_presmod_value(language: Language, table: &toml::Table) -> Option<&toml::
 
 /// Returns the first directory from `start` upward that contains a project file, with
 /// the language that the project file sets.
+///
+/// The directory must have the settings of one language only. `presmod check` reads all
+/// languages and uses `find_project_languages` instead.
 pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> {
     let mut directory = Some(start);
     while let Some(candidate) = directory {
@@ -263,11 +292,57 @@ pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> 
                     directory: candidate.to_path_buf(),
                 });
             }
+            Err(LanguageError::Multiple) => {
+                return Err(SettingsError::MultipleLanguages {
+                    directory: candidate.to_path_buf(),
+                });
+            }
         }
         directory = candidate.parent();
     }
     Err(SettingsError::ProjectNotFound {
         start: start.to_path_buf(),
+    })
+}
+
+/// Returns the first directory from `start` upward that contains a project file, with
+/// every language that the directory sets.
+///
+/// With `requested`, the directory is the first one with the project file of that
+/// language, and the list contains only that language. The project files of the other
+/// languages do not matter then, so this also reads a directory that `detect_languages`
+/// calls ambiguous.
+pub fn find_project_languages(
+    start: &Path,
+    requested: Option<Language>,
+) -> Result<(PathBuf, Vec<Language>), SettingsError> {
+    let mut directory = Some(start);
+    while let Some(candidate) = directory {
+        if let Some(language) = requested {
+            if candidate.join(language.project_file_name()).is_file() {
+                return Ok((candidate.to_path_buf(), vec![language]));
+            }
+        } else {
+            match detect_languages(candidate) {
+                Ok(languages) if languages.is_empty() => {}
+                Ok(languages) => return Ok((candidate.to_path_buf(), languages)),
+                Err(_) => {
+                    return Err(SettingsError::AmbiguousLanguage {
+                        directory: candidate.to_path_buf(),
+                    });
+                }
+            }
+        }
+        directory = candidate.parent();
+    }
+    Err(match requested {
+        Some(language) => SettingsError::LanguageNotFound {
+            language,
+            start: start.to_path_buf(),
+        },
+        None => SettingsError::ProjectNotFound {
+            start: start.to_path_buf(),
+        },
     })
 }
 
@@ -603,9 +678,34 @@ PM012 = "off"
         );
     }
 
-    /// A directory with both project files and a settings table in both is an ambiguous project.
+    /// A directory with both project files and no settings table is an ambiguous project.
     #[test]
-    fn two_settings_tables_in_one_directory_are_ambiguous() {
+    fn two_project_files_without_a_settings_table_are_ambiguous() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "").unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        let error = find_project(directory.path()).unwrap_err();
+        assert!(matches!(error, SettingsError::AmbiguousLanguage { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml` or `[package.metadata.presmod]` in `Cargo.toml`.",
+                directory.path().display()
+            )
+        );
+        assert!(matches!(
+            find_project_root(directory.path()),
+            Err(SettingsError::AmbiguousLanguage { .. })
+        ));
+        assert!(matches!(
+            find_project_languages(directory.path(), None),
+            Err(SettingsError::AmbiguousLanguage { .. })
+        ));
+    }
+
+    /// A directory with a settings table for each language has more than one language, and only `find_project_languages` accepts it.
+    #[test]
+    fn two_settings_tables_in_one_directory_have_two_languages() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("pyproject.toml"), "[tool.presmod]\n").unwrap();
         std::fs::write(
@@ -614,18 +714,69 @@ PM012 = "off"
         )
         .unwrap();
         let error = find_project(directory.path()).unwrap_err();
-        assert!(matches!(error, SettingsError::AmbiguousLanguage { .. }));
+        assert!(matches!(error, SettingsError::MultipleLanguages { .. }));
         assert_eq!(
             error.to_string(),
             format!(
-                "`{}` contains more than one project file. Add a `presmod` table to exactly one of them: `[tool.presmod]` in `pyproject.toml` or `[package.metadata.presmod]` in `Cargo.toml`.",
+                "`{}` contains a `presmod` settings table for more than one language. Only `presmod check` reads more than one language.",
                 directory.path().display()
             )
         );
-        assert!(matches!(
-            find_project_root(directory.path()),
-            Err(SettingsError::AmbiguousLanguage { .. })
-        ));
+        let nested = directory.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let (root, languages) = find_project_languages(&nested, None).unwrap();
+        assert_eq!(root, directory.path());
+        assert_eq!(languages, [Language::Python, Language::Rust]);
+    }
+
+    /// `load_language_settings` reads the project file of the given language, also when another project file is in the directory.
+    #[test]
+    fn load_language_settings_reads_the_project_file_of_the_language() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("pyproject.toml"),
+            "[project]\nname = \"py_name\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"rs_name\"\n",
+        )
+        .unwrap();
+        let load =
+            |language| load_language_settings(directory.path().to_path_buf(), language).unwrap();
+        assert_eq!(
+            load(Language::Python).project_name.as_deref(),
+            Some("py_name")
+        );
+        assert_eq!(
+            load(Language::Rust).project_name.as_deref(),
+            Some("rs_name")
+        );
+    }
+
+    /// A requested language selects the first directory with its project file, whatever the other project files contain.
+    #[test]
+    fn a_requested_language_selects_its_project_file() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "").unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        let (root, languages) =
+            find_project_languages(directory.path(), Some(Language::Rust)).unwrap();
+        assert_eq!(root, directory.path());
+        assert_eq!(languages, [Language::Rust]);
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("pyproject.toml"), "").unwrap();
+        let error = find_project_languages(other.path(), Some(Language::Rust)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "No `Cargo.toml` is in `{}` or a parent directory.",
+                other.path().display()
+            )
+        );
+        let missing = find_project_languages(Path::new("/"), None).unwrap_err();
+        assert!(matches!(missing, SettingsError::ProjectNotFound { .. }));
     }
 
     /// The project root from `find_project_root` is the directory of the project file.

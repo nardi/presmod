@@ -179,6 +179,161 @@ fn rust_posters_and_violations_match_the_snapshots() {
     assert_snapshot("rust/check-coverage.txt", &read_stdout(&output));
 }
 
+/// Copies the Python fixture `rules` and the Rust fixture `rust` into one directory, and
+/// adds a `presmod` table to `pyproject.toml` if `python_table` is true.
+fn copy_mixed_fixture(python_table: bool) -> TempDir {
+    let directory = copy_fixture("rules");
+    copy_directory(&find_crate_path("tests/fixtures/rust"), directory.path());
+    if python_table {
+        let mut project_file = fs::OpenOptions::new()
+            .append(true)
+            .open(directory.path().join("pyproject.toml"))
+            .unwrap();
+        writeln!(project_file, "\n[tool.presmod]").unwrap();
+    }
+    directory
+}
+
+/// Returns the text of a snapshot file.
+fn read_snapshot(name: &str) -> String {
+    fs::read_to_string(find_crate_path(&format!("tests/snapshots/{name}"))).unwrap()
+}
+
+#[test]
+fn check_lints_each_language_with_a_settings_table() {
+    let python_lines = read_snapshot("rules/check.txt");
+    let rust_lines = read_snapshot("rust/check.txt");
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), format!("{python_lines}{rust_lines}"));
+    let summary = read_stderr(&output);
+    assert!(summary.contains("Checked 14 files in"), "{summary}");
+    assert!(
+        summary.contains("Found 5 errors and 9 warnings."),
+        "{summary}"
+    );
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--output-format", "json"],
+    );
+    let violations: serde_json::Value = serde_json::from_str(&read_stdout(&output)).unwrap();
+    let line_count = python_lines.lines().count() + rust_lines.lines().count();
+    assert_eq!(violations.as_array().unwrap().len(), line_count);
+    assert_eq!(violations[0]["path"], "src/shop/catalog.py");
+    assert_eq!(violations[line_count - 1]["path"], "src/sloppy.rs");
+}
+
+#[test]
+fn check_without_a_python_table_lints_only_rust() {
+    let directory = copy_mixed_fixture(false);
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rust/check.txt"));
+}
+
+#[test]
+fn the_language_option_selects_one_language() {
+    let directory = copy_mixed_fixture(true);
+    for (language, snapshot) in [("python", "rules/check.txt"), ("rust", "rust/check.txt")] {
+        let output = run_presmod(
+            directory.path(),
+            &["-q", "--no-cache", "check", "--language", language],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(read_stdout(&output), read_snapshot(snapshot));
+    }
+    let output = run_presmod(directory.path(), &["check", "--language", "c"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("[possible values: python, rust]"));
+}
+
+#[test]
+fn the_language_option_reads_a_project_file_without_a_table() {
+    let directory = copy_mixed_fixture(false);
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--language", "python"],
+    );
+    assert_eq!(read_stdout(&output), read_snapshot("rules/check.txt"));
+    fs::remove_file(directory.path().join("Cargo.toml")).unwrap();
+    let output = run_presmod(directory.path(), &["check", "--language", "rust"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("No `Cargo.toml` is in"));
+}
+
+#[test]
+fn check_paths_and_the_exit_status_apply_to_each_language() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check", "src/shop"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rules/check.txt"));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "src/shop/catalog.py"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "src/sloppy.rs"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rust/check.txt"));
+}
+
+#[test]
+fn coverage_reports_for_each_language_are_merged() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(
+        directory.path(),
+        &[
+            "-q",
+            "--no-cache",
+            "check",
+            "--coverage",
+            "coverage.json",
+            "--coverage",
+            "coverage.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        read_stdout(&output),
+        format!(
+            "{}{}",
+            read_snapshot("rules/check.txt"),
+            read_snapshot("rust/check-coverage.txt")
+        )
+    );
+}
+
+#[test]
+fn each_language_has_its_own_cache_directory() {
+    let directory = copy_mixed_fixture(true);
+    let first = run_presmod(directory.path(), &["-q", "check"]);
+    let second = run_presmod(directory.path(), &["-q", "check"]);
+    assert_eq!(read_stdout(&first), read_stdout(&second));
+    for language in ["python", "rust"] {
+        let version = directory.path().join(".presmod_cache").join(language);
+        assert!(version.is_dir(), "{}", version.display());
+    }
+    let single = copy_fixture("rust");
+    run_presmod(single.path(), &["-q", "check"]);
+    assert!(!single.path().join(".presmod_cache/rust").exists());
+}
+
+#[test]
+fn a_command_for_one_language_rejects_two_settings_tables() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["show", "--print", "shop"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        read_stderr(&output).contains("Only `presmod check` reads more than one language."),
+        "{}",
+        read_stderr(&output)
+    );
+}
+
 #[test]
 fn check_reports_the_summary_docstring_order_and_import_rules() {
     let directory = copy_fixture("rules");

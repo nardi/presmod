@@ -170,6 +170,12 @@ impl CoverageReport {
         Ok(CoverageReport { files })
     }
 
+    /// Adds the files of `other` to this report. A file in both reports has the data of
+    /// `other`.
+    pub fn merge(&mut self, other: CoverageReport) {
+        self.files.extend(other.files);
+    }
+
     /// Returns the coverage data for a file, by its path relative to the project root.
     ///
     /// A path in the report matches when it is equal to `project_path` or ends with `/`
@@ -419,6 +425,16 @@ mod tests {
             ]
         }]}]
     }"#;
+
+    /// A merged report contains the files of both reports.
+    #[test]
+    fn merged_reports_contain_the_files_of_each_report() {
+        let mut report = CoverageReport::parse(REPORT).unwrap();
+        report.merge(CoverageReport::parse(LLVM_REPORT).unwrap());
+        assert!(report.find_file("src/demo/tokens.py").is_some());
+        assert!(report.find_file("src/lib.rs").is_some());
+        assert!(report.find_file("src/other.rs").is_none());
+    }
 
     /// A line in an llvm-cov report is executed when a segment with a count covers it.
     #[test]

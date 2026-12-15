@@ -27,17 +27,18 @@ use crate::diff_markdown::{ModulePosters, write_diff_markdown};
 use crate::diff_pages::{find_old_path, list_changed_posters, write_diff_fragments};
 use crate::html::PageTheme;
 use crate::index::{ModuleId, to_module_id};
+use crate::language::Language;
 use crate::layout::relative_project_path;
 use crate::loaded_diff::LoadedDiff;
 use crate::poster_output::{create_poster_markdown, render_poster};
 use crate::project::DiskReader;
-use crate::project_loading::{LoadOptions, LoadedProject, load_project};
+use crate::project_loading::{LoadOptions, LoadedProject, load_project, load_projects};
 use crate::rules::Rule;
 use crate::rules::Severity;
 use crate::rules::{ProjectRuleSetting, write_rule_explanation, write_rule_list};
 use crate::settings::load_settings;
 use crate::terminal::{
-    PathDisplay, Spinner, StatusWriter, format_duration, write_styled_markdown,
+    PathDisplay, Spinner, StatusWriter, ViolationGroup, format_duration, write_styled_markdown,
     write_violations_json, write_violations_text,
 };
 
@@ -103,8 +104,11 @@ pub struct CheckOptions<'o> {
     pub paths: &'o [PathBuf],
     /// The output format.
     pub format: ViolationFormat,
-    /// The path to a coverage report.
-    pub coverage_path: Option<&'o Path>,
+    /// The paths to the coverage reports, which contain the files of all languages.
+    pub coverage_paths: &'o [PathBuf],
+    /// The language to check, or `None` to check each language that the project root
+    /// sets.
+    pub language: Option<Language>,
 }
 
 /// Returns the modification time of a file in nanoseconds since the Unix epoch, or 0.
@@ -132,6 +136,23 @@ fn read_coverage(path: &Path, current_directory: &Path) -> Result<CoverageReport
     })
 }
 
+/// Reads the coverage reports for `presmod check --coverage` and merges them into one
+/// report, or returns `None` for no path.
+fn read_coverage_reports(
+    paths: &[PathBuf],
+    current_directory: &Path,
+) -> Result<Option<CoverageReport>, CommandError> {
+    let mut merged: Option<CoverageReport> = None;
+    for path in paths {
+        let report = read_coverage(path, current_directory)?;
+        match &mut merged {
+            Some(merged_report) => merged_report.merge(report),
+            None => merged = Some(report),
+        }
+    }
+    Ok(merged)
+}
+
 /// Returns the selection for paths relative to the current directory. An empty list
 /// selects the whole project.
 fn select_paths(
@@ -153,6 +174,10 @@ fn select_paths(
 
 /// Runs `presmod check`, writes the rule violations to `output` and the status lines to
 /// `status`, and returns whether it found an error.
+///
+/// The check reads each language that the project root sets, or only the language in
+/// `check_options`. The output contains the rule violations of all languages as one
+/// list, and the summary counts them together.
 pub fn run_check<O, S>(
     output: &mut AutoStream<O>,
     status: &mut StatusWriter<S>,
@@ -166,61 +191,97 @@ where
 {
     let start = Instant::now();
     let current_directory = options.current_directory;
-    let coverage_report = check_options
-        .coverage_path
-        .map(|path| read_coverage(path, current_directory))
-        .transpose()?;
+    let coverage_report = read_coverage_reports(check_options.coverage_paths, current_directory)?;
     let spinner = Spinner::start("Checking the project", shows_spinner);
-    let mut loaded = load_project(options)?;
-    let project_root = loaded.project.settings.project_root.clone();
-    let selection = match &loaded.override_file {
-        Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
-        None => select_paths(&project_root, current_directory, check_options.paths)?,
-    };
-    let modules = select_checked_modules(&loaded.project, &selection);
-    let mut reader = DiskReader {
-        project_root: &project_root,
-        override_file: loaded.override_file.clone(),
-    };
-    for &module in &modules {
-        loaded.project.parse_module(module, &mut reader)?;
+    let mut loaded_projects = load_projects(options, check_options.language)?;
+    let mut checked_projects = Vec::new();
+    for loaded in &mut loaded_projects {
+        let project_root = loaded.project.settings.project_root.clone();
+        let selection = match &loaded.override_file {
+            Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
+            None => select_paths(&project_root, current_directory, check_options.paths)?,
+        };
+        let modules = select_checked_modules(&loaded.project, &selection);
+        let mut reader = DiskReader {
+            project_root: &project_root,
+            override_file: loaded.override_file.clone(),
+        };
+        for &module in &modules {
+            loaded.project.parse_module(module, &mut reader)?;
+        }
+        checked_projects.push((selection, modules));
     }
-    let project = &loaded.project;
-    let violations = check_project(project, &modules, &selection, coverage_report.as_ref())?;
+    let path_displays: Vec<PathDisplay> = loaded_projects
+        .iter()
+        .map(|loaded| PathDisplay::new(&loaded.project.settings.project_root, current_directory))
+        .collect();
+    let violations = loaded_projects
+        .iter()
+        .zip(&checked_projects)
+        .map(|(loaded, (selection, modules))| {
+            check_project(
+                &loaded.project,
+                modules,
+                selection,
+                coverage_report.as_ref(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     spinner.finish();
-    let paths = PathDisplay::new(&project_root, current_directory);
-    let index = &project.index;
+    let groups: Vec<ViolationGroup<'_, '_>> = loaded_projects
+        .iter()
+        .zip(&path_displays)
+        .zip(&violations)
+        .map(|((loaded, paths), violations)| ViolationGroup {
+            index: &loaded.project.index,
+            paths,
+            violations,
+        })
+        .collect();
     let write_result = match check_options.format {
-        ViolationFormat::Text => write_violations_text(output, index, &paths, &violations),
-        ViolationFormat::Json => write_violations_json(output, index, &paths, &violations),
+        ViolationFormat::Text => groups.iter().try_for_each(|group| {
+            write_violations_text(output, group.index, group.paths, group.violations)
+        }),
+        ViolationFormat::Json => write_violations_json(output, &groups),
     };
     write_result.map_err(CommandError::Output)?;
-    let file_count = index
-        .layout
-        .source_modules
+    let file_count: usize = loaded_projects
         .iter()
-        .map(|module| module.file.path.as_str())
-        .chain(
-            index
-                .layout
-                .test_files
+        .zip(&checked_projects)
+        .map(|(loaded, (selection, _))| {
+            let layout = &loaded.project.index.layout;
+            layout
+                .source_modules
                 .iter()
-                .map(|file| file.path.as_str()),
-        )
-        .filter(|path| is_checked(project, &selection, path))
-        .count();
-    if let Some(coverage_path) = check_options.coverage_path {
-        let report_time = read_modification_time(&current_directory.join(coverage_path));
-        let newest_file = loaded.files.iter().max_by_key(|file| file.modified);
-        if let Some(file) = newest_file.filter(|file| file.modified > report_time) {
+                .map(|module| module.file.path.as_str())
+                .chain(layout.test_files.iter().map(|file| file.path.as_str()))
+                .filter(|path| is_checked(&loaded.project, selection, path))
+                .count()
+        })
+        .sum();
+    if !check_options.coverage_paths.is_empty() {
+        let report_time = check_options
+            .coverage_paths
+            .iter()
+            .map(|path| read_modification_time(&current_directory.join(path)))
+            .min()
+            .unwrap_or_default();
+        let newest = loaded_projects
+            .iter()
+            .zip(&path_displays)
+            .flat_map(|(loaded, paths)| loaded.files.iter().map(move |file| (file, paths)))
+            .max_by_key(|(file, _)| file.modified);
+        if let Some((file, paths)) = newest.filter(|(file, _)| file.modified > report_time) {
             let _ = status.write_warning(format_args!(
                 "The source file `{}` is newer than the coverage report, so the coverage can be out of date.",
                 paths.display(&file.path)
             ));
         }
     }
+    let violation_count: usize = violations.iter().map(Vec::len).sum();
     let error_count = violations
         .iter()
+        .flatten()
         .filter(|violation| violation.severity == Severity::Error)
         .count();
     let file_noun = if file_count == 1 { "file" } else { "files" };
@@ -233,9 +294,13 @@ where
         ),
     );
     if check_options.format == ViolationFormat::Text {
-        let _ = status.write_violation_summary(error_count, violations.len() - error_count);
+        let _ = status.write_violation_summary(error_count, violation_count - error_count);
     }
-    let _ = loaded.cache.save();
+    drop(groups);
+    drop(violations);
+    for loaded in &mut loaded_projects {
+        let _ = loaded.cache.save();
+    }
     Ok(error_count > 0)
 }
 
@@ -559,7 +624,8 @@ mod tests {
         let check_options = CheckOptions {
             paths: &[],
             format: ViolationFormat::Text,
-            coverage_path: None,
+            coverage_paths: &[],
+            language: None,
         };
         let (result, output, status) = run_check_in(directory.path(), check_options);
         assert!(result.unwrap());
@@ -575,7 +641,8 @@ mod tests {
         let check_options = CheckOptions {
             paths: &[],
             format: ViolationFormat::Json,
-            coverage_path: None,
+            coverage_paths: &[],
+            language: None,
         };
         let (result, output, status) = run_check_in(directory.path(), check_options);
         assert!(result.unwrap());
@@ -592,7 +659,8 @@ mod tests {
         let check_options = CheckOptions {
             paths: &paths,
             format: ViolationFormat::Text,
-            coverage_path: None,
+            coverage_paths: &[],
+            language: None,
         };
         let (_, output, status) = run_check_in(directory.path(), check_options);
         assert!(
@@ -604,7 +672,8 @@ mod tests {
         let check_options = CheckOptions {
             paths: &outside_paths,
             format: ViolationFormat::Text,
-            coverage_path: None,
+            coverage_paths: &[],
+            language: None,
         };
         let (result, _, _) = run_check_in(directory.path(), check_options);
         assert!(matches!(result, Err(CommandError::OutsideProject { .. })));
