@@ -12,20 +12,28 @@ export type SourceLanguage = "python" | "rust";
 
 /** A language that `presmod` reads, with the names and files that belong to it. */
 interface SourceLanguageProfile {
-  /** The VS Code language id. */
+  /** The identifier of the language, which is also the name of its TextMate grammar scope. */
   id: SourceLanguage;
+  /** The VS Code language ids of the files in the language. */
+  languageIds: string[];
   /** The language name in messages. */
   name: string;
-  /** The extension of the source files. */
-  extension: string;
+  /** The extensions of the source files. */
+  extensions: string[];
   /** The file that marks a project root. */
   projectFileName: string;
 }
 
 /** The languages that `presmod` reads. */
 const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
-  { id: "python", name: "Python", extension: ".py", projectFileName: "pyproject.toml" },
-  { id: "rust", name: "Rust", extension: ".rs", projectFileName: "Cargo.toml" },
+  {
+    id: "python",
+    languageIds: ["python", "cython"],
+    name: "Python",
+    extensions: [".py", ".pyx", ".pxd", ".pyi"],
+    projectFileName: "pyproject.toml",
+  },
+  { id: "rust", languageIds: ["rust"], name: "Rust", extensions: [".rs"], projectFileName: "Cargo.toml" },
 ];
 
 /** The language ids of the source files that `presmod` reads. */
@@ -41,12 +49,14 @@ export function formatAlternatives(names: string[]): string {
 
 /** Returns whether `languageId` is the language id of a source file. */
 export function isSourceLanguage(languageId: string): boolean {
-  return SOURCE_LANGUAGES.some((language) => language.id === languageId);
+  return SOURCE_LANGUAGES.some((language) => language.languageIds.includes(languageId));
 }
 
 /** Returns the language of the source file `filePath` from its extension, or `undefined`. */
 export function findSourceLanguage(filePath: string): SourceLanguage | undefined {
-  return SOURCE_LANGUAGES.find((language) => filePath.endsWith(language.extension))?.id;
+  return SOURCE_LANGUAGES.find((language) =>
+    language.extensions.some((extension) => filePath.endsWith(extension)),
+  )?.id;
 }
 
 /** Returns whether `filePath` has the extension of a source file. */

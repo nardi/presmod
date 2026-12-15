@@ -20,6 +20,7 @@
   ],
   "activationEvents": [
     "onLanguage:python",
+    "onLanguage:cython",
     "onLanguage:rust",
     "workspaceContains:pyproject.toml",
     "workspaceContains:Cargo.toml"
@@ -32,7 +33,7 @@
         "displayName": "presmod Poster",
         "selector": [
           {
-            "filenamePattern": "*.py"
+            "filenamePattern": "*.{py,pyx,pxd,pyi}"
           },
           {
             "filenamePattern": "*.rs"
@@ -85,20 +86,20 @@
         "command": "presmod.openPoster",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
-        "when": "editorLangId == python || editorLangId == rust"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
       },
       {
         "command": "presmod.openPosterToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
-        "when": "editorLangId == python || editorLangId == rust"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
       }
     ],
     "menus": {
       "editor/title": [
         {
           "command": "presmod.openPosterToSide",
-          "when": "resourceLangId == python || resourceLangId == rust",
+          "when": "resourceLangId == python || resourceLangId == cython || resourceLangId == rust",
           "group": "navigation"
         },
         {
@@ -110,11 +111,11 @@
       "commandPalette": [
         {
           "command": "presmod.openPoster",
-          "when": "editorLangId == python || editorLangId == rust"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
         },
         {
           "command": "presmod.openPosterToSide",
-          "when": "editorLangId == python || editorLangId == rust"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
         }
       ],
       "scm/resourceState/context": [
