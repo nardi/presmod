@@ -37,7 +37,8 @@ Demonstrated in: [1](#basics), [2.1](#edge_cases.empty)
 ### 1. Plain input without surprises {#basics}
 
 ```rust
-use super::*;
+use super::SAMPLE_TEXT;
+use crate::tokens;
 ```
 
 #### 1.1. Words become tokens {#basics.words}
@@ -45,8 +46,8 @@ use super::*;
 Whitespace separates tokens and does not appear in the output.
 
 > ```diff
-> -let texts: Vec<String> = tokenize(SAMPLE_TEXT)
-> +let texts: Vec<String> = tokenize(SAMPLE_TEXT, None)
+> -let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
+> +let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT, None)
 >      .into_iter()
 >      .map(|token| token.text)
 >      .collect();
@@ -56,7 +57,7 @@ Whitespace separates tokens and does not appear in the output.
 > #### <ins>1.2. A separator replaces the whitespace</ins> {#basics.separator}
 >
 > ```diff
-> +let texts: Vec<String> = tokenize("a,bc", Some(","))
+> +let texts: Vec<String> = tokens::tokenize("a,bc", Some(","))
 > +    .into_iter()
 > +    .map(|token| token.text)
 > +    .collect();
@@ -66,20 +67,20 @@ Whitespace separates tokens and does not appear in the output.
 ### 2. Inputs that tend to break tokenizers {#edge_cases}
 
 ```rust
-use super::*;
+use crate::tokens;
 ```
 
 #### 2.1. Empty input returns no tokens {#edge_cases.empty}
 
 > ```diff
-> -assert_eq!(tokenize(""), []);
-> +assert_eq!(tokenize("", None), []);
+> -assert_eq!(tokens::tokenize(""), []);
+> +assert_eq!(tokens::tokenize("", None), []);
 > ```
 
 #### 2.2. Token {#edge_cases.token}
 
 ```rust
-let token = Token {
+let token = tokens::Token {
     text: "a".to_string(),
 };
 assert_eq!(token.text, "a");
