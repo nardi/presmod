@@ -507,11 +507,26 @@ pub fn run_explain<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how the commands load projects, print posters and explain rules.
-    use super::*;
+    use super::{
+        CheckOptions, DiffFormat, DiffOptions, DiffOutcome, PosterFormat, ViolationFormat,
+        load_diff, print_diff, print_poster, resolve_module, run_check, run_explain,
+    };
+    use crate::cache::RenderedKind;
+    use crate::command_error::CommandError;
+    use crate::diff::RevisionOptions;
     use crate::git::RevisionRange;
     use crate::git_testing::{create_repository, write_files};
+    use crate::html::PageTheme;
+    use crate::poster_output::render_poster;
+    use crate::project_loading::LoadOptions;
+    use crate::project_loading::load_project;
     use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::terminal::StatusWriter;
+    use anstream::AutoStream;
     use anstream::ColorChoice;
+    use std::fs;
+    use std::path::Path;
+    use std::path::PathBuf;
 
     /// Returns the options that load the project in `directory` with the cache.
     fn cached_options(directory: &Path) -> LoadOptions<'_> {

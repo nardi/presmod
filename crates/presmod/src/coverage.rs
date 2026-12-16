@@ -54,7 +54,7 @@ struct LlvmExport {
 
 /// The coverage segments for one file in a `cargo llvm-cov` report.
 #[derive(Debug, Deserialize)]
-struct LlvmFile {
+pub(crate) struct LlvmFile {
     /// The path of the file.
     filename: String,
     /// The segments of the file, in the order of the file.
@@ -83,7 +83,7 @@ enum ReportFile {
 /// included when the next segment starts after the first column. A line is executed when
 /// a segment with a positive count covers it, and missing when only segments with the count
 /// zero cover it.
-fn read_llvm_file(file: &LlvmFile) -> FileCoverage {
+pub(crate) fn read_llvm_file(file: &LlvmFile) -> FileCoverage {
     let mut counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
     for (index, segment) in file.segments.iter().enumerate() {
         let (line, _, count, has_count, _, is_gap) = *segment;
@@ -286,7 +286,7 @@ impl CoverageReport {
 }
 
 /// Returns whether a test context comes from a test in the test file at `test_path`.
-fn is_test_file_context(context: &str, test_path: &str) -> bool {
+pub(crate) fn is_test_file_context(context: &str, test_path: &str) -> bool {
     let Some((node_file, _)) = context.split_once("::") else {
         return false;
     };
@@ -300,7 +300,10 @@ fn is_test_file_context(context: &str, test_path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     //! Shows how coverage reports are parsed, measured per line and matched to tests.
-    use super::*;
+    use super::{
+        CoverageError, CoverageReport, FileCoverage, LineCoverage, LlvmFile, is_test_file_context,
+        read_llvm_file,
+    };
 
     const REPORT: &str = r#"{
         "meta": {"version": "7.18.0"},

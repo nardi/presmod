@@ -412,13 +412,21 @@ impl Drop for Spinner {
 #[cfg(test)]
 mod tests {
     //! Shows how the terminal output is styled, counted, and formatted.
-    use super::*;
+    use super::{
+        PathDisplay, Spinner, StatusWriter, ViolationGroup, format_duration, write_styled_markdown,
+        write_violations_json, write_violations_text,
+    };
     use crate::index::to_module_id;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
+    use crate::rules::Severity;
     use crate::testing::{FailingWriter, assert_write_errors_are_returned};
-    use crate::violations::{ViolationFile, ViolationLocation};
+    use crate::violations::{RuleViolation, ViolationFile, ViolationLocation};
+    use anstream::AutoStream;
     use anstream::ColorChoice;
+    use std::path::Path;
+    use std::thread;
+    use std::time::Duration;
 
     fn status_writer(choice: ColorChoice, is_quiet: bool) -> StatusWriter<Vec<u8>> {
         StatusWriter {

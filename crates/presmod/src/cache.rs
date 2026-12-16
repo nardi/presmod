@@ -287,8 +287,11 @@ fn write_table<E: Serialize>(path: &Path, table: &EntryTable<E>) -> io::Result<(
 #[cfg(test)]
 mod tests {
     //! Shows how the cache stores summaries and rendered output, and when it reuses them.
-    use super::*;
+    use super::{Cache, RenderedKind};
+    use crate::layout::ProjectFile;
     use crate::summaries::AllNames;
+    use crate::summaries::FileSummary;
+    use std::fs;
 
     fn summary(text: &str) -> FileSummary {
         FileSummary {

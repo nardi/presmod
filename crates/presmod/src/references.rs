@@ -307,7 +307,11 @@ pub fn is_dotted_path(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     //! Shows how references resolve to modules, poster entries and tests.
-    use super::*;
+    use super::{
+        LinkTarget, ReferenceNamespace, ReferenceResolution, ReferenceResolver, is_dotted_path,
+        is_identifier,
+    };
+    use crate::index::ProjectIndex;
     use std::path::Path;
 
     use crate::project_testing::{DEMO_FILES, load_memory_project};

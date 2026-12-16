@@ -345,12 +345,16 @@ mod tests {
 
     use std::path::{Path, PathBuf};
 
-    use super::*;
+    use super::{
+        ModulePair, find_first_page_path, find_old_path, list_changed_posters,
+        write_diff_fragments, write_diff_page,
+    };
     use crate::commands::load_diff;
     use crate::diff::RevisionOptions;
     use crate::git::RevisionRange;
     use crate::git_testing::{create_repository, write_files};
     use crate::html::PageTheme;
+    use crate::loaded_diff::LoadedDiff;
     use crate::project_testing::DEMO_FILES;
 
     /// Returns the diff for a working tree where the docstring of `demo.tokens` changed.

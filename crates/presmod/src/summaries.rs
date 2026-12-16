@@ -98,7 +98,7 @@ pub enum FileRole<'p> {
 #[cfg(test)]
 mod tests {
     //! Shows how the names in `__all__` are read.
-    use super::*;
+    use super::{AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
     use crate::language::Language;
 
     /// `AllNames::names` is empty unless `__all__` is a literal, and `contains` reads it.

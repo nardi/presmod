@@ -114,7 +114,9 @@ mod tests {
     //! Shows how a poster is created, rendered and stored in the cache.
     use std::path::Path;
 
-    use super::*;
+    use super::{create_poster_markdown, render_poster, write_poster_output};
+    use crate::cache::RenderedKind;
+    use crate::html::PageTheme;
     use crate::project_loading::{LoadOptions, load_project};
     use crate::project_testing::{DEMO_FILES, load_memory_project, write_project_directory};
 

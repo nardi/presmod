@@ -230,7 +230,7 @@ fn join_lines(text: &str) -> String {
 ///
 /// A replaced stretch is the deleted text followed by the inserted text. White space at
 /// the edges of a stretch stays outside the markup.
-fn mark_changed_tokens(old: &str, new: &str) -> String {
+pub(crate) fn mark_changed_tokens(old: &str, new: &str) -> String {
     let mut text = String::new();
     for run in compare_tokens(old, new) {
         let (deleted, inserted) = match run {
@@ -504,7 +504,12 @@ pub fn write_diff_markdown<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how the markdown diff marks changed blocks and writes module pages.
-    use super::*;
+    use super::{
+        ModulePosters, PageBlock, create_page_blocks, mark_changed_tokens, write_diff_markdown,
+        write_module_page,
+    };
+    use crate::git::RevisionRange;
+    use crate::poster_comparison::HEADER_BLOCK_COUNT;
     use crate::testing::assert_write_errors_are_returned;
 
     /// The header blocks that each test poster starts with.

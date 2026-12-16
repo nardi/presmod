@@ -163,7 +163,16 @@ pub fn load_memory_project(files: &[(&str, &str)]) -> Project {
 mod tests {
     //! Shows how the helpers load a project from file contents in memory and render a poster.
 
-    use super::*;
+    use super::{
+        DEMO_FILES, MemoryReader, load_memory_project, render_markdown_poster,
+        write_project_directory,
+    };
+    use crate::layout::ProjectFile;
+    use crate::project::FileReader;
+    use crate::project::SummaryKey;
+    use crate::rules::Rule;
+    use std::collections::HashMap;
+    use std::io;
 
     /// The helper loads a Python project and a Rust project from the same kind of list.
     #[test]

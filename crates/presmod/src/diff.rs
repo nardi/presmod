@@ -433,7 +433,7 @@ fn compare_texts(old: String, new: String) -> Change<String> {
 ///
 /// The result contains the new items in the new order, followed by the removed items
 /// in the old order. `is_same` compares the content of two matched items.
-fn match_items<T, K: Eq + Hash>(
+pub(crate) fn match_items<T, K: Eq + Hash>(
     old: Vec<T>,
     new: Vec<T>,
     key: impl Fn(&T) -> K,
@@ -1138,11 +1138,26 @@ pub fn create_project_diff(
 #[cfg(test)]
 mod tests {
     //! Shows how diffs load revisions, compare lines and items, and print changes.
-    use super::*;
+    use super::{
+        LoadedRevisions, ModuleChange, ModuleMatching, NewModuleId, OldModuleId, PosterDiff,
+        ProjectDiff, RevisionOptions, RevisionProject, StorylineChange, StorylineEntry,
+        StorylineMark, ViolationChange, ViolationChangeKind, create_poster_content,
+        create_project_diff, is_selected, load_revisions, match_items, match_modules,
+    };
+    use crate::checks::CheckSelection;
+    use crate::code_changes::CodeChange;
     use crate::code_changes::CodeLocation;
     use crate::commands::{DiffFormat, DiffOptions, print_diff};
+    use crate::diff_model::Change;
+    use crate::diff_model::ChapterIdentity;
+    use crate::diff_model::DeclarationKind;
+    use crate::diff_model::PosterContent;
+    use crate::git::RevisionRange;
     use crate::git_testing::{commit_all, create_repository, run_git, write_files};
     use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
+    use crate::rules::Severity;
+    use std::path::Path;
 
     /// Returns the error from `load_revisions` for the project in `directory`.
     fn load_error(

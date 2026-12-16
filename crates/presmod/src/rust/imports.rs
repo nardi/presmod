@@ -165,7 +165,11 @@ pub fn collect_rust_imports(items: &[Item], scope: &UseScope<'_>) -> Vec<ImportS
 mod tests {
     //! Tests for the resolution of the paths in `use` declarations.
 
-    use super::*;
+    use super::{UseScope, collect_rust_imports, create_use_bindings, find_child_modules};
+    use crate::imports::ImportBinding;
+    use crate::imports::ImportLocation;
+    use std::collections::HashSet;
+    use syn::Item;
 
     /// Returns the bindings for the `use` declaration `text` in the module `demo.a.b`.
     fn bind(text: &str, children: &[&str]) -> Vec<ImportBinding> {

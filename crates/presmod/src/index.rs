@@ -568,7 +568,10 @@ pub fn to_module_id(index: usize) -> ModuleId {
 #[cfg(test)]
 mod tests {
     //! Shows how the project index resolves names across modules.
-    use super::*;
+    use super::{
+        ContentsEntry, ModuleId, ModuleRecord, NameTarget, ProjectIndex, StorylinePosition,
+        TestFileState, to_module_id,
+    };
     use crate::project_testing::{DEMO_FILES, load_memory_project};
 
     /// Returns the demo files, with `extra` added or replacing the files with its paths.

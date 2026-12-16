@@ -118,7 +118,7 @@ impl fmt::Display for GitError {
 }
 
 /// Returns the error for the output of a `git` command that cannot be read.
-fn create_output_error(command: &str) -> GitError {
+pub(crate) fn create_output_error(command: &str) -> GitError {
     GitError::InvalidOutput {
         command: command.to_owned(),
     }
@@ -415,12 +415,21 @@ pub fn select_source_files(language: Language, files: &[CommitFile]) -> Vec<Proj
 #[cfg(test)]
 mod tests {
     //! Shows how the revisions and the changed files are read from git.
-    use super::*;
+    use super::{
+        BlobReader, CommitFile, CommitReader, GitError, GitRepository, Revision, RevisionRange,
+        create_output_error, select_source_files,
+    };
     use crate::cache::Cache;
-    use crate::git_testing::*;
+    use crate::git_testing::{commit_all, create_repository, run_git, write_files};
     use crate::index::ModuleId;
+    use crate::language::Language;
+    use crate::layout::ProjectFile;
+    use crate::project::FileReader;
     use crate::project::Project;
+    use crate::project::SummaryKey;
     use crate::settings::parse_settings;
+    use std::io;
+    use std::process::Command;
 
     const FILES: &[(&str, &str)] = &[
         ("pyproject.toml", "[project]\nname = \"demo\"\n"),
