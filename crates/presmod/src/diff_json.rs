@@ -50,7 +50,7 @@ fn name_change<T>(change: &Change<T>) -> &'static str {
 
 /// Returns the line diff for two texts as a list of lines with the prefix `+`, `-` or a
 /// space, or `null` when the texts are equal.
-fn create_line_diff_json(old: &str, new: &str) -> Value {
+pub(crate) fn create_line_diff_json(old: &str, new: &str) -> Value {
     if old == new {
         return Value::Null;
     }
@@ -319,11 +319,14 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use super::*;
+    use super::{DiffDocument, create_diff_json, create_line_diff_json};
     use crate::commands::load_diff;
+    use crate::diff::ProjectDiff;
     use crate::diff::RevisionOptions;
+    use crate::git::RevisionRange;
     use crate::git_testing::{create_repository, write_files};
     use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use serde_json::Value;
 
     /// Returns the JSON for a working tree where the docstring of `demo.tokens` changed.
     fn create_changed_json(directory: &Path) -> Value {

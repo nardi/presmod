@@ -19,7 +19,7 @@ pub enum RelativeImportBase<'p> {
 }
 
 /// Returns the absolute module path for an import with `level` leading dots.
-fn resolve_relative_module(
+pub(crate) fn resolve_relative_module(
     base: RelativeImportBase<'_>,
     level: u32,
     module: Option<&str>,
@@ -180,8 +180,12 @@ fn collect_body_imports(
 #[cfg(test)]
 mod tests {
     //! Shows how import statements bind names and how their places are recorded.
-    use super::*;
+    use super::{RelativeImportBase, collect_imports, resolve_relative_module};
+    use crate::imports::ImportBinding;
+    use crate::imports::ImportLocation;
+    use crate::imports::ImportSummary;
     use crate::language::Language;
+    use crate::sources::SourceFile;
 
     fn imports(source: &str, base: RelativeImportBase<'_>) -> Vec<ImportSummary> {
         let file = SourceFile::parse(Language::Python, "a.py".to_owned(), source.to_owned());
@@ -299,7 +303,7 @@ x = 1
             .iter()
             .map(|import| (import.binding.bound_name().unwrap(), import.location))
             .collect();
-        use ImportLocation::*;
+        use super::ImportLocation::*;
         assert_eq!(
             locations,
             [

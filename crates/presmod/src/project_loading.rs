@@ -48,7 +48,7 @@ pub struct LoadedProject {
 ///
 /// A change to any file changes the hash, so that each rendered poster is created again.
 /// A file change that keeps the size and the modification time does not change it.
-fn hash_project_files(files: &[ProjectFile], settings_fingerprint: u64) -> u64 {
+pub(crate) fn hash_project_files(files: &[ProjectFile], settings_fingerprint: u64) -> u64 {
     let mut hasher = Xxh3::new();
     hasher.update(&settings_fingerprint.to_le_bytes());
     for file in files {
@@ -163,8 +163,15 @@ fn load_language_project(
 #[cfg(test)]
 mod tests {
     //! Shows how the project loading hashes the project files and loads a project.
-    use super::*;
+    use super::{
+        LoadOptions, LoadedProject, hash_project_files, load_project, load_projects,
+        resolve_override_file,
+    };
+    use crate::command_error::CommandError;
+    use crate::language::Language;
+    use crate::layout::ProjectFile;
     use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use std::path::Path;
 
     /// The hash from `hash_project_files` changes when a path, size, modified time or setting changes.
     #[test]

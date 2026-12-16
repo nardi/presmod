@@ -105,8 +105,12 @@ impl<'a> ViolationSink<'a> {
 mod tests {
     //! Shows how the rule levels differ for source modules and test files.
 
-    use super::*;
+    use super::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
     use crate::index::to_module_id;
+    use crate::rules::Rule;
+    use crate::rules::RuleLevel;
+    use crate::rules::Severity;
+    use crate::settings::RuleLevels;
 
     /// A rule can be off for test files and reported for source modules.
     #[test]

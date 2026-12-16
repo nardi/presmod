@@ -74,8 +74,9 @@ mod tests {
     //! Shows how code blocks and comment lines are found in the source text.
     use ruff_text_size::TextSize;
 
-    use super::*;
+    use super::{find_comment_start, read_code_block};
     use crate::language::Language;
+    use crate::sources::SourceFile;
 
     /// `find_comment_start` starts at the first comment line above an item, and not before `limit`.
     #[test]

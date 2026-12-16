@@ -512,7 +512,17 @@ impl LintSettings {
 #[cfg(test)]
 mod tests {
     //! Shows how the project settings are parsed and checked.
-    use super::*;
+    use super::{
+        LintScope, LintSettings, RuleLevels, Settings, SettingsError, find_project,
+        find_project_languages, find_project_root, load_language_settings, load_settings,
+        parse_language_settings, parse_settings, read_lint_table, read_project_file,
+    };
+    use crate::language::Language;
+    use crate::rules::Rule;
+    use crate::rules::RuleLevel;
+    use crate::rules::Severity;
+    use std::path::Path;
+    use std::path::PathBuf;
 
     fn settings_from(text: &str) -> Result<Settings, SettingsError> {
         parse_settings(PathBuf::from("/project"), text)

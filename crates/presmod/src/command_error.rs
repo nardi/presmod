@@ -112,7 +112,11 @@ impl From<LayoutError> for CommandError {
 #[cfg(test)]
 mod tests {
     //! Shows the messages of the command errors and their conversions.
-    use super::*;
+    use super::CommandError;
+    use crate::layout::LayoutError;
+    use crate::project::ProjectError;
+    use std::io;
+    use std::path::PathBuf;
 
     /// Each error has a message that ends in a full stop or names the cause.
     #[test]

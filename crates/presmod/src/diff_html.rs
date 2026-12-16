@@ -21,7 +21,7 @@ pub const DIFF_STYLESHEET: &str = include_str!("assets/diff.css");
 
 /// Writes tokens in an element, such as `del`, with the white space at the two ends
 /// outside the element.
-fn write_marked_tokens(output: &mut String, tokens: &[&str], element: &str) {
+pub(crate) fn write_marked_tokens(output: &mut String, tokens: &[&str], element: &str) {
     let is_space = |token: &&str| token.trim().is_empty();
     let start = tokens.iter().position(|token| !is_space(token));
     let end = tokens.iter().rposition(|token| !is_space(token));
@@ -295,7 +295,8 @@ pub fn write_poster_diff_html<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how poster diffs are rendered as HTML, with changed words, lines and blocks marked.
-    use super::*;
+    use super::{DIFF_STYLESHEET, write_marked_tokens, write_poster_diff_html};
+    use crate::html::PosterRenderer;
 
     /// The header blocks for a poster in a test, which `compare_posters` does not compare.
     const HEADER: &str = "# `m`\n\n`m`\\\n`m.py`\n\n";

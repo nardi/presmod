@@ -158,7 +158,7 @@ fn measure_heading_prefix(text: &str) -> usize {
 
 /// Returns the start of the attribute at the end of a heading, such as ` {#tokenize}`,
 /// or the length of the heading if it has no attribute.
-fn find_heading_attribute(text: &str) -> usize {
+pub(crate) fn find_heading_attribute(text: &str) -> usize {
     match text.rfind(" {") {
         Some(start) if text.ends_with('}') => start,
         _ => text.len(),
@@ -188,7 +188,7 @@ const DEMONSTRATION_LIST_START: &str = "Demonstrated in: ";
 /// A new or removed demonstration changes the numbers of the demonstrations after it.
 /// These numbers are in the demonstration headings and in the link labels of the
 /// "Demonstrated in" paragraphs.
-fn create_comparison_text(block: &MarkdownBlock<'_>) -> String {
+pub(crate) fn create_comparison_text(block: &MarkdownBlock<'_>) -> String {
     match block.kind {
         BlockKind::Heading => {
             let level = measure_heading_level(block.text);
@@ -263,7 +263,7 @@ fn measure_token(text: &str) -> usize {
 }
 
 /// Splits markdown text into tokens, as `measure_token` describes.
-fn split_markdown_tokens(text: &str) -> Vec<&str> {
+pub(crate) fn split_markdown_tokens(text: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -489,7 +489,12 @@ pub fn fold_unchanged_blocks(blocks: &[FoldableBlock], context: usize) -> Vec<Fo
 #[cfg(test)]
 mod tests {
     //! Shows how the comparison splits, compares and folds poster markdown.
-    use super::*;
+    use super::{
+        BlockKind, BlockRun, FoldableBlock, FoldedItem, HEADER_BLOCK_COUNT, MarkdownBlock,
+        TokenRun, compare_posters, compare_tokens, create_comparison_text, find_heading_attribute,
+        fold_unchanged_blocks, measure_heading_level, split_heading, split_markdown_blocks,
+        split_markdown_tokens,
+    };
 
     /// `split_markdown_blocks` gives each top-level block its text and a kind, such as heading or code block.
     #[test]

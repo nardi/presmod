@@ -85,8 +85,10 @@ pub fn assert_write_errors_are_returned<E>(
 #[cfg(test)]
 mod tests {
     //! Shows how the failing writer and the write error helper report errors.
-    use super::*;
+    use super::{FailingWriter, assert_write_errors_are_returned};
+    use std::fmt;
     use std::fmt::Write;
+    use std::io;
 
     /// The helper calls the closure again with the next write failing, until the closure succeeds.
     #[test]

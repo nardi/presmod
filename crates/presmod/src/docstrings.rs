@@ -224,8 +224,13 @@ pub fn create_summary(docstring: &Docstring<'_>) -> String {
 #[cfg(test)]
 mod tests {
     //! Shows how docstrings are read, cleaned, split into paragraphs and checked for sentences.
-    use super::*;
+    use super::{
+        Docstring, StringKind, collapse_whitespace, create_summary, is_one_sentence,
+        read_body_docstring, read_docstring, string_statement, write_cleaned_docstring,
+        write_collapsed_whitespace,
+    };
     use crate::language::Language;
+    use crate::sources::SourceFile;
 
     fn module_docstring(source: &str) -> (SourceFile, Option<(String, u16, u32, StringKind)>) {
         let file = SourceFile::parse(Language::Python, "a.py".to_owned(), source.to_owned());

@@ -421,10 +421,16 @@ pub fn write_violation_message<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how violation messages are written.
-    use super::*;
+    use super::{is_checked, select_checked_modules, write_name_list, write_violation_message};
+    use crate::checks::CheckSelection;
     use crate::index::to_module_id;
+    use crate::project::Project;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
     use crate::rules::Severity;
+    use crate::violations::RuleViolation;
+    use crate::violations::ViolationFile;
+    use crate::violations::ViolationLocation;
 
     fn write_names(names: &[&str]) -> String {
         let mut output = String::new();
@@ -673,8 +679,10 @@ mod tests {
 
     /// Shows which import violations the project check reports.
     mod imports {
-        use super::*;
+        use crate::checks::{CheckSelection, check_project, find_violation_path};
+        use crate::index::ModuleId;
         use crate::project_testing::load_memory_project;
+        use crate::rules::Rule;
 
         /// Returns the `PM020` and `PM021` violations in a project with the package `pkg`,
         /// with the rule, the path and the subject for each.

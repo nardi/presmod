@@ -697,12 +697,19 @@ pub fn create_python_interface_section<'a>(
 #[cfg(test)]
 mod tests {
     //! Shows how the interface of a module is read and reported.
-    use super::*;
+    use super::{
+        DefinitionNode, DefinitionStatement, collect_declaration_names, collect_definitions,
+        create_python_interface_section, create_signature, read_all_names,
+    };
     use crate::language::Language;
-    use crate::poster_model::{Signature, SignatureParameter};
+    use crate::poster_model::{InterfaceSection, Signature, SignatureParameter};
     use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
-    use crate::rules::{RuleLevel, Severity};
+    use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
+    use crate::sources::SourceFile;
+    use crate::summaries::AllName;
+    use crate::summaries::AllNames;
+    use crate::violations::ViolationSink;
 
     /// Returns `__all__` for the module source `text`.
     fn read_all(text: &str) -> AllNames {

@@ -140,7 +140,10 @@ pub struct DemonstrationChange {
 #[cfg(test)]
 mod tests {
     //! Shows how a change gives access to its latest value and how poster content is compared.
-    use super::*;
+    use super::{
+        Change, ChapterContent, ChapterIdentity, DeclarationKind, DemonstrationChange,
+        DemonstrationContent, EntryContent, OrderChange, PosterContent,
+    };
     use crate::diff::PosterDiff;
 
     /// The latest value of a change is the new value, or the old value for a removed item.

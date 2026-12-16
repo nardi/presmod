@@ -39,7 +39,7 @@ pub fn create_line_diff<'t>(old: &'t str, new: &'t str) -> Vec<DiffLine<'t>> {
 #[cfg(test)]
 mod tests {
     //! Shows how two texts are compared line by line.
-    use super::*;
+    use super::{DiffLine, create_line_diff};
 
     /// Line diffs treat a CRLF line break and an LF line break as equal.
     #[test]
