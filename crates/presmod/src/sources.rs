@@ -203,7 +203,10 @@ impl TextLength for String {
 #[cfg(test)]
 mod tests {
     //! Shows how source files count lines and how the source store finds files.
-    use super::*;
+    use super::{FileId, SourceFile, SourceStore, SyntaxTree, offset_in_lines};
+    use crate::language::Language;
+    use ruff_text_size::TextRange;
+    use ruff_text_size::TextSize;
 
     /// Line numbers start at one, and the line helpers return the start and end offsets of a line.
     #[test]

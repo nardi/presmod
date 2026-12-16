@@ -264,7 +264,8 @@ pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageErr
 #[cfg(test)]
 mod tests {
     //! Shows how the project language is detected and how each language formats its names.
-    use super::*;
+    use super::{Language, LanguageError, detect_language, detect_languages};
+    use std::borrow::Cow;
 
     /// Writes the project files in a new directory and returns the detected language.
     fn detect_with(files: &[(&str, &str)]) -> Result<Option<Language>, LanguageError> {

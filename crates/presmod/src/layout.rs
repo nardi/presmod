@@ -418,8 +418,13 @@ fn normalize_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     //! Shows how paths are split and joined, and how the inline layout maps modules.
-    use super::*;
+    use super::{
+        LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, TestFileLookup, TestLayout,
+        join_path, relative_project_path, split_path, strip_directory, walk_project_files,
+    };
+    use crate::language::Language;
     use crate::project_testing::write_project_directory;
+    use std::path::Path;
 
     /// The path helpers handle the empty directory and the absence of a separator.
     #[test]

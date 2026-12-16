@@ -296,7 +296,11 @@ fn find_strongly_connected_components(successors: &[Vec<usize>]) -> Vec<Vec<usiz
 #[cfg(test)]
 mod tests {
     //! Shows how imports are bound, located, and ordered by their dependencies.
-    use super::*;
+    use super::{
+        ImportBinding, ImportGraph, ImportLocation, ImportSummary, OrderedUnit, UnitImport,
+        mark_interface_imports, order_by_dependencies,
+    };
+    use std::collections::HashSet;
 
     fn unit_import(
         dependent: usize,

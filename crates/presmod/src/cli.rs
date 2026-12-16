@@ -31,10 +31,10 @@ use crate::settings::find_project;
 use crate::terminal::StatusWriter;
 
 /// The exit status for a command that found a rule violation with the severity error.
-const VIOLATION_EXIT_STATUS: u8 = 1;
+pub(crate) const VIOLATION_EXIT_STATUS: u8 = 1;
 
 /// The exit status for a command that stopped with an error.
-const ERROR_EXIT_STATUS: u8 = 2;
+pub(crate) const ERROR_EXIT_STATUS: u8 = 2;
 
 /// The default name for `--add-alias` and `--remove-alias`.
 const DEFAULT_ALIAS_NAME: &str = "pm";
@@ -256,7 +256,7 @@ struct DiffArguments {
 
 /// The values of `presmod diff --context`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ContextArgument {
+pub(crate) enum ContextArgument {
     /// The number of unchanged blocks before and after each change.
     Blocks(usize),
     /// The whole posters.
@@ -267,7 +267,7 @@ enum ContextArgument {
 const DEFAULT_CONTEXT: usize = 3;
 
 /// Parses the value of `presmod diff --context`.
-fn parse_context(value: &str) -> Result<ContextArgument, String> {
+pub(crate) fn parse_context(value: &str) -> Result<ContextArgument, String> {
     if value == "all" {
         return Ok(ContextArgument::All);
     }
@@ -679,10 +679,19 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
 #[cfg(test)]
 mod tests {
     //! Shows how the command line parses options, writes output and reports errors.
-    use super::*;
+    use super::{
+        CommandContext, ContextArgument, ERROR_EXIT_STATUS, VIOLATION_EXIT_STATUS, parse_context,
+        run, run_with,
+    };
     use crate::project_testing::{DEMO_FILES, write_project_directory};
     use crate::testing::FailingWriter;
+    use std::ffi::OsString;
+    use std::io;
+    use std::io::Read;
+    use std::io::Write;
     use std::path::Path;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
 
     /// Runs a command with standard output in `output` and returns the exit status and
     /// standard error.

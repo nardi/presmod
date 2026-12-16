@@ -261,9 +261,17 @@ fn relate_demonstrations(
 mod tests {
     //! Shows how the line changes in a source module are assigned to locations.
 
-    use super::*;
+    use super::{
+        CodeChange, CodeLocation, DemonstrationSources, DemonstrationState, RelatedDemonstration,
+        SourceRevision, create_code_changes,
+    };
+    use crate::diff_model::Change;
+    use crate::diff_model::DemonstrationChange;
     use crate::diff_model::DemonstrationContent;
     use crate::language::Language;
+    use crate::sources::SourceFile;
+    use std::collections::HashMap;
+    use std::collections::HashSet;
 
     /// Returns the code changes between two texts for a module that exports `exported`.
     fn find_changes(old: &str, new: &str, exported: &[&str]) -> Vec<CodeChange> {

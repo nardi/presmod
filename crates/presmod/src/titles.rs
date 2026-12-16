@@ -134,7 +134,10 @@ pub fn write_title<W: fmt::Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how poster titles come from docstrings or from names.
-    use super::*;
+    use super::{
+        GeneratedTitleReason, Title, TitleSource, select_title, write_generated_title, write_title,
+    };
+    use crate::docstrings::Docstring;
     use crate::docstrings::StringKind;
 
     fn docstring(text: &str) -> Docstring<'_> {

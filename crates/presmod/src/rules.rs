@@ -937,7 +937,11 @@ pub fn write_agent_instructions<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how rule explanations, the rule list and the agent instructions are written.
-    use super::*;
+    use super::{
+        ProjectRuleSetting, Rule, RuleLevel, RuleProfile, RuleText, Severity, describe_rule,
+        write_agent_instructions, write_rule_explanation, write_rule_list,
+    };
+    use crate::language::Language;
     use crate::testing::assert_write_errors_are_returned;
 
     /// Returns the setting for a project in `language` with the rule turned off.

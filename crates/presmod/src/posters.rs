@@ -198,10 +198,16 @@ fn complete_definitions<'a>(
 #[cfg(test)]
 mod tests {
     //! Shows how posters group demonstrations into chapters and report undemonstrated names.
-    use super::*;
+    use super::{PosterInputs, create_poster};
+    use crate::poster_model::EntryOrigin;
+    use crate::poster_model::InterfaceEntry;
+    use crate::poster_model::InterfaceSection;
     use crate::poster_model::Numbering;
+    use crate::poster_model::Poster;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
     use crate::settings::RuleLevels;
+    use crate::violations::ViolationSink;
 
     /// Creates the poster for `demo.tokens` with `test_file` as its test file and calls
     /// `check` with the poster and the reported rules.
@@ -275,7 +281,7 @@ mod tests {
     /// A summary with two sentences is reported, and a summary split over lines is not.
     #[test]
     fn a_summary_of_several_sentences_is_reported() {
-        use Rule::{MissingModuleDocs, MultiSentenceSummary};
+        use super::Rule::{MissingModuleDocs, MultiSentenceSummary};
         let rules_for = |text: &str| {
             let mut files = DEMO_FILES.to_vec();
             files.retain(|(path, _)| *path != "src/demo/tokens.py");

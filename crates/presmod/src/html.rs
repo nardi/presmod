@@ -21,7 +21,7 @@ use crate::poster_model::{ChapterHeading, EntryOrigin, InterfaceSection, Poster}
 use crate::summaries::{DefinitionKindName, FileSummary};
 
 /// The stylesheet for the poster pages.
-const PAGE_STYLESHEET: &str = include_str!("assets/poster.css");
+pub(crate) const PAGE_STYLESHEET: &str = include_str!("assets/poster.css");
 
 /// The script for the poster pages, which opens the navigation and reloads the page.
 const PAGE_SCRIPT: &str = include_str!("assets/poster.js");
@@ -125,7 +125,11 @@ fn collect_heading_sources(
 /// An imported name from outside the project is a class when it starts with an
 /// uppercase letter and contains a lowercase letter, as PEP 8 names classes. Another
 /// imported name from outside the project has no kind.
-fn insert_file_name_kinds(names: &mut NameKinds, index: &ProjectIndex, summary: &FileSummary) {
+pub(crate) fn insert_file_name_kinds(
+    names: &mut NameKinds,
+    index: &ProjectIndex,
+    summary: &FileSummary,
+) {
     for definition in &summary.definitions {
         match definition.kind {
             DefinitionKindName::Class => names.insert(&definition.name, NameKind::Class),
@@ -180,7 +184,7 @@ fn collect_name_kinds(index: &ProjectIndex, poster: &Poster<'_>) -> NameKinds {
 /// another link.
 ///
 /// A link to a poster has the destination `<module path>.md`, with an optional anchor.
-fn split_poster_link(destination: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_poster_link(destination: &str) -> Option<(&str, &str)> {
     let (file, anchor) = destination.split_once('#').unwrap_or((destination, ""));
     let module_path = file.strip_suffix(".md")?;
     let is_module_path = !module_path.is_empty()
@@ -191,7 +195,7 @@ fn split_poster_link(destination: &str) -> Option<(&str, &str)> {
 }
 
 /// Converts the poster markdown events into HTML events.
-struct EventConverter<'a, 'm> {
+pub(crate) struct EventConverter<'a, 'm> {
     /// The source for each heading anchor.
     heading_sources: &'a HashMap<String, HeadingSource>,
     /// The source module path, for the level 1 heading, or `None` for markdown that is
@@ -418,7 +422,7 @@ fn contains_module(index: &ProjectIndex, ancestor: ModuleId, module: ModuleId) -
 ///
 /// The text keeps the content of code spans, math and link labels, and drops the markup.
 /// A reference link that does not resolve is written as its label.
-fn write_plain_summary<W: Write>(output: &mut W, summary: &str) -> fmt::Result {
+pub(crate) fn write_plain_summary<W: Write>(output: &mut W, summary: &str) -> fmt::Result {
     let mut accept_link =
         |_: pulldown_cmark::BrokenLink<'_>| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
     let parser =
@@ -725,14 +729,29 @@ pub fn write_error_page_html<W: Write>(output: &mut W, message: &str) -> fmt::Re
 #[cfg(test)]
 mod tests {
     //! Shows how the poster pages render links, math, code, navigation and summaries.
-    use super::*;
+    use super::{
+        EventConverter, NavigationChange, NavigationChanges, PAGE_STYLESHEET, PageTheme,
+        PosterRenderer, RemovedNavigationEntry, insert_file_name_kinds, split_poster_link,
+        write_error_page_html, write_navigation, write_page_end, write_page_html, write_page_start,
+        write_plain_summary, write_poster_html,
+    };
+    use crate::highlighting::NameKind;
+    use crate::highlighting::NameKinds;
+    use crate::index::ProjectIndex;
     use crate::markdown::write_poster_markdown;
+    use crate::poster_model::Poster;
     use crate::posters::{PosterInputs, create_poster};
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::settings::RuleLevels;
     use crate::testing::assert_write_errors_are_returned;
     use crate::violations::ViolationSink;
+    use pulldown_cmark::CodeBlockKind;
+    use pulldown_cmark::Event;
+    use pulldown_cmark::Tag;
+    use pulldown_cmark::TagEnd;
+    use pulldown_latex::Storage;
+    use std::collections::HashMap;
 
     /// Creates the poster and the poster markdown for a module in a memory project, and
     /// calls `action` with the project index, the poster and the markdown.
@@ -1078,7 +1097,7 @@ mod tests {
         );
         assert!(page.contains("<title>a&lt;b · presmod</title>"), "{page}");
         assert!(
-            page.contains(&format!("{PAGE_STYLESHEET}p {{ margin: 0 }}\n</style>")),
+            page.contains(&[PAGE_STYLESHEET, "p { margin: 0 }\n</style>"].concat()),
             "{page}"
         );
         assert!(

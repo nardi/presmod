@@ -180,7 +180,10 @@ fn create_rust_module(
 mod tests {
     //! Tests for the module tree that `discover_rust_layout` finds.
 
-    use super::*;
+    use super::discover_rust_layout;
+    use crate::layout::LayoutError;
+    use crate::layout::ProjectFile;
+    use crate::settings::Settings;
 
     /// Creates the project files for the paths.
     fn create_files(paths: &[&str]) -> Vec<ProjectFile> {

@@ -50,7 +50,8 @@ pub fn commit_all(directory: &Path, message: &str) {
 mod tests {
     //! Shows how the helpers create a git repository with committed files.
 
-    use super::*;
+    use super::{commit_all, create_repository, run_git, write_files};
+    use std::process::Command;
 
     /// A repository has the written files in one commit, and a later commit adds a file.
     #[test]
