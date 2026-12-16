@@ -44,6 +44,7 @@
 //! [`PM024`]: rules::Rule::GlobReexport
 //! [`PM025`]: rules::Rule::DisplacedInherentImpl
 //! [`PM026`]: rules::Rule::DisplacedTraitImpl
+//! [`PM027`]: rules::Rule::GlobTestImport
 
 pub mod aliases;
 pub mod cache;

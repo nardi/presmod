@@ -24,16 +24,14 @@ pub fn create_square(side: f64) -> Square {
 mod tests {
     //! Shows how to create a square and measure its area.
 
-    use super::*;
-
     /// A square has an area.
     mod area {
-        use super::*;
+        use crate::geometry;
 
         /// The area of a square with side 3 is 9.
         #[test]
         fn computes_the_area() {
-            let square: Square = create_square(3.0);
+            let square: geometry::Square = geometry::create_square(3.0);
             assert_eq!(square.area(), 9.0);
             assert_eq!(square.side, 3.0);
         }

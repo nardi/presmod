@@ -71,5 +71,6 @@ This project follows the presentable modules convention. `presmod` checks the co
 - `PM024` A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. Languages: Rust.
 - `PM025` An inherent `impl` block is in another module than the type that it extends. Languages: Rust.
 - `PM026` A trait `impl` block is not directly in the package of its trait or of its type. Languages: Rust.
+- `PM027` The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. Languages: Rust.
 
 Run `presmod explain CODE` for the full text of a rule.

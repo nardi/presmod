@@ -26,3 +26,4 @@
 | `PM024` | `glob-reexport` | A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. | Rust | error |
 | `PM025` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
 | `PM026` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |
+| `PM027` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. | Rust | warning |
