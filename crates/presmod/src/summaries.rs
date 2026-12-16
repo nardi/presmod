@@ -1,0 +1,230 @@
+//! Contains `FileSummary`, the facts about one file that the index and the other posters
+//! need, and the types that it contains.
+//!
+//! The summaries do not depend on the language of the file. Each frontend creates them
+//! from its own syntax tree, and the code after the frontends reads only these types.
+
+use serde::{Deserialize, Serialize};
+
+use crate::imports::ImportSummary;
+
+/// A name in `__all__`, with the line on which it is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllName {
+    /// The name.
+    pub name: String,
+    /// The line, counted from 1.
+    pub line: u32,
+}
+
+/// The `__all__` assignment in a module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AllNames {
+    /// The module has no `__all__`.
+    Undeclared,
+    /// The `__all__` value is not a list or tuple with only string literals.
+    NotLiteral { line: u32 },
+    /// The names in `__all__` order.
+    Declared(Vec<AllName>),
+}
+
+impl AllNames {
+    /// Returns the names, which is an empty slice unless `__all__` is a literal.
+    pub fn names(&self) -> &[AllName] {
+        match self {
+            AllNames::Declared(names) => names,
+            _ => &[],
+        }
+    }
+
+    /// Returns whether `__all__` contains `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names().iter().any(|entry| entry.name == name)
+    }
+}
+
+/// The kind of a module-level definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DefinitionKindName {
+    Class,
+    Function,
+    Attribute,
+}
+
+/// A module-level definition, as other posters need it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefinitionSummary {
+    /// The defined name.
+    pub name: String,
+    /// The kind of definition.
+    pub kind: DefinitionKindName,
+    /// The first docstring paragraph, with collapsed whitespace.
+    pub summary: Option<String>,
+}
+
+/// The facts about one file that the index and the other posters need.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSummary {
+    /// The first paragraph of the module docstring, with collapsed whitespace.
+    pub docstring_summary: Option<String>,
+    /// The `__all__` assignment.
+    pub all_names: AllNames,
+    /// The module-level definitions.
+    pub definitions: Vec<DefinitionSummary>,
+    /// The names that the imports bind.
+    pub imports: Vec<ImportSummary>,
+    /// For a test file, the anchors for the test classes and test functions.
+    pub tests: Vec<String>,
+    /// Whether a Rust file has a macro at module level. A macro can define items that
+    /// the summary does not list, so the checks for imported names skip such a module.
+    #[serde(default)]
+    pub has_macro_items: bool,
+}
+
+/// The role of a file in the project, which sets the base for relative imports.
+#[derive(Clone, Copy)]
+pub enum FileRole<'p> {
+    /// A source module, with the dotted path of the package that contains it.
+    SourceModule { package: &'p str },
+    /// A test file.
+    TestFile,
+    /// A Rust source module, with its dotted module path.
+    RustModule { module_path: &'p str },
+    /// The tests module in the file of a Rust source module, with the dotted module
+    /// path of the source module.
+    RustTests { module_path: &'p str },
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows how the names in `__all__` are read.
+    use super::{AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
+    use crate::language::Language;
+
+    /// `AllNames::names` is empty unless `__all__` is a literal, and `contains` reads it.
+    #[test]
+    fn only_a_literal_all_has_names() {
+        let declared = AllNames::Declared(vec![AllName {
+            name: "run".to_owned(),
+            line: 3,
+        }]);
+        assert_eq!(declared.names().len(), 1);
+        assert!(declared.contains("run"));
+        assert!(!declared.contains("stop"));
+        assert!(AllNames::Undeclared.names().is_empty());
+        assert!(AllNames::NotLiteral { line: 1 }.names().is_empty());
+        assert!(!AllNames::NotLiteral { line: 1 }.contains("run"));
+    }
+
+    /// A `FileSummary` for a Python source module lists the definitions with their kind and summary.
+    #[test]
+    fn a_python_module_summary_lists_definitions_by_kind() {
+        let source = crate::sources::SourceFile::parse(
+            Language::Python,
+            "demo.py".to_owned(),
+            concat!(
+                "\"\"\"Does a thing.\"\"\"\n",
+                "__all__ = [\"run\"]\n",
+                "LIMIT = 3\n",
+                "\n\n",
+                "class Runner:\n    \"\"\"Runs.\"\"\"\n",
+                "\n\n",
+                "def run():\n    \"\"\"Starts.\"\"\"\n",
+            )
+            .to_owned(),
+        );
+        let summary: FileSummary = crate::python::summarize_python_file(
+            &source,
+            FileRole::SourceModule { package: "demo" },
+        );
+        assert_eq!(summary.docstring_summary.as_deref(), Some("Does a thing."));
+        assert_eq!(
+            summary.definitions,
+            vec![
+                DefinitionSummary {
+                    name: "LIMIT".to_owned(),
+                    kind: DefinitionKindName::Attribute,
+                    summary: None,
+                },
+                DefinitionSummary {
+                    name: "Runner".to_owned(),
+                    kind: DefinitionKindName::Class,
+                    summary: Some("Runs.".to_owned()),
+                },
+                DefinitionSummary {
+                    name: "run".to_owned(),
+                    kind: DefinitionKindName::Function,
+                    summary: Some("Starts.".to_owned()),
+                },
+            ]
+        );
+    }
+
+    /// The `FileRole` of a test file selects the anchors of the tests for the summary.
+    #[test]
+    fn the_role_of_a_test_file_selects_the_tests() {
+        let text = "def test_a():\n    pass\n\n\ndef helper():\n    pass\n";
+        let source = crate::sources::SourceFile::parse(
+            Language::Python,
+            "test_demo.py".to_owned(),
+            text.to_owned(),
+        );
+        let test_summary = crate::python::summarize_python_file(&source, FileRole::TestFile);
+        assert_eq!(test_summary.tests, ["test_a"]);
+        let module_summary = crate::python::summarize_python_file(
+            &source,
+            FileRole::SourceModule { package: "demo" },
+        );
+        assert!(module_summary.tests.is_empty());
+    }
+
+    /// A `FileRole` for a Rust file selects the items or the tests module that the summary reads.
+    #[test]
+    fn the_role_of_a_rust_file_selects_the_items_or_the_tests() {
+        let text = concat!(
+            "//! Does a thing.\n\n",
+            "/// Starts.\n",
+            "pub fn run() {}\n\n",
+            "/// A point.\n",
+            "pub struct Point;\n\n",
+            "#[cfg(test)]\n",
+            "mod tests {\n",
+            "    //! Shows.\n",
+            "    /// Shows `run`.\n",
+            "    #[test]\n",
+            "    fn run_starts() {}\n",
+            "}\n",
+        );
+        let source = crate::sources::SourceFile::parse(
+            Language::Rust,
+            "demo.rs".to_owned(),
+            text.to_owned(),
+        );
+        let module_summary = crate::rust::summarize_rust_file(
+            &source,
+            FileRole::RustModule {
+                module_path: "demo",
+            },
+        );
+        let kinds: Vec<DefinitionKindName> = module_summary
+            .definitions
+            .iter()
+            // The `tests` module is also a definition, and the assertion skips it.
+            .filter(|definition| definition.name != "tests")
+            .map(|definition| definition.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [DefinitionKindName::Function, DefinitionKindName::Class]
+        );
+        assert!(module_summary.tests.is_empty());
+        let tests_summary = crate::rust::summarize_rust_file(
+            &source,
+            FileRole::RustTests {
+                module_path: "demo",
+            },
+        );
+        assert_eq!(tests_summary.tests, ["run_starts"]);
+        assert!(tests_summary.definitions.is_empty());
+    }
+}

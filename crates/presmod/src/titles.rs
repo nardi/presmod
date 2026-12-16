@@ -133,7 +133,11 @@ pub fn write_title<W: fmt::Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how poster titles come from docstrings or from names.
+    use super::{
+        GeneratedTitleReason, Title, TitleSource, select_title, write_generated_title, write_title,
+    };
+    use crate::docstrings::Docstring;
     use crate::docstrings::StringKind;
 
     fn docstring(text: &str) -> Docstring<'_> {
@@ -151,6 +155,7 @@ mod tests {
         output
     }
 
+    /// A docstring with one sentence in its first paragraph becomes the title.
     #[test]
     fn a_one_sentence_paragraph_is_the_title() {
         let (title, description) =
@@ -171,6 +176,7 @@ mod tests {
         assert_eq!(output, "Does it work?");
     }
 
+    /// A docstring that is not one sentence, or a missing docstring, gets a generated title.
     #[test]
     fn other_docstrings_get_a_generated_title() {
         let text = "Input with only whitespace, e.g. a blank line, returns an empty list.";
@@ -201,6 +207,7 @@ mod tests {
         assert_eq!(output, "Whitespace only input returns no tokens");
     }
 
+    /// A generated title comes from the name of the function or class.
     #[test]
     fn generated_titles_come_from_names() {
         assert_eq!(

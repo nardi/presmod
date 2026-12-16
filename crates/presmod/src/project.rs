@@ -12,10 +12,13 @@ use std::io;
 use std::path::Path;
 
 use crate::cache::Cache;
-use crate::index::{FileRole, FileSummary, ModuleId, ProjectIndex, summarize_file};
-use crate::layout::{LayoutError, ProjectFile, ProjectLayout};
+use crate::frontend::{discover_layout, summarize_file};
+use crate::index::{ModuleId, ProjectIndex};
+use crate::language::Language;
+use crate::layout::{LayoutError, ProjectFile};
 use crate::settings::Settings;
 use crate::sources::{FileId, SourceFile, SourceStore};
+use crate::summaries::{FileRole, FileSummary};
 
 /// The source of the file content for a project.
 pub trait FileReader {
@@ -74,7 +77,7 @@ impl FileReader for DiskReader<'_> {
 pub enum ProjectError {
     /// The package or the target was not found.
     Layout(LayoutError),
-    /// A Python file cannot be read.
+    /// A source file cannot be read.
     Unreadable { path: String, message: String },
 }
 
@@ -114,8 +117,8 @@ impl Project {
         reader: &mut R,
         cache: &mut Cache,
     ) -> Result<Project, ProjectError> {
-        let layout = ProjectLayout::discover(&settings, files).map_err(ProjectError::Layout)?;
-        let mut sources = SourceStore::default();
+        let layout = discover_layout(&settings, files).map_err(ProjectError::Layout)?;
+        let mut sources = SourceStore::new(settings.language);
         let mut module_sources = Vec::with_capacity(layout.source_modules.len());
         let mut module_summaries = Vec::with_capacity(layout.source_modules.len());
         for module in &layout.source_modules {
@@ -127,17 +130,33 @@ impl Project {
                     .rsplit_once('.')
                     .map_or("", |(package, _)| package)
             };
-            let role = FileRole::SourceModule { package };
+            let role = match settings.language {
+                Language::Python => FileRole::SourceModule { package },
+                Language::Rust => FileRole::RustModule {
+                    module_path: &module.module_path,
+                },
+            };
             let (summary, file) =
-                summarize_project_file(&module.file, role, reader, cache, &mut sources)?;
+                summarize_project_file(&module.file, role, None, reader, cache, &mut sources)?;
             module_summaries.push(summary);
             module_sources.push(file);
         }
         let mut test_sources = Vec::with_capacity(layout.test_files.len());
         let mut test_summaries = Vec::with_capacity(layout.test_files.len());
-        for test_file in &layout.test_files {
+        for (position, test_file) in layout.test_files.iter().enumerate() {
+            let (role, parsed) = match settings.language {
+                Language::Python => (FileRole::TestFile, None),
+                // The tests of a Rust module are in the file of the module, so the file
+                // is parsed at most once.
+                Language::Rust => (
+                    FileRole::RustTests {
+                        module_path: &layout.source_modules[position].module_path,
+                    },
+                    module_sources[position],
+                ),
+            };
             let (summary, file) =
-                summarize_project_file(test_file, FileRole::TestFile, reader, cache, &mut sources)?;
+                summarize_project_file(test_file, role, parsed, reader, cache, &mut sources)?;
             test_summaries.push(summary);
             test_sources.push(file);
         }
@@ -165,7 +184,13 @@ impl Project {
             && self.test_sources[test_file].is_none()
         {
             let path = self.index.layout.test_files[test_file].path.clone();
-            self.test_sources[test_file] = Some(parse_file(path, reader, &mut self.sources)?);
+            // The tests of a Rust module are in the module file, which is parsed above.
+            let file = if path == self.index.module_file(module) {
+                self.module_sources[module.index()].expect("The module file is parsed above.")
+            } else {
+                parse_file(path, reader, &mut self.sources)?
+            };
+            self.test_sources[test_file] = Some(file);
         }
         Ok(())
     }
@@ -197,13 +222,26 @@ fn parse_file<R: FileReader>(
 }
 
 /// Returns the summary for one file, from the cache or from the parsed file.
+///
+/// If the cache has no summary, the file is parsed, unless `parsed` contains the file.
 fn summarize_project_file<R: FileReader>(
     file: &ProjectFile,
     role: FileRole<'_>,
+    parsed: Option<FileId>,
     reader: &mut R,
     cache: &mut Cache,
     sources: &mut SourceStore,
 ) -> Result<(FileSummary, Option<FileId>), ProjectError> {
+    // The tests module has its own summary, so its cache key differs from the key of the
+    // source module in the same file.
+    let cache_file = match role {
+        FileRole::RustTests { .. } => ProjectFile {
+            path: format!("{}#tests", file.path),
+            ..file.clone()
+        },
+        _ => file.clone(),
+    };
+    let file_for_cache = &cache_file;
     // The key borrows from the reader, which `parse_file` needs mutably.
     let blob = match reader.summary_key(file) {
         SummaryKey::FileState => Some(None),
@@ -211,180 +249,45 @@ fn summarize_project_file<R: FileReader>(
         SummaryKey::Uncached => None,
     };
     let cached = match &blob {
-        Some(None) => cache.find_summary(file),
-        Some(Some(blob)) => cache.find_blob_summary(&file.path, blob),
+        Some(None) => cache.find_summary(file_for_cache),
+        Some(Some(blob)) => cache.find_blob_summary(&file_for_cache.path, blob),
         None => None,
     };
     if let Some(summary) = cached {
         return Ok((summary, None));
     }
-    let id = parse_file(file.path.clone(), reader, sources)?;
+    let id = match parsed {
+        Some(id) => id,
+        None => parse_file(file.path.clone(), reader, sources)?,
+    };
     let summary = summarize_file(sources.get(id), role);
     match &blob {
-        Some(None) => cache.store_summary(file, &summary),
-        Some(Some(blob)) => cache.store_blob_summary(&file.path, blob, &summary),
+        Some(None) => cache.store_summary(file_for_cache, &summary),
+        Some(Some(blob)) => cache.store_blob_summary(&file_for_cache.path, blob, &summary),
         None => {}
     }
     Ok((summary, Some(id)))
 }
 
 #[cfg(test)]
-pub mod testing {
-    //! Contains `load_memory_project`, which loads a project from file contents in memory.
-
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-
-    use super::*;
-    use crate::checks::ViolationSink;
-    use crate::rules::Rule;
-    use crate::settings::parse_settings;
-
-    /// A small project in the mirrored layout, which several test modules use.
-    pub const DEMO_FILES: &[(&str, &str)] = &[
-        ("pyproject.toml", "[project]\nname = \"demo\"\n"),
-        (
-            "src/demo/__init__.py",
-            "\"\"\"Turns text into a syntax tree.\"\"\"\n\nfrom .parse import parse\nfrom .tokens import tokenize\n\n__all__ = [\"tokenize\", \"parse\"]\n",
-        ),
-        (
-            "src/demo/tokens.py",
-            "\"\"\"Splits text into tokens.\"\"\"\n\nimport re\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text: str) -> list[str]:\n    \"\"\"Split `text` at whitespace.\"\"\"\n    return re.split(r\"\\s+\", text)\n",
-        ),
-        (
-            "src/demo/parse.py",
-            "\"\"\"Parses tokens.\"\"\"\n\nimport re\n\nfrom .tokens import tokenize\n\n__all__ = [\"parse\"]\n\n\ndef parse(text: str) -> list[str]:\n    \"\"\"Parse the tokens from `tokenize`.\"\"\"\n    return _helper(tokenize(text))\n\n\ndef _helper(tokens):\n    return tokens\n",
-        ),
-        (
-            "tests/test_tokens.py",
-            "\"\"\"Demonstrations for `tokenize`.\"\"\"\n\nimport pytest\n\nfrom demo.tokens import tokenize\n\n\ndef test_words():\n    \"\"\"Words become tokens.\"\"\"\n    assert tokenize(\"a b\") == [\"a\", \"b\"]\n",
-        ),
-    ];
-
-    /// Reads files from a map.
-    pub struct MemoryReader {
-        /// The file contents by path.
-        pub files: HashMap<String, String>,
-    }
-
-    impl FileReader for MemoryReader {
-        fn read_file(&mut self, path: &str) -> io::Result<String> {
-            self.files
-                .get(path)
-                .cloned()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
-        }
-
-        fn summary_key(&self, _file: &ProjectFile) -> SummaryKey<'_> {
-            SummaryKey::Uncached
-        }
-    }
-
-    /// Writes file contents into a new temporary directory, which is removed when the
-    /// returned value is dropped.
-    pub fn write_project_directory(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let directory = tempfile::tempdir().unwrap();
-        for (path, text) in files {
-            let path = directory.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        directory
-    }
-
-    /// Returns the markdown poster and the rule violations for the module `module_path`
-    /// in a project with the file contents `files`, with the rule levels from its
-    /// `pyproject.toml`.
-    ///
-    /// The function also checks that the markdown writer returns each write error.
-    pub fn render_markdown_poster(
-        files: &[(&str, &str)],
-        module_path: &str,
-    ) -> (String, Vec<(Rule, Option<String>)>) {
-        use crate::markdown::write_poster_markdown;
-        use crate::posters::{PosterInputs, create_poster};
-        use crate::testing::assert_write_errors_are_returned;
-        let project = load_memory_project(files);
-        let module = project.index.find_module(module_path).unwrap();
-        let test_source = project
-            .index
-            .test_file(module)
-            .and_then(|test_file| project.test_source(test_file));
-        let inputs = PosterInputs {
-            index: &project.index,
-            module,
-            source: project.module_source(module).unwrap(),
-            test_source,
-            coverage: None,
-        };
-        let lint = &project.settings.lint;
-        let module_levels = lint.levels_for(project.index.module_file(module)).unwrap();
-        let test_levels = match project.index.test_file(module) {
-            Some(test_file) => lint
-                .levels_for(&project.index.layout.test_files[test_file].path)
-                .unwrap(),
-            None => module_levels,
-        };
-        let mut sink = ViolationSink::new(module_levels, test_levels);
-        let poster = create_poster(&inputs, &mut sink);
-        let mut markdown = String::new();
-        write_poster_markdown(&mut markdown, &project.index, &poster, &mut sink).unwrap();
-        let violations = sink
-            .violations
-            .iter()
-            .map(|violation| {
-                (
-                    violation.rule,
-                    violation.subject.as_deref().map(str::to_owned),
-                )
-            })
-            .collect();
-        assert_write_errors_are_returned(|output| {
-            write_poster_markdown(output, &project.index, &poster, &mut sink)
-        });
-        (markdown, violations)
-    }
-
-    /// Loads a project from file contents, with all files parsed.
-    pub fn load_memory_project(files: &[(&str, &str)]) -> Project {
-        let pyproject = files
-            .iter()
-            .find(|(path, _)| *path == "pyproject.toml")
-            .map_or("", |(_, text)| *text);
-        let settings = parse_settings(PathBuf::from("/project"), pyproject).unwrap();
-        let mut project_files: Vec<ProjectFile> = files
-            .iter()
-            .filter(|(path, _)| path.ends_with(".py"))
-            .map(|(path, text)| ProjectFile {
-                path: (*path).to_owned(),
-                size: text.len() as u64,
-                modified: 0,
-            })
-            .collect();
-        project_files.sort_by(|first, second| first.path.cmp(&second.path));
-        let mut reader = MemoryReader {
-            files: files
-                .iter()
-                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
-                .collect(),
-        };
-        let mut project =
-            Project::load(settings, project_files, &mut reader, &mut Cache::disabled()).unwrap();
-        for module in project.index.module_ids() {
-            project.parse_module(module, &mut reader).unwrap();
-        }
-        project
-    }
-}
-
-#[cfg(test)]
 mod tests {
+    //! Shows how files are read and how summaries come from the cache.
     use std::path::PathBuf;
 
-    use super::testing::*;
-    use super::*;
+    use super::{DiskReader, FileReader, Project, ProjectError, SummaryKey};
+    use crate::cache::Cache;
+    use crate::index::ModuleId;
+    use crate::language::Language;
+    use crate::layout::LayoutError;
+    use crate::layout::ProjectFile;
+    use crate::project_testing::{
+        DEMO_FILES, MemoryReader, load_memory_project, write_project_directory,
+    };
     use crate::settings::parse_settings;
+    use std::fs;
+    use std::io;
 
+    /// A project in memory has all of its files parsed.
     #[test]
     fn a_memory_project_has_all_files_parsed() {
         let project = load_memory_project(DEMO_FILES);
@@ -395,6 +298,7 @@ mod tests {
         assert!(project.test_source(0).is_some());
     }
 
+    /// A cached summary prevents the parser from reading the file.
     #[test]
     fn cached_summaries_skip_the_parser() {
         let directory = tempfile::tempdir().unwrap();
@@ -406,7 +310,7 @@ mod tests {
         }
         let load = |cache: &mut Cache, override_file: Option<(String, String)>| {
             let settings = parse_settings(root.to_path_buf(), DEMO_FILES[0].1).unwrap();
-            let files = crate::layout::walk_project_files(root);
+            let files = crate::layout::walk_project_files(root, crate::language::Language::Python);
             let mut reader = DiskReader {
                 project_root: root,
                 override_file,
@@ -442,6 +346,55 @@ mod tests {
         );
     }
 
+    /// The tests of a Rust module are in the module file, so a module with cached summaries
+    /// parses the file once.
+    #[test]
+    fn a_rust_module_and_its_tests_share_one_parsed_file() {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            (
+                "src/lib.rs",
+                "//! Demo.\n\n/// Adds one.\npub fn add_one(x: u8) -> u8 {\n    x + 1\n}\n\n\
+                 #[cfg(test)]\nmod tests {\n    //! Tests.\n    use super::*;\n\n    \
+                 /// Adding one increments.\n    #[test]\n    fn adds() {\n        \
+                 assert_eq!(add_one(1), 2);\n    }\n}\n",
+            ),
+        ];
+        let directory = crate::project_testing::write_project_directory(&files);
+        let root = directory.path();
+        let load = |cache: &mut Cache| {
+            let settings = crate::settings::parse_language_settings(
+                Language::Rust,
+                root.to_path_buf(),
+                files[0].1,
+            )
+            .unwrap();
+            let project_files = crate::layout::walk_project_files(root, Language::Rust);
+            let mut reader = DiskReader {
+                project_root: root,
+                override_file: None,
+            };
+            let mut project = Project::load(settings, project_files, &mut reader, cache).unwrap();
+            let module = project.index.module_ids().next().unwrap();
+            project.parse_module(module, &mut reader).unwrap();
+            (project, module)
+        };
+        let mut cache = Cache::open(&root.join(".presmod_cache"));
+        let (project, module) = load(&mut cache);
+        assert!(std::ptr::eq(
+            project.module_source(module).unwrap(),
+            project.test_source(0).unwrap()
+        ));
+        cache.save().unwrap();
+        let mut cache = Cache::open(&root.join(".presmod_cache"));
+        let (project, module) = load(&mut cache);
+        assert!(std::ptr::eq(
+            project.module_source(module).unwrap(),
+            project.test_source(0).unwrap()
+        ));
+    }
+
+    /// An error names the file or the problem in the layout.
     #[test]
     fn errors_name_the_file_or_the_layout_problem() {
         let settings = parse_settings(PathBuf::from("/project"), "").unwrap();
@@ -469,5 +422,36 @@ mod tests {
             ProjectError::Layout(LayoutError::PackageNotFound)
         ));
         assert!(!error.to_string().is_empty());
+    }
+
+    /// A `FileReader` returns the file text and a `SummaryKey` that tells the cache how to store the summary.
+    #[test]
+    fn a_file_reader_returns_the_text_and_the_summary_key() {
+        let directory = write_project_directory(DEMO_FILES);
+        let file = ProjectFile {
+            path: "src/demo/tokens.py".to_owned(),
+            size: 0,
+            modified: 0,
+        };
+        let mut disk_reader = DiskReader {
+            project_root: directory.path(),
+            override_file: None,
+        };
+        let text = FileReader::read_file(&mut disk_reader, "src/demo/tokens.py").unwrap();
+        assert_eq!(text, DEMO_FILES[2].1);
+        assert_eq!(disk_reader.summary_key(&file), SummaryKey::FileState);
+        let missing = FileReader::read_file(&mut disk_reader, "src/demo/missing.py");
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+        let override_text = "\"\"\"Changed.\"\"\"\n".to_owned();
+        disk_reader.override_file = Some((file.path.clone(), override_text.clone()));
+        assert_eq!(
+            FileReader::read_file(&mut disk_reader, &file.path).unwrap(),
+            override_text
+        );
+        assert_eq!(disk_reader.summary_key(&file), SummaryKey::Uncached);
+        let memory_reader = MemoryReader {
+            files: Default::default(),
+        };
+        assert_eq!(memory_reader.summary_key(&file), SummaryKey::Uncached);
     }
 }

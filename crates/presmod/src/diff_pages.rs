@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::checks::CheckSelection;
-use crate::commands::{CommandError, LoadedDiff, create_poster_markdown};
+use crate::command_error::CommandError;
 use crate::diff::{
     LoadedRevisions, ModuleChange, ModuleMatching, NewModuleId, OldModuleId, RevisionProject,
     is_selected, match_modules,
@@ -19,8 +19,10 @@ use crate::html::{
     NavigationChange, NavigationChanges, PageTheme, PosterRenderer, RemovedNavigationEntry,
     write_navigation, write_page_end, write_page_start,
 };
-use crate::index::ModuleId;
+use crate::index::{ModuleId, ProjectIndex};
 use crate::layout::LayoutError;
+use crate::loaded_diff::LoadedDiff;
+use crate::poster_output::create_poster_markdown;
 use crate::project::ProjectError;
 
 /// A module in the old revision, the new revision or both.
@@ -32,6 +34,15 @@ pub struct ModulePair {
     pub new: Option<NewModuleId>,
 }
 
+/// Returns the module for a module path in the syntax of the project language.
+fn find_module_by_path(index: &ProjectIndex, module_path: &str) -> Option<ModuleId> {
+    let layout = &index.layout;
+    let path = layout
+        .language
+        .parse_module_path(module_path, &layout.package, None)?;
+    index.find_module(&path)
+}
+
 /// Returns the module for a module path, which is a path in the new revision or the
 /// path of a module that is only in the old revision.
 fn find_module_pair(
@@ -41,13 +52,13 @@ fn find_module_pair(
 ) -> Option<ModulePair> {
     let old_index = &revisions.old.project.index;
     let new_index = &revisions.new.project.index;
-    if let Some(module) = new_index.find_module(module_path) {
+    if let Some(module) = find_module_by_path(new_index, module_path) {
         return Some(ModulePair {
             old: matching.new_to_old[module.index()],
             new: Some(NewModuleId(module)),
         });
     }
-    let module = old_index.find_module(module_path)?;
+    let module = find_module_by_path(old_index, module_path)?;
     let new = matching.old_to_new[module.index()];
     Some(ModulePair {
         old: Some(OldModuleId(module)),
@@ -326,4 +337,119 @@ pub fn write_diff_page(
     output.push_str(&content);
     let _ = write_page_end(output);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows how the changed posters of a revision range are listed and written.
+
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        ModulePair, find_first_page_path, find_old_path, list_changed_posters,
+        write_diff_fragments, write_diff_page,
+    };
+    use crate::commands::load_diff;
+    use crate::diff::RevisionOptions;
+    use crate::git::RevisionRange;
+    use crate::git_testing::{create_repository, write_files};
+    use crate::html::PageTheme;
+    use crate::loaded_diff::LoadedDiff;
+    use crate::project_testing::DEMO_FILES;
+
+    /// Returns the diff for a working tree where the docstring of `demo.tokens` changed.
+    fn load_changed_demo(directory: &Path, paths: &[PathBuf]) -> LoadedDiff {
+        write_files(
+            directory,
+            &[(
+                "src/demo/tokens.py",
+                "\"\"\"Splits text into words.\"\"\"\n\nimport re\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text: str) -> list[str]:\n    \"\"\"Split `text` at whitespace.\"\"\"\n    return re.split(r\"\\s+\", text)\n",
+            )],
+        );
+        let range = RevisionRange::parse(None);
+        let options = RevisionOptions {
+            current_directory: directory,
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        };
+        load_diff(options, paths, None).unwrap()
+    }
+
+    /// A module with a changed poster is listed, and a module with the same poster is not.
+    #[test]
+    fn only_modules_with_a_changed_poster_are_listed() {
+        let directory = create_repository(DEMO_FILES);
+        let loaded = load_changed_demo(directory.path(), &[]);
+        let pairs = list_changed_posters(&loaded);
+        assert_eq!(pairs.len(), 1);
+        let ModulePair { old, new } = pairs[0];
+        assert!(old.is_some());
+        let new = new.unwrap();
+        assert_eq!(
+            loaded.revisions.new.project.index.module_path(new.0),
+            "demo.tokens"
+        );
+        assert_eq!(find_old_path(&loaded.revisions, pairs[0]), None);
+    }
+
+    /// The first page is the module that the selected path names, or the top-level package.
+    #[test]
+    fn the_first_page_follows_the_selected_path() {
+        let directory = create_repository(DEMO_FILES);
+        let selected = [PathBuf::from("src/demo/tokens.py")];
+        let loaded = load_changed_demo(directory.path(), &selected);
+        assert_eq!(find_first_page_path(&loaded), "demo.tokens");
+        let directory = create_repository(DEMO_FILES);
+        let loaded = load_changed_demo(directory.path(), &[]);
+        assert_eq!(find_first_page_path(&loaded), "");
+    }
+
+    /// The fragments for the changed posters contain the changed docstring.
+    #[test]
+    fn a_fragment_shows_the_changed_poster() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_demo(directory.path(), &[]);
+        let mut output = String::new();
+        write_diff_fragments(&mut output, &mut loaded, None).unwrap();
+        assert!(output.contains("words"), "{output}");
+    }
+
+    /// The page for a module contains the navigation column and the changed poster.
+    #[test]
+    fn a_page_shows_the_navigation_and_the_changed_poster() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_demo(directory.path(), &[]);
+        let range = RevisionRange::parse(None);
+        let mut output = String::new();
+        write_diff_page(
+            &mut output,
+            &mut loaded,
+            &range,
+            Some("demo.tokens"),
+            PageTheme::Light,
+        )
+        .unwrap();
+        assert!(output.contains("<main>"), "{output}");
+        assert!(output.contains("<nav"), "{output}");
+        assert!(output.contains("words"), "{output}");
+    }
+
+    /// A page for a module path that is in neither revision is an error.
+    #[test]
+    fn a_page_for_an_unknown_module_is_an_error() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_demo(directory.path(), &[]);
+        let range = RevisionRange::parse(None);
+        let mut output = String::new();
+        let result = write_diff_page(
+            &mut output,
+            &mut loaded,
+            &range,
+            Some("demo.missing"),
+            PageTheme::Auto,
+        );
+        assert!(result.unwrap_err().to_string().contains("demo.missing"));
+        assert!(output.is_empty());
+    }
 }

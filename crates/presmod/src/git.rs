@@ -12,6 +12,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use crate::language::Language;
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, SummaryKey};
 
@@ -117,7 +118,7 @@ impl fmt::Display for GitError {
 }
 
 /// Returns the error for the output of a `git` command that cannot be read.
-fn create_output_error(command: &str) -> GitError {
+pub(crate) fn create_output_error(command: &str) -> GitError {
     GitError::InvalidOutput {
         command: command.to_owned(),
     }
@@ -392,16 +393,16 @@ impl FileReader for CommitReader {
     }
 }
 
-/// Returns the Python files in a commit as project files.
+/// Returns the source files in `language` in a commit as project files.
 ///
 /// A file in a commit has no size or modification time that the cache uses, so both are 0.
-pub fn select_python_files(files: &[CommitFile]) -> Vec<ProjectFile> {
+pub fn select_source_files(language: Language, files: &[CommitFile]) -> Vec<ProjectFile> {
     files
         .iter()
         .filter(|file| {
             Path::new(&file.path)
                 .extension()
-                .is_some_and(|extension| extension == "py")
+                .is_some_and(|extension| extension == language.source_extension())
         })
         .map(|file| ProjectFile {
             path: file.path.clone(),
@@ -412,64 +413,23 @@ pub fn select_python_files(files: &[CommitFile]) -> Vec<ProjectFile> {
 }
 
 #[cfg(test)]
-pub mod testing {
-    //! Contains `create_repository`, which creates a git repository for the tests.
-
-    use std::path::Path;
-    use std::process::Command;
-
-    /// Runs `git` in `directory` and panics if it fails.
-    pub fn run_git(directory: &Path, arguments: &[&str]) {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(arguments)
-            .output()
-            .unwrap();
-        let message = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{message}");
-    }
-
-    /// Writes the files into `directory`, overwriting existing files.
-    pub fn write_files(directory: &Path, files: &[(&str, &str)]) {
-        for (path, text) in files {
-            let path = directory.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-    }
-
-    /// Creates a git repository on the branch `main` with one commit of `files`.
-    pub fn create_repository(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let directory = tempfile::tempdir().unwrap();
-        run_git(directory.path(), &["init", "-q", "-b", "main"]);
-        write_files(directory.path(), files);
-        commit_all(directory.path(), "Add the files");
-        directory
-    }
-
-    /// Commits all changes in the working tree.
-    pub fn commit_all(directory: &Path, message: &str) {
-        run_git(directory, &["add", "-A"]);
-        run_git(directory, &["commit", "-q", "-m", message]);
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::testing::*;
-    use super::*;
+    //! Shows how the revisions and the changed files are read from git.
+    use super::{
+        BlobReader, CommitFile, CommitReader, GitError, GitRepository, Revision, RevisionRange,
+        create_output_error, select_source_files,
+    };
     use crate::cache::Cache;
+    use crate::git_testing::{commit_all, create_repository, run_git, write_files};
     use crate::index::ModuleId;
+    use crate::language::Language;
+    use crate::layout::ProjectFile;
+    use crate::project::FileReader;
     use crate::project::Project;
+    use crate::project::SummaryKey;
     use crate::settings::parse_settings;
+    use std::io;
+    use std::process::Command;
 
     const FILES: &[(&str, &str)] = &[
         ("pyproject.toml", "[project]\nname = \"demo\"\n"),
@@ -480,6 +440,7 @@ mod tests {
         ),
     ];
 
+    /// The revision range arguments have the same meaning as the arguments of `git diff`.
     #[test]
     fn revision_arguments_follow_git_diff() {
         let cases = [
@@ -527,6 +488,7 @@ mod tests {
         }
     }
 
+    /// The changed files list a rename, an edit and an untracked file.
     #[test]
     fn a_rename_an_edit_and_an_untracked_file_are_read() {
         let directory = create_repository(FILES);
@@ -586,7 +548,7 @@ mod tests {
             reader.read_file("demo/new.py").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
-        let python_files = select_python_files(&files);
+        let python_files = select_source_files(Language::Python, &files);
         assert_eq!(
             reader.summary_key(&python_files[0]),
             SummaryKey::Blob(&files[0].blob)
@@ -601,6 +563,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
+    /// The commit summaries come from the cache when the cache has them.
     #[test]
     fn commit_summaries_come_from_the_cache() {
         let directory = create_repository(FILES);
@@ -614,7 +577,7 @@ mod tests {
             let mut cache = Cache::open(&cache_directory);
             let settings = parse_settings(root.to_path_buf(), FILES[0].1).unwrap();
             let mut reader = CommitReader::new(&files, repository.open_blob_reader());
-            let python_files = select_python_files(&files);
+            let python_files = select_source_files(Language::Python, &files);
             let project = Project::load(settings, python_files, &mut reader, &mut cache).unwrap();
             cache.save().unwrap();
             // A module has a parsed source only if its summary was not in the cache.
@@ -626,6 +589,7 @@ mod tests {
         assert!(!load());
     }
 
+    /// An invalid revision or a directory that is not a repository is an error.
     #[test]
     fn invalid_revisions_and_directories_are_errors() {
         let directory = create_repository(FILES);
@@ -656,6 +620,7 @@ mod tests {
         assert_eq!(error.to_string(), "Cannot read the output of `git diff`.");
     }
 
+    /// A file that is not valid UTF-8 is an error.
     #[test]
     fn non_utf8_files_are_errors() {
         let directory = create_repository(FILES);
@@ -668,5 +633,54 @@ mod tests {
         let mut reader = CommitReader::new(&files, repository.open_blob_reader());
         let error = reader.read_file("src/demo/binary.py").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// A `CommitFile` has the path and the blob ID of a file in the commit.
+    #[test]
+    fn a_commit_file_has_a_path_and_a_blob_id() {
+        let directory = create_repository(FILES);
+        let repository = GitRepository {
+            directory: directory.path().to_path_buf(),
+        };
+        let files: Vec<CommitFile> = repository.list_files("HEAD").unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "pyproject.toml",
+                "src/demo/__init__.py",
+                "src/demo/tokens.py"
+            ]
+        );
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(directory.path())
+            .args(["rev-parse", "HEAD:src/demo/tokens.py"])
+            .output()
+            .unwrap();
+        let expected = CommitFile {
+            path: "src/demo/tokens.py".to_owned(),
+            blob: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        };
+        assert_eq!(files[2], expected);
+    }
+
+    /// A `BlobReader` returns the content of each blob that it reads, and a not found error for an unknown blob ID.
+    #[test]
+    fn a_blob_reader_returns_the_content_of_blobs() {
+        let directory = create_repository(FILES);
+        let repository = GitRepository {
+            directory: directory.path().to_path_buf(),
+        };
+        let files = repository.list_files("HEAD").unwrap();
+        let mut blob_reader: BlobReader = repository.open_blob_reader();
+        for (file, (_, text)) in files.iter().zip(FILES) {
+            let content = blob_reader.read_blob(&file.blob).unwrap();
+            assert_eq!(String::from_utf8(content).unwrap(), *text);
+        }
+        let error = blob_reader.read_blob("0000").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let content = blob_reader.read_blob(&files[0].blob).unwrap();
+        assert_eq!(content, FILES[0].1.as_bytes());
     }
 }

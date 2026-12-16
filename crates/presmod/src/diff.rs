@@ -10,32 +10,36 @@ use std::fmt::Write;
 use std::hash::Hash;
 use std::path::Path;
 
-use similar::{Algorithm, DiffTag};
-
 use crate::cache::Cache;
-use crate::checks::{
-    CheckSelection, RuleViolation, Severity, ViolationFile, ViolationSink, check_project,
-    select_checked_modules,
-};
+use crate::checks::{CheckSelection, check_project, select_checked_modules};
 use crate::code_changes::{CodeChange, DemonstrationSources, SourceRevision, create_code_changes};
-use crate::commands::{CommandError, resolve_override_file};
+use crate::command_error::CommandError;
 use crate::coverage::CoverageReport;
+use crate::diff_model::{
+    Change, ChapterContent, ChapterIdentity, DeclarationKind, DemonstrationChange,
+    DemonstrationContent, EntryContent, OrderChange, PosterContent,
+};
 use crate::docstrings::{Docstring, write_cleaned_docstring};
-use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_python_files};
+use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_source_files};
 use crate::index::{ModuleId, ProjectIndex, to_module_id};
+use crate::language::Language;
 use crate::layout::walk_project_files;
 use crate::markdown::{DemonstrationNumber, write_declaration, write_dedented_code};
-use crate::posters::{
+use crate::poster_model::{
     ChapterHeading, ChapterItem, DefinitionKind, Demonstration, EntryOrigin, InterfaceSection,
-    PosterInputs, TestFileItem, create_poster,
+    TestFileItem,
 };
+use crate::posters::{PosterInputs, create_poster};
 use crate::project::{DiskReader, FileReader, Project, ProjectError};
+use crate::project_loading::resolve_override_file;
 use crate::rules::Rule;
+use crate::rules::Severity;
 use crate::settings::{
-    PROJECT_FILE_NAME, RuleLevels, SettingsError, find_project_root, parse_settings,
-    read_lint_table, read_project_file,
+    RuleLevels, SettingsError, find_project, parse_language_settings, read_lint_table,
+    read_project_file,
 };
 use crate::titles::{TitleSource, write_title};
+use crate::violations::{RuleViolation, ViolationFile, ViolationSink};
 
 /// A module in the index of the old revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,10 +118,14 @@ pub struct LoadedRevisions {
     pub lint_changed: bool,
 }
 
-/// Returns the error for a `pyproject.toml` file that cannot be read in a commit.
-fn create_settings_error(project_root: &Path, error: &std::io::Error) -> SettingsError {
+/// Returns the error for a project file that cannot be read in a commit.
+fn create_settings_error(
+    project_root: &Path,
+    language: Language,
+    error: &std::io::Error,
+) -> SettingsError {
     SettingsError::Unreadable {
-        path: project_root.join(PROJECT_FILE_NAME),
+        path: project_root.join(language.project_file_name()),
         message: format!("{error} in the commit"),
     }
 }
@@ -126,6 +134,7 @@ fn create_settings_error(project_root: &Path, error: &std::io::Error) -> Setting
 /// linter configuration. `lint_text` is `None` when the commit is the new revision.
 fn load_commit(
     repository: &GitRepository,
+    language: Language,
     commit: &str,
     lint_text: Option<&str>,
     cache: &mut Cache,
@@ -134,20 +143,21 @@ fn load_commit(
     let files = repository.list_files(commit).map_err(CommandError::Git)?;
     let mut reader = CommitReader::new(&files, repository.open_blob_reader());
     let text = reader
-        .read_file(PROJECT_FILE_NAME)
-        .map_err(|error| create_settings_error(project_root, &error))?;
-    let mut settings = parse_settings(project_root.clone(), &text)?;
+        .read_file(language.project_file_name())
+        .map_err(|error| create_settings_error(project_root, language, &error))?;
+    let mut settings = parse_language_settings(language, project_root.clone(), &text)?;
     if let Some(lint_text) = lint_text {
-        settings.lint = parse_settings(project_root.clone(), lint_text)?.lint;
+        settings.lint = parse_language_settings(language, project_root.clone(), lint_text)?.lint;
     }
-    let project = Project::load(settings, select_python_files(&files), &mut reader, cache)?;
+    let source_files = select_source_files(language, &files);
+    let project = Project::load(settings, source_files, &mut reader, cache)?;
     let source = RevisionSource::Commit(Box::new(reader));
     Ok((RevisionProject { project, source }, text))
 }
 
 /// Finds the project from the current directory upward and loads the two revisions.
 pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, CommandError> {
-    let project_root = find_project_root(options.current_directory)?;
+    let (project_root, language) = find_project(options.current_directory)?;
     if options.override_file.is_some() && !options.range.ends_in_working_tree() {
         return Err(CommandError::StdinWithoutWorkingTree);
     }
@@ -165,8 +175,8 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
     let renames = repository
         .find_renames(&old_commit, &new_revision)
         .map_err(CommandError::Git)?;
-    let disk_text = read_project_file(&project_root)?;
-    let disk_settings = parse_settings(project_root.clone(), &disk_text)?;
+    let disk_text = read_project_file(&project_root, language)?;
+    let disk_settings = parse_language_settings(language, project_root.clone(), &disk_text)?;
     let mut cache = if options.uses_cache {
         Cache::open(&disk_settings.cache_dir)
     } else {
@@ -177,19 +187,25 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         Revision::WorkingTree => None,
     };
     let (new, new_text) = match new_revision {
-        Revision::Commit { id } => load_commit(&repository, &id, None, &mut cache)?,
+        Revision::Commit { id } => load_commit(&repository, language, &id, None, &mut cache)?,
         Revision::WorkingTree => {
             let mut reader = DiskReader {
                 project_root: &project_root,
                 override_file: override_file.clone(),
             };
-            let files = walk_project_files(&project_root);
+            let files = walk_project_files(&project_root, language);
             let project = Project::load(disk_settings, files, &mut reader, &mut cache)?;
             let source = RevisionSource::WorkingTree { override_file };
             (RevisionProject { project, source }, disk_text)
         }
     };
-    let (old, old_text) = load_commit(&repository, &old_commit, Some(&new_text), &mut cache)?;
+    let (old, old_text) = load_commit(
+        &repository,
+        language,
+        &old_commit,
+        Some(&new_text),
+        &mut cache,
+    )?;
     Ok(LoadedRevisions {
         old,
         new,
@@ -197,129 +213,8 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         renames,
         old_commit,
         new_commit,
-        lint_changed: read_lint_table(&old_text) != read_lint_table(&new_text),
+        lint_changed: read_lint_table(language, &old_text) != read_lint_table(language, &new_text),
     })
-}
-
-/// A difference between the old and the new value of one item or text.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Change<T> {
-    /// The item is in both revisions with the same content. The value is the new one.
-    Unchanged(T),
-    /// The item is only in the new revision.
-    Added(T),
-    /// The item is only in the old revision.
-    Removed(T),
-    /// The item is in both revisions with a different content.
-    Changed { old: T, new: T },
-}
-
-impl<T> Change<T> {
-    /// Returns the value in the new revision, or the old value for a removed item.
-    pub fn latest(&self) -> &T {
-        match self {
-            Change::Unchanged(value) | Change::Added(value) | Change::Removed(value) => value,
-            Change::Changed { new, .. } => new,
-        }
-    }
-
-    /// Returns whether the item is unchanged.
-    pub fn is_unchanged(&self) -> bool {
-        matches!(self, Change::Unchanged(_))
-    }
-}
-
-/// The order of the matched items in a list, such as `__all__`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OrderChange {
-    /// The matched items have the same order in both revisions.
-    Unchanged,
-    /// The matched items have a different order. The list contains the keys of all
-    /// items in the new order.
-    Changed(Vec<String>),
-}
-
-/// The kind of declaration that an interface entry shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeclarationKind {
-    /// The signature of a function.
-    Signature,
-    /// The declaration of a class, an attribute or a type alias.
-    Declaration,
-    /// The import of a name from another module.
-    Import,
-}
-
-/// An entry in the public interface, as `presmod diff` compares it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EntryContent {
-    /// The name in `__all__`.
-    pub name: String,
-    /// The kind of declaration.
-    pub kind: DeclarationKind,
-    /// The declaration as Python code, with a line break after each line.
-    pub declaration: String,
-    /// The cleaned docstring, or an empty text.
-    pub docstring: String,
-}
-
-/// The test class of a chapter, or the absence of one.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ChapterIdentity {
-    /// The test functions outside a class.
-    Untitled,
-    /// A test class.
-    TestClass { name: String },
-}
-
-/// A chapter, as `presmod diff` compares it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChapterContent {
-    /// The test class, or `ChapterIdentity::Untitled`.
-    pub identity: ChapterIdentity,
-    /// The chapter number on the poster.
-    pub number: String,
-    /// The title, which is empty for `ChapterIdentity::Untitled`.
-    pub title: String,
-    /// The cleaned introduction, or an empty text.
-    pub introduction: String,
-}
-
-/// A demonstration, as `presmod diff` compares it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DemonstrationContent {
-    /// The qualified test name, such as `TestEdgeCases.test_empty_input`.
-    pub name: String,
-    /// The demonstration number on the poster.
-    pub number: String,
-    /// The title.
-    pub title: String,
-    /// The cleaned docstring paragraphs that are not the title, or an empty text.
-    pub description: String,
-    /// The cleaned docstring, or an empty text, which the rename detection compares.
-    pub docstring: String,
-    /// The body without the docstring and the indentation.
-    pub body: String,
-}
-
-/// The parts of a poster that `presmod diff` compares, as text.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PosterContent {
-    /// The cleaned module docstring, or an empty text.
-    pub overview: String,
-    /// The entries in `__all__` order.
-    pub entries: Vec<EntryContent>,
-    /// The cleaned test file docstring, or an empty text.
-    pub introduction: String,
-    /// The chapters in source order.
-    pub chapters: Vec<ChapterContent>,
-    /// The demonstrations in source order.
-    pub demonstrations: Vec<DemonstrationContent>,
-    /// The code in the test file outside the demonstrations, as one text.
-    pub helper_code: String,
-    /// The indexes in the demonstration order of the demonstrations that refer to each
-    /// defined name in `__all__`.
-    pub references: HashMap<String, Vec<u16>>,
 }
 
 /// Returns the cleaned text of an optional docstring, or an empty text.
@@ -461,7 +356,7 @@ pub fn create_poster_content(project: &Project, module: ModuleId) -> PosterConte
     }
     let numbering = poster.demonstrations.numbering();
     let mut chapter_number = 0;
-    let crate::posters::DemonstrationsSection::TestFile {
+    let crate::poster_model::DemonstrationsSection::TestFile {
         introduction,
         items,
         ..
@@ -538,7 +433,7 @@ fn compare_texts(old: String, new: String) -> Change<String> {
 ///
 /// The result contains the new items in the new order, followed by the removed items
 /// in the old order. `is_same` compares the content of two matched items.
-fn match_items<T, K: Eq + Hash>(
+pub(crate) fn match_items<T, K: Eq + Hash>(
     old: Vec<T>,
     new: Vec<T>,
     key: impl Fn(&T) -> K,
@@ -584,15 +479,6 @@ fn compare_order(
     } else {
         OrderChange::Changed(new_order.into_iter().map(str::to_owned).collect())
     }
-}
-
-/// A change to a demonstration, with the old test name for a renamed test.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DemonstrationChange {
-    /// The qualified test name in the old revision, if it differs from the new name.
-    pub renamed_from: Option<String>,
-    /// The change to the content.
-    pub change: Change<DemonstrationContent>,
 }
 
 /// Returns whether two demonstrations have the same content, apart from the number.
@@ -1249,46 +1135,29 @@ pub fn create_project_diff(
     Ok(diff)
 }
 
-/// A line in a line diff.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffLine<'t> {
-    /// A line in both texts.
-    Equal(&'t str),
-    /// A line only in the old text.
-    Deleted(&'t str),
-    /// A line only in the new text.
-    Inserted(&'t str),
-}
-
-/// Returns the line diff for two texts, with each line without its line break.
-///
-/// The comparison ignores the line breaks, so a line that ends in `\r\n` equals the
-/// same line that ends in `\n`. A git checkout on Windows can have `\r\n` in the
-/// working tree and `\n` in the commits.
-pub fn create_line_diff<'t>(old: &'t str, new: &'t str) -> Vec<DiffLine<'t>> {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
-    let mut lines = Vec::new();
-    for operation in similar::capture_diff_slices(Algorithm::Myers, &old_lines, &new_lines) {
-        let (tag, old_range, new_range) = operation.as_tag_tuple();
-        let old_part = &old_lines[old_range];
-        let new_part = &new_lines[new_range];
-        if tag == DiffTag::Equal {
-            lines.extend(old_part.iter().map(|line| DiffLine::Equal(line)));
-        } else {
-            lines.extend(old_part.iter().map(|line| DiffLine::Deleted(line)));
-            lines.extend(new_part.iter().map(|line| DiffLine::Inserted(line)));
-        }
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how diffs load revisions, compare lines and items, and print changes.
+    use super::{
+        LoadedRevisions, ModuleChange, ModuleMatching, NewModuleId, OldModuleId, PosterDiff,
+        ProjectDiff, RevisionOptions, RevisionProject, StorylineChange, StorylineEntry,
+        StorylineMark, ViolationChange, ViolationChangeKind, create_poster_content,
+        create_project_diff, is_selected, load_revisions, match_items, match_modules,
+    };
+    use crate::checks::CheckSelection;
+    use crate::code_changes::CodeChange;
+    use crate::code_changes::CodeLocation;
     use crate::commands::{DiffFormat, DiffOptions, print_diff};
-    use crate::git::testing::{commit_all, create_repository, write_files};
-    use crate::project::testing::DEMO_FILES;
+    use crate::diff_model::Change;
+    use crate::diff_model::ChapterIdentity;
+    use crate::diff_model::DeclarationKind;
+    use crate::diff_model::PosterContent;
+    use crate::git::RevisionRange;
+    use crate::git_testing::{commit_all, create_repository, run_git, write_files};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::rules::Rule;
+    use crate::rules::Severity;
+    use std::path::Path;
 
     /// Returns the error from `load_revisions` for the project in `directory`.
     fn load_error(
@@ -1305,6 +1174,7 @@ mod tests {
         load_revisions(options).err().unwrap().to_string()
     }
 
+    /// Standard input with a committed revision range is rejected with an error that names `--stdin-filename`.
     #[test]
     fn standard_input_needs_the_working_tree() {
         let directory = create_repository(DEMO_FILES);
@@ -1314,6 +1184,7 @@ mod tests {
         assert!(message.contains("`--stdin-filename`"), "{message}");
     }
 
+    /// An unknown revision returns an error that contains the revision name.
     #[test]
     fn an_unknown_revision_is_an_error() {
         let directory = create_repository(DEMO_FILES);
@@ -1322,6 +1193,7 @@ mod tests {
         assert!(message.contains("unknown"), "{message}");
     }
 
+    /// A commit without the project settings file returns an error that ends with `in the commit`.
     #[test]
     fn a_commit_without_pyproject_toml_is_an_error() {
         let directory = create_repository(&DEMO_FILES[1..]);
@@ -1332,6 +1204,7 @@ mod tests {
         assert!(message.ends_with("in the commit"), "{message}");
     }
 
+    /// Standard input with a path outside the project is rejected as not in the project.
     #[test]
     fn standard_input_must_have_a_path_in_the_project() {
         let directory = create_repository(DEMO_FILES);
@@ -1341,6 +1214,7 @@ mod tests {
         assert!(message.contains("is not in the project"), "{message}");
     }
 
+    /// Standard input replaces the file in the working tree when the diff is printed.
     #[test]
     fn standard_input_replaces_a_file_in_the_working_tree() {
         let directory = create_repository(DEMO_FILES);
@@ -1367,17 +1241,7 @@ mod tests {
         assert!(markdown.contains(line), "{markdown}");
     }
 
-    #[test]
-    fn line_diffs_ignore_the_line_breaks() {
-        let lines = create_line_diff("a\r\nb\r\n", "a\nc\n");
-        let expected = vec![
-            DiffLine::Equal("a"),
-            DiffLine::Deleted("b"),
-            DiffLine::Inserted("c"),
-        ];
-        assert_eq!(lines, expected);
-    }
-
+    /// Items with a repeated key match in their original order.
     #[test]
     fn repeated_keys_match_in_order() {
         let changes = match_items(
@@ -1396,5 +1260,256 @@ mod tests {
             Change::Removed(("b", 2)),
         ];
         assert_eq!(changes, expected);
+    }
+
+    /// Returns the loaded revisions for a repository where the second commit changes three modules.
+    ///
+    /// The second commit moves `demo.tokens` to `demo.words`, removes `demo.parse` and adds `demo.extra`.
+    fn load_changed_modules(directory: &Path) -> LoadedRevisions {
+        run_git(
+            directory,
+            &["mv", "src/demo/tokens.py", "src/demo/words.py"],
+        );
+        run_git(directory, &["rm", "-q", "src/demo/parse.py"]);
+        let extra = "\"\"\"Adds extras.\"\"\"\n\n__all__ = [\"extra\"]\n\n\ndef extra() -> int:\n    \"\"\"Return one.\"\"\"\n    return 1\n";
+        write_files(directory, &[("src/demo/extra.py", extra)]);
+        commit_all(directory, "Change the modules");
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        load_revisions(RevisionOptions {
+            current_directory: directory,
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        })
+        .unwrap()
+    }
+
+    /// Returns the poster content for `demo.tokens` in `DEMO_FILES`, with a different module docstring.
+    fn create_tokens_content(overview: &str) -> PosterContent {
+        let tokens = format!(
+            "\"\"\"{overview}\"\"\"\n\nimport re\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text: str) -> list[str]:\n    \"\"\"Split `text` at whitespace.\"\"\"\n    return re.split(r\"\\s+\", text)\n"
+        );
+        let files: Vec<(&str, &str)> = DEMO_FILES
+            .iter()
+            .map(|&(path, text)| {
+                if path == "src/demo/tokens.py" {
+                    (path, tokens.as_str())
+                } else {
+                    (path, text)
+                }
+            })
+            .collect();
+        let project = load_memory_project(&files);
+        let module = project.index.find_module("demo.tokens").unwrap();
+        create_poster_content(&project, module)
+    }
+
+    /// The loaded revisions contain the two projects, the commit IDs and the renamed files.
+    #[test]
+    fn loaded_revisions_contain_both_projects_and_the_renames() {
+        let directory = create_repository(DEMO_FILES);
+        let loaded: LoadedRevisions = load_changed_modules(directory.path());
+        let old: &RevisionProject = &loaded.old;
+        let new: &RevisionProject = &loaded.new;
+        assert!(old.project.index.find_module("demo.tokens").is_some());
+        assert!(new.project.index.find_module("demo.tokens").is_none());
+        assert!(new.project.index.find_module("demo.words").is_some());
+        assert_ne!(Some(loaded.old_commit.clone()), loaded.new_commit);
+        let renames = vec![(
+            "src/demo/tokens.py".to_owned(),
+            "src/demo/words.py".to_owned(),
+        )];
+        assert_eq!(loaded.renames, renames);
+        assert!(!loaded.lint_changed);
+    }
+
+    /// A module is matched by its file path, or by the path in a rename that git detects.
+    #[test]
+    fn modules_match_by_path_and_by_rename() {
+        let directory = create_repository(DEMO_FILES);
+        let loaded = load_changed_modules(directory.path());
+        let (old_index, new_index) = (&loaded.old.project.index, &loaded.new.project.index);
+        let matching: ModuleMatching = match_modules(old_index, new_index, &loaded.renames);
+        let old_tokens = old_index.find_module("demo.tokens").unwrap();
+        let old_parse = old_index.find_module("demo.parse").unwrap();
+        let new_words = new_index.find_module("demo.words").unwrap();
+        let new_extra = new_index.find_module("demo.extra").unwrap();
+        let old_package = old_index.top_package();
+        let new_package = new_index.top_package();
+        assert_eq!(
+            matching.old_to_new[old_tokens.index()],
+            Some(NewModuleId(new_words))
+        );
+        assert_eq!(
+            matching.new_to_old[new_words.index()],
+            Some(OldModuleId(old_tokens))
+        );
+        assert_eq!(
+            matching.old_to_new[old_package.index()],
+            Some(NewModuleId(new_package))
+        );
+        assert_eq!(matching.old_to_new[old_parse.index()], None);
+        assert_eq!(matching.new_to_old[new_extra.index()], None);
+        let without_renames = match_modules(old_index, new_index, &[]);
+        assert_eq!(without_renames.old_to_new[old_tokens.index()], None);
+    }
+
+    /// The project diff lists an added module, a moved module and a removed module.
+    #[test]
+    fn a_project_diff_lists_added_moved_and_removed_modules() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_modules(directory.path());
+        let diff: ProjectDiff =
+            create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
+        let (old_index, new_index) = (&loaded.old.project.index, &loaded.new.project.index);
+        let old_tokens = OldModuleId(old_index.find_module("demo.tokens").unwrap());
+        let old_parse = OldModuleId(old_index.find_module("demo.parse").unwrap());
+        let new_words = NewModuleId(new_index.find_module("demo.words").unwrap());
+        let new_extra = NewModuleId(new_index.find_module("demo.extra").unwrap());
+        assert_eq!(diff.modules.len(), 3);
+        assert_eq!(diff.modules[0], ModuleChange::Added { new: new_extra });
+        assert!(matches!(
+            &diff.modules[1],
+            ModuleChange::Matched { old, new, code, .. }
+                if *old == old_tokens && *new == new_words && code.is_empty()
+        ));
+        let removed = ModuleChange::Removed {
+            old: old_parse,
+            after: Some(new_words),
+        };
+        assert_eq!(diff.modules[2], removed);
+        assert!(diff.has_poster_change(old_index, new_index));
+        assert!(!diff.lint_changed);
+    }
+
+    /// The storyline of a package lists the added module, the moved module and the removed module.
+    #[test]
+    fn a_changed_storyline_has_marks_and_removed_modules() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_modules(directory.path());
+        let diff = create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
+        let (old_index, new_index) = (&loaded.old.project.index, &loaded.new.project.index);
+        let expected = StorylineChange {
+            package: NewModuleId(new_index.top_package()),
+            entries: vec![
+                StorylineEntry {
+                    module: NewModuleId(new_index.find_module("demo.extra").unwrap()),
+                    mark: StorylineMark::Added,
+                },
+                StorylineEntry {
+                    module: NewModuleId(new_index.find_module("demo.words").unwrap()),
+                    mark: StorylineMark::Moved,
+                },
+            ],
+            removed: vec![OldModuleId(old_index.find_module("demo.parse").unwrap())],
+        };
+        assert_eq!(diff.storylines, vec![expected]);
+    }
+
+    /// A rule violation in one revision is introduced or resolved, and an introduced error is reported.
+    #[test]
+    fn violations_are_introduced_or_resolved() {
+        let directory = create_repository(DEMO_FILES);
+        let mut loaded = load_changed_modules(directory.path());
+        let diff = create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
+        let resolved = ViolationChange {
+            kind: ViolationChangeKind::Resolved,
+            rule: Rule::MissingTestModule,
+            severity: Severity::Error,
+            module: "demo.parse".to_owned(),
+            subject: None,
+        };
+        let introduced: Vec<&str> = diff
+            .violations
+            .iter()
+            .filter(|change| change.kind == ViolationChangeKind::Introduced)
+            .map(|change| change.module.as_str())
+            .collect();
+        assert_eq!(introduced, ["demo.extra", "demo.words"]);
+        assert!(diff.violations.contains(&resolved));
+        assert!(diff.has_introduced_error());
+        let only_resolved = ProjectDiff {
+            violations: vec![resolved],
+            ..diff
+        };
+        assert!(!only_resolved.has_introduced_error());
+    }
+
+    /// A paths selection selects a module through its source file or its test file.
+    #[test]
+    fn a_module_is_selected_by_its_source_file_or_its_test_file() {
+        let project = load_memory_project(DEMO_FILES);
+        let tokens = project.index.find_module("demo.tokens").unwrap();
+        let parse = project.index.find_module("demo.parse").unwrap();
+        let source = CheckSelection::Paths(vec!["src/demo/tokens.py".to_owned()]);
+        let test_file = CheckSelection::Paths(vec!["tests/test_tokens.py".to_owned()]);
+        assert!(is_selected(&project.index, tokens, &source));
+        assert!(is_selected(&project.index, tokens, &test_file));
+        assert!(!is_selected(&project.index, parse, &source));
+        assert!(!is_selected(&project.index, parse, &test_file));
+        assert!(is_selected(&project.index, parse, &CheckSelection::All));
+    }
+
+    /// The poster content of a module contains its overview, its entries and its demonstrations.
+    #[test]
+    fn poster_content_has_the_overview_entries_and_demonstrations() {
+        let content = create_tokens_content("Splits text into tokens.");
+        assert_eq!(content.overview, "Splits text into tokens.");
+        assert_eq!(content.entries.len(), 1);
+        assert_eq!(content.entries[0].name, "tokenize");
+        assert_eq!(content.entries[0].kind, DeclarationKind::Signature);
+        assert_eq!(content.introduction, "Demonstrations for `tokenize`.");
+        assert_eq!(content.chapters[0].identity, ChapterIdentity::Untitled);
+        assert_eq!(content.demonstrations[0].name, "test_words");
+        assert_eq!(content.references["tokenize"], vec![0]);
+    }
+
+    /// Two posters with the same content have an empty poster diff, and a changed docstring is a change.
+    #[test]
+    fn a_poster_diff_is_empty_only_for_equal_posters() {
+        let old = create_tokens_content("Splits text into tokens.");
+        let same = PosterDiff::new(old.clone(), old.clone());
+        assert!(same.is_empty());
+        let new = create_tokens_content("Splits text into words.");
+        let changed = PosterDiff::new(old, new);
+        assert!(!changed.is_empty());
+        assert!(matches!(
+            changed.overview,
+            Change::Changed { ref old, ref new }
+                if old == "Splits text into tokens." && new == "Splits text into words."
+        ));
+    }
+
+    /// A module with only code changes has no poster change, and a changed storyline is a poster change.
+    #[test]
+    fn code_changes_alone_are_not_a_poster_change() {
+        let project = load_memory_project(DEMO_FILES);
+        let index = &project.index;
+        let module = index.find_module("demo.tokens").unwrap();
+        let content = create_tokens_content("Splits text into tokens.");
+        let code = vec![CodeChange {
+            location: CodeLocation::ModuleLevel,
+            inserted_lines: 1,
+            deleted_lines: 0,
+            demonstrations: Vec::new(),
+        }];
+        let mut diff = ProjectDiff {
+            storylines: Vec::new(),
+            modules: vec![ModuleChange::Matched {
+                old: OldModuleId(module),
+                new: NewModuleId(module),
+                poster: Box::new(PosterDiff::new(content.clone(), content)),
+                code,
+            }],
+            violations: Vec::new(),
+            lint_changed: false,
+        };
+        assert!(!diff.has_poster_change(index, index));
+        diff.storylines.push(StorylineChange {
+            package: NewModuleId(index.top_package()),
+            entries: Vec::new(),
+            removed: Vec::new(),
+        });
+        assert!(diff.has_poster_change(index, index));
     }
 }

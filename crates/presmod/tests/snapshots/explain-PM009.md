@@ -1,12 +1,14 @@
-# PM009 (missing-test-docstring)
+# PM009 (missing-test-docs)
 
-A test function or test class has no docstring.
+A test or a chapter has no docs.
 
 Default level: warning. Level in this project: warning.
 
 ## Explanation
 
-The first docstring paragraph is the title of the demonstration or the chapter. Without a docstring, the poster shows a title that `presmod` creates from the function name, such as `Empty input` for `test_empty_input`.
+The first paragraph of the docs is the title of the demonstration or the chapter. Without docs, the poster shows a title that `presmod` creates from the name, such as `Empty input` for `test_empty_input`.
+
+A test function is a demonstration, and a test class is a chapter. Their docs are their docstrings.
 
 ## Fix
 

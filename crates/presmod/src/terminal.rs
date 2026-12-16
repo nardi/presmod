@@ -17,7 +17,11 @@ use anstream::stream::{AsLockedWrite, RawStream};
 use anstyle::{AnsiColor, Style};
 use serde::Serialize;
 
-use crate::checks::{RuleViolation, Severity, find_violation_path, write_violation_message};
+use crate::violations::RuleViolation;
+
+use crate::rules::Severity;
+
+use crate::checks::{find_violation_path, write_violation_message};
 use crate::index::ProjectIndex;
 
 /// The style for the verb in a status line.
@@ -305,26 +309,38 @@ struct JsonViolation<'v> {
     message: String,
 }
 
-/// Writes the rule violations as a JSON list.
+/// The rule violations in the files of one project index.
+pub struct ViolationGroup<'g, 'v> {
+    /// The index that contains the files of the rule violations.
+    pub index: &'g ProjectIndex,
+    /// The conversion from the paths in `index` to the paths in the output.
+    pub paths: &'g PathDisplay,
+    /// The rule violations.
+    pub violations: &'g [RuleViolation<'v>],
+}
+
+/// Writes the rule violations in all `groups` as one JSON list, in the order of the groups.
 pub fn write_violations_json<W: Write>(
     output: &mut W,
-    index: &ProjectIndex,
-    paths: &PathDisplay,
-    violations: &[RuleViolation<'_>],
+    groups: &[ViolationGroup<'_, '_>],
 ) -> io::Result<()> {
-    let json_violations: Vec<JsonViolation<'_>> = violations
+    let json_violations: Vec<JsonViolation<'_>> = groups
         .iter()
-        .map(|violation| {
-            let mut message = String::new();
-            // Writing into a `String` never returns an error.
-            let _ = write_violation_message(&mut message, index, violation);
-            JsonViolation {
-                code: violation.rule.code(),
-                severity: violation.severity.name(),
-                path: paths.display(find_violation_path(index, violation.file)),
-                line: violation.location.line(),
-                message,
-            }
+        .flat_map(|group| {
+            group.violations.iter().map(|violation| {
+                let mut message = String::new();
+                // Writing into a `String` never returns an error.
+                let _ = write_violation_message(&mut message, group.index, violation);
+                JsonViolation {
+                    code: violation.rule.code(),
+                    severity: violation.severity.name(),
+                    path: group
+                        .paths
+                        .display(find_violation_path(group.index, violation.file)),
+                    line: violation.location.line(),
+                    message,
+                }
+            })
         })
         .collect();
     serde_json::to_writer_pretty(&mut *output, &json_violations)?;
@@ -395,13 +411,22 @@ impl Drop for Spinner {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::checks::{ViolationFile, ViolationLocation};
+    //! Shows how the terminal output is styled, counted, and formatted.
+    use super::{
+        PathDisplay, Spinner, StatusWriter, ViolationGroup, format_duration, write_styled_markdown,
+        write_violations_json, write_violations_text,
+    };
     use crate::index::to_module_id;
-    use crate::project::testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
+    use crate::rules::Severity;
     use crate::testing::{FailingWriter, assert_write_errors_are_returned};
+    use crate::violations::{RuleViolation, ViolationFile, ViolationLocation};
+    use anstream::AutoStream;
     use anstream::ColorChoice;
+    use std::path::Path;
+    use std::thread;
+    use std::time::Duration;
 
     fn status_writer(choice: ColorChoice, is_quiet: bool) -> StatusWriter<Vec<u8>> {
         StatusWriter {
@@ -414,6 +439,7 @@ mod tests {
         String::from_utf8(writer.stream.into_inner()).unwrap()
     }
 
+    /// The styled Markdown output colors struck text, inserted text, and changed lines in diffs.
     #[test]
     fn quoted_code_and_changed_text_have_colors() {
         let markdown = "> ### ~~a~~ <ins>b</ins> {#c}\n>\n> ```diff\n>  -context\n> -old\n\
@@ -428,6 +454,7 @@ mod tests {
         assert_write_errors_are_returned(|output| write_styled_markdown(output, markdown));
     }
 
+    /// A status line writes its verb in bold green, right aligned to 12 columns.
     #[test]
     fn status_lines_have_a_colored_verb() {
         let mut writer = status_writer(ColorChoice::Always, false);
@@ -440,6 +467,7 @@ mod tests {
         );
     }
 
+    /// Quiet mode writes warnings and errors, and drops status lines and summaries.
     #[test]
     fn quiet_mode_keeps_only_warnings_and_errors() {
         let mut writer = status_writer(ColorChoice::Never, true);
@@ -457,6 +485,7 @@ mod tests {
         );
     }
 
+    /// The violation summary counts errors and warnings in singular and plural forms.
     #[test]
     fn the_summary_counts_errors_and_warnings() {
         let mut writer = status_writer(ColorChoice::Never, false);
@@ -469,12 +498,14 @@ mod tests {
         );
     }
 
+    /// Durations below one second are formatted in milliseconds, and longer ones in seconds.
     #[test]
     fn durations_use_milliseconds_below_one_second() {
         assert_eq!(format_duration(Duration::from_millis(41)), "41ms");
         assert_eq!(format_duration(Duration::from_millis(1500)), "1.50s");
     }
 
+    /// Paths are shown relative to the current directory, with `..` when needed.
     #[test]
     fn paths_are_relative_to_the_current_directory() {
         // The directories exist, so that each path is absolute on every platform.
@@ -489,6 +520,7 @@ mod tests {
         assert_eq!(outside.display("src/x.py"), "b/src/x.py");
     }
 
+    /// Paths with no common ancestor with the base directory are shown as absolute paths.
     #[test]
     fn paths_without_common_ancestor_are_absolute() {
         let directory = tempfile::tempdir().unwrap();
@@ -502,7 +534,7 @@ mod tests {
     fn sample_violations<'a>() -> Vec<RuleViolation<'a>> {
         vec![
             RuleViolation {
-                rule: Rule::UnresolvedAllName,
+                rule: Rule::UnresolvedInterfaceName,
                 severity: Severity::Error,
                 file: ViolationFile::SourceModule {
                     module: to_module_id(1),
@@ -511,7 +543,7 @@ mod tests {
                 subject: Some("missing".into()),
             },
             RuleViolation {
-                rule: Rule::MissingTestFileDocstring,
+                rule: Rule::MissingTestModuleDocs,
                 severity: Severity::Warning,
                 file: ViolationFile::TestFile { test_file: 0 },
                 location: ViolationLocation::File,
@@ -520,6 +552,7 @@ mod tests {
         ]
     }
 
+    /// The text output writes one line for each violation, and it returns write errors.
     #[test]
     fn text_output_has_one_line_for_each_violation() {
         let project = load_memory_project(DEMO_FILES);
@@ -545,20 +578,45 @@ mod tests {
         );
     }
 
+    /// The JSON output is one list with one object for each violation, also for more than one group.
     #[test]
     fn json_output_is_a_list_of_objects() {
         let project = load_memory_project(DEMO_FILES);
         let mut output = Vec::new();
         let paths = PathDisplay::new(Path::new("/a"), Path::new("/a"));
-        write_violations_json(&mut output, &project.index, &paths, &sample_violations()).unwrap();
+        let violations = sample_violations();
+        let group = ViolationGroup {
+            index: &project.index,
+            paths: &paths,
+            violations: &violations,
+        };
+        write_violations_json(&mut output, &[group]).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value[1]["code"], "PM008");
         assert_eq!(value[1]["severity"], "warning");
         assert_eq!(value[1]["path"], "tests/test_tokens.py");
         assert_eq!(value[1]["line"], 1);
         assert_eq!(value[1]["message"], "The test file has no docstring.");
+        let mut output = Vec::new();
+        let groups = [
+            ViolationGroup {
+                index: &project.index,
+                paths: &paths,
+                violations: &violations,
+            },
+            ViolationGroup {
+                index: &project.index,
+                paths: &paths,
+                violations: &violations[..1],
+            },
+        ];
+        write_violations_json(&mut output, &groups).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value.as_array().unwrap().len(), 3);
+        assert_eq!(value[2]["code"], "PM004");
     }
 
+    /// A spinner stops when it finishes or when it is dropped, with or without a delay.
     #[test]
     fn a_spinner_stops_before_and_after_its_delay() {
         Spinner::start("Scanning", false).finish();

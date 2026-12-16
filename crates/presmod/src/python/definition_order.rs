@@ -11,10 +11,10 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_parameter, walk_stmt};
 use ruff_python_ast::{Expr, ExprContext, Parameter, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
-use crate::index::is_test_function_name;
+use crate::python::summary::is_test_function_name;
 use crate::rules::Rule;
 use crate::sources::SourceFile;
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Collects the names that module-level statements bind.
 ///
@@ -216,8 +216,14 @@ pub fn report_late_definitions<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::project::testing::{DEMO_FILES, render_markdown_poster};
-    use crate::rules::Rule;
+    //! Shows which names used above their definition are reported in test files.
+    use super::report_late_definitions;
+    use crate::language::Language;
+    use crate::project_testing::{DEMO_FILES, render_markdown_poster};
+    use crate::rules::{Rule, RuleLevel, Severity};
+    use crate::settings::RuleLevels;
+    use crate::sources::SourceFile;
+    use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
     /// Returns the `PM019` subjects for `demo.tokens` with `test_file` as its test file.
     fn find_late_names(test_file: &str) -> Vec<String> {
@@ -232,6 +238,7 @@ mod tests {
             .collect()
     }
 
+    /// A test file name used above its definition is reported under `PM019`.
     #[test]
     fn names_used_above_their_definition_are_reported() {
         let late_names = find_late_names(
@@ -243,11 +250,37 @@ mod tests {
         );
     }
 
+    /// Local names and names defined before their use are not reported under `PM019`.
     #[test]
     fn local_names_and_earlier_definitions_are_not_reported() {
         let late_names = find_late_names(
             "\"\"\"Doc.\"\"\"\n\nimport pytest\n\n\ndef helper():\n    return 1\n\n\n@decorators[0]\n@pytest.fixture\ndef word(value):\n    return \"a\"\n\n\ndef test_a(value, word):\n    \"\"\"A.\"\"\"\n    import json\n    from os import sep\n\n    def inner():\n        return 1\n\n    class Local:\n        pass\n\n    for value in range(helper()):\n        assert inner() and Local and json and sep and value and word\n\n\ndef value():\n    return 2\n\n\nvalue = 3\n",
         );
         assert_eq!(late_names, Vec::<String>::new());
+    }
+
+    /// A test that uses a helper above its definition causes one violation on the line of the use.
+    #[test]
+    fn a_helper_used_above_its_definition_is_reported_on_the_line_of_the_use() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "tests/test_tokens.py".to_owned(),
+            "\"\"\"Doc.\"\"\"\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert helper()\n\n\ndef helper():\n    return 1\n"
+                .to_owned(),
+        );
+        let levels = RuleLevels([RuleLevel::Reported(Severity::Warning); Rule::COUNT]);
+        let mut sink = ViolationSink::new(levels, levels);
+        let file = ViolationFile::TestFile { test_file: 0 };
+        report_late_definitions(&source, file, &mut sink);
+        assert_eq!(
+            sink.violations,
+            [RuleViolation {
+                rule: Rule::LateTestDefinition,
+                severity: Severity::Warning,
+                file,
+                location: ViolationLocation::Line(6),
+                subject: Some("helper".into()),
+            }]
+        );
     }
 }

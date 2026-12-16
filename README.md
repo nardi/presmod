@@ -7,23 +7,26 @@
 
 [![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
 
-The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a Python package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review.
+The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The convention is defined for Python packages and Rust crates.
 
 The convention sets guidelines around how a module should be documented, how it should be tested, and how it should relate to other modules. If these are followed, a module (or package) can be effectively summarized into a document called a *poster*, which introduces the module, presents its public interface, and demonstrates its behavior. The hoped-for side effect is that the compilation of this poster as one document encourages developers to tie description, interface and tests together into a *storyline* that provides a better way for an unfamiliar reader to familiarize themselves with the code.
 
 The `presmod` command line tool in this repository supports application of the convention by supplying a *linter* that checks whether it is followed, and a *viewer* that renders the poster for complying modules. It also provides a mode for viewing diffs, and a VS Code extension with linting and preview functionality.
 
-This README introduces the tool and the convention, along with some examples. It also contains a [detailed definition of the convention](#the-presmod-convention), and a [section that motivates its design](#motivation) and expands on the principles behind it.
+This README introduces the tool and the convention, along with some examples. It also contains a [detailed definition of the convention](#the-presmod-convention) with a [profile for each language](#language-profiles), and a [section that motivates its design](#motivation) and expands on the principles behind it.
 
 ## Installation
 
-`presmod` is written in Rust and installed from PyPI as a binary. It processes all code statically and does not run it, so has no dependency on the Python environment. Install it as a tool with `uv` or `pipx`, or run it once with `uvx`:
+`presmod` is written in Rust and is distributed as one binary. It processes all code statically and does not run it, so it has no dependency on a Python environment or a Rust toolchain. Install it from PyPI with `uv` or `pipx`, or from crates.io with `cargo binstall` or `cargo install`:
 
 ```sh
 uv tool install presmod
 pipx install presmod
-uvx presmod check
+cargo binstall presmod
+cargo install presmod
 ```
+
+`cargo binstall` downloads the binary from the GitHub release, and `cargo install` compiles it from source. The GitHub releases also contain an archive with the binary for each platform. To run `presmod` once without an installation, use `uvx presmod check`.
 
 `presmod` runs on Linux and macOS on x86-64 and ARM64, and on Windows on x86-64.
 
@@ -48,7 +51,12 @@ The VS Code extension is on the Visual Studio Marketplace and on Open VSX under 
 
 ### Example project
 
-The examples in this section use a project with the package `demo`, with the test files next to the source modules:
+The examples in this section use a project with the package `demo`. The directory [`examples`](https://github.com/nardi/presmod/tree/main/examples) contains this project in Python and in Rust. In both languages, the module `demo.tokens` defines `tokenize` and `Token`, and the package `demo` re-exports both names. The tests for `demo.tokens` are divided over two chapters, one for the basic use and one for edge cases.
+
+<details>
+<summary>Python project</summary>
+
+The test file is next to the source module:
 
 ```text
 pyproject.toml
@@ -59,7 +67,7 @@ src/
     └── test_tokens.py
 ```
 
-The module `src/demo/tokens.py` contains this code:
+`src/demo/tokens.py`:
 
 ```python
 """Splits source text into tokens for the parser."""
@@ -82,7 +90,7 @@ def tokenize(text: str) -> list[Token]:
     return [Token(word) for word in text.split()]
 ```
 
-Its test file `src/demo/test_tokens.py` has three tests divided over two classes, one for the basic use and one for edge cases:
+`src/demo/test_tokens.py`:
 
 ```python
 """How `tokenize` turns source text into tokens."""
@@ -114,20 +122,108 @@ class TestEdgeCases:
         assert Token("a") == Token("a")
 ```
 
-`src/demo/__init__.py` re-exports `tokenize` and `Token`. `presmod` finds the project root from the current directory, by looking for the nearest directory with a `pyproject.toml` file.
+</details>
+
+<details>
+<summary>Rust project</summary>
+
+The tests are in the inline `tests` module at the end of the source module:
+
+```text
+Cargo.toml
+src/
+├── lib.rs
+└── tokens.rs
+```
+
+`src/tokens.rs`:
+
+```rust ignore
+//! Splits source text into tokens for the parser.
+
+/// A word in the source text.
+#[derive(Debug, PartialEq)]
+pub struct Token {
+    /// The characters of the word.
+    pub text: String,
+}
+
+/// Splits `text` at whitespace.
+pub fn tokenize(text: &str) -> Vec<Token> {
+    text.split_whitespace()
+        .map(|word| Token {
+            text: word.to_string(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! How `tokenize` turns source text into tokens.
+
+    const SAMPLE_TEXT: &str = "a bc";
+
+    /// Plain input without surprises.
+    mod basics {
+        use super::SAMPLE_TEXT;
+        use crate::tokens;
+
+        /// Words become tokens.
+        ///
+        /// Whitespace separates tokens and does not appear in the output.
+        #[test]
+        fn words() {
+            let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
+                .into_iter()
+                .map(|token| token.text)
+                .collect();
+            assert_eq!(texts, ["a", "bc"]);
+        }
+    }
+
+    /// Inputs that tend to break tokenizers.
+    mod edge_cases {
+        use crate::tokens;
+
+        /// Empty input returns no tokens.
+        #[test]
+        fn empty() {
+            assert_eq!(tokens::tokenize(""), []);
+        }
+
+        #[test]
+        fn token() {
+            let token = tokens::Token {
+                text: "a".to_string(),
+            };
+            assert_eq!(token.text, "a");
+        }
+    }
+}
+```
+
+</details>
+
+`presmod` finds the project root from the current directory. The project root is the nearest directory with a `pyproject.toml` or a `Cargo.toml` file.
 
 ### Linting
 
-`presmod check [path ...]` checks the files and directories that you give on the command line, or the whole project by default, against the PresMod convention rules. In the example, the last test has no docstring:
+`presmod check [path ...]` checks the files and directories that you give on the command line, or the whole project by default, against the PresMod convention rules. In the example, the last test has no docs:
 
 ```console
+$ cd examples/python
 $ presmod check
 src/demo/test_tokens.py:26: warning[PM009] The test `test_token` has no docstring.
      Checked 3 files in 0ms
 Found 0 errors and 1 warning.
+$ cd ../rust
+$ presmod check
+src/tokens.rs:54: warning[PM009] The test `token` has no `///` comments.
+     Checked 4 files in 0ms
+Found 0 errors and 1 warning.
 ```
 
-The exit status is 0 when `presmod check` finds no error, and 1 when it finds an error. It is 2 when the command itself fails, for example because the configuration is invalid. With `--output-format json`, the result is a list of objects that can be processed by other tools:
+The exit status is 0 when `presmod check` finds no error, and 1 when it finds an error. It is 2 when the command itself fails, for example because the configuration is invalid. With `--output-format json`, the result is a list of objects that can be processed by other tools. The objects have the same fields in each language:
 
 ```console
 $ presmod check --output-format json --quiet
@@ -142,13 +238,16 @@ $ presmod check --output-format json --quiet
 ]
 ```
 
-`presmod explain [rule]` can be used to get information on a rule and how to fix it.
+`presmod explain [rule]` can be used to get information on a rule and how to fix it. In a project, it shows the fix for the language of the project.
 
 ### Posters
 
-`presmod show [module path or file path]` shows the poster for a module. If given a test file, `presmod show` shows the poster for its source module, and without a target it shows the poster for the top-level package. `presmod demo.tokens` is short for `presmod show demo.tokens`.
+`presmod show [module path or file path]` shows the poster for a module. A module path on the command line uses the path syntax of the project language, as in `demo.tokens` in Python and `demo::tokens` in Rust. If given the file of a test module, `presmod show` shows the poster for its source module, and without a target it shows the poster for the top-level package. `presmod demo.tokens` is short for `presmod show demo.tokens`.
 
 In an interactive terminal, `presmod show` starts a local server and opens the poster in the browser, otherwise it prints the poster as markdown. `--print` and `--serve` select the mode explicitly:
+
+<details>
+<summary>Python poster</summary>
 
 ````markdown
 $ presmod show --print demo.tokens
@@ -224,7 +323,105 @@ assert Token("a") == Token("a")
 ```
 ````
 
-The title of the last demonstration is autogenerated from the test name, because the test has no docstring. `--format html` prints the poster as an HTML fragment, generated from the markdown.
+</details>
+
+<details>
+<summary>Rust poster</summary>
+
+````markdown
+$ presmod show --print demo::tokens
+# `tokens`
+
+`demo::tokens`\
+`src/tokens.rs`
+
+Splits source text into tokens for the parser.
+
+## Public interface
+
+### `Token` {#Token}
+
+```rust
+pub struct Token {
+    /// The characters of the word.
+    pub text: String,
+}
+```
+
+A word in the source text.
+
+Re-exported as:
+
+- `demo::Token`
+
+Demonstrated in: [2.2](#edge_cases.token)
+
+### `tokenize` {#tokenize}
+
+```rust
+pub fn tokenize(text: &str) -> Vec<Token>
+```
+
+Splits `text` at whitespace.
+
+Re-exported as:
+
+- `demo::tokenize`
+
+Demonstrated in: [1](#basics), [2.1](#edge_cases.empty)
+
+## Demonstrations {#demonstrations}
+
+How `tokenize` turns source text into tokens.
+
+```rust
+const SAMPLE_TEXT: &str = "a bc";
+```
+
+### 1. Plain input without surprises {#basics}
+
+```rust
+use super::SAMPLE_TEXT;
+use crate::tokens;
+```
+
+#### 1.1. Words become tokens {#basics.words}
+
+Whitespace separates tokens and does not appear in the output.
+
+```rust
+let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
+    .into_iter()
+    .map(|token| token.text)
+    .collect();
+assert_eq!(texts, ["a", "bc"]);
+```
+
+### 2. Inputs that tend to break tokenizers {#edge_cases}
+
+```rust
+use crate::tokens;
+```
+
+#### 2.1. Empty input returns no tokens {#edge_cases.empty}
+
+```rust
+assert_eq!(tokens::tokenize(""), []);
+```
+
+#### 2.2. Token {#edge_cases.token}
+
+```rust
+let token = tokens::Token {
+    text: "a".to_string(),
+};
+assert_eq!(token.text, "a");
+```
+````
+
+</details>
+
+The title of the last demonstration is created from the name of the test, because the test has no docs. `--format html` prints the poster as an HTML fragment, generated from the markdown.
 
 ### Poster changes
 
@@ -237,28 +434,14 @@ The title of the last demonstration is autogenerated from the test name, because
 | `presmod diff A..B` | `A` | `B` |
 | `presmod diff A...B` | The merge base of `A` and `B` | `B` |
 
-In an interactive terminal, `presmod diff` opens the diff pages in the browser, starting at the poster of the top-level package, as `presmod show` does. The navigation marks each changed module with a letter. A module whose code changed but whose poster did not has a gray name. With `--print`, `presmod diff` writes all changed posters at once, in the order of the storyline. Paths after `--` limit the output to the modules whose source module or test file is below one of the paths.
+In an interactive terminal, `presmod diff` opens the diff pages in the browser, starting at the poster of the top-level package, as `presmod show` does. The navigation marks each changed module with a letter. A module whose code changed but whose poster did not has a gray name. With `--print`, `presmod diff` writes all changed posters at once, in the order of the storyline. Paths after `--` limit the output to the modules whose source module or test module is below one of the paths.
 
 Each poster is written as it is, with its changes marked. A run of changed blocks is a blockquote, in which removed text is struck through and added text is underlined. A changed code block is a line diff. `--context N` folds the unchanged blocks further than N blocks from a change, with 3 as the default, and `--context all` writes whole posters.
 
-Suppose that `tokenize` in the example gets a separator argument, as in this diff of `src/demo/tokens.py`:
+Suppose that `tokenize` in the example gets a separator argument, and that a new test in the first chapter demonstrates the argument. The patches [`python-separator.patch`](https://github.com/nardi/presmod/blob/main/examples/python-separator.patch) and [`rust-separator.patch`](https://github.com/nardi/presmod/blob/main/examples/rust-separator.patch) contain this change. The poster diff for `demo.tokens` is then:
 
-```diff
---- a/src/demo/tokens.py
-+++ b/src/demo/tokens.py
-@@ -14,6 +14,6 @@ class Token:
-     """The characters of the word."""
- 
- 
--def tokenize(text: str) -> list[Token]:
--    """Split `text` at whitespace."""
--    return [Token(word) for word in text.split()]
-+def tokenize(text: str, separator: str | None = None) -> list[Token]:
-+    """Split `text` at `separator`, or at whitespace without a separator."""
-+    return [Token(word) for word in text.split(separator)]
-```
-
-A new test `test_separator` in `TestBasics` demonstrates the argument. The poster diff for this file is then:
+<details>
+<summary>Python poster changes</summary>
 
 `````markdown
 $ presmod diff --print -- src/demo/tokens.py
@@ -321,11 +504,121 @@ assert tokenize("") == []
 *2 unchanged blocks*
 `````
 
+</details>
+
+<details>
+<summary>Rust poster changes</summary>
+
+`````markdown
+$ presmod diff --print -- src/tokens.rs
+Poster changes since `HEAD`.
+
+# `tokens`
+
+`demo::tokens`\
+`src/tokens.rs`
+
+Splits source text into tokens for the parser.
+
+## Public interface
+
+*4 unchanged blocks*
+
+- `demo::Token`
+
+Demonstrated in: [2.2](#edge_cases.token)
+
+### `tokenize` {#tokenize}
+
+> ```diff
+> -pub fn tokenize(text: &str) -> Vec<Token>
+> +pub fn tokenize(text: &str, separator: Option<&str>) -> Vec<Token>
+> ```
+>
+> Splits `text` at <ins>`separator`, or at</ins> whitespace <ins>without a separator</ins>.
+
+Re-exported as:
+
+- `demo::tokenize`
+
+Demonstrated in: [1](#basics), [2.1](#edge_cases.empty)
+
+## Demonstrations {#demonstrations}
+
+*2 unchanged blocks*
+
+### 1. Plain input without surprises {#basics}
+
+```rust
+use super::SAMPLE_TEXT;
+use crate::tokens;
+```
+
+#### 1.1. Words become tokens {#basics.words}
+
+Whitespace separates tokens and does not appear in the output.
+
+> ```diff
+> -let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
+> +let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT, None)
+>      .into_iter()
+>      .map(|token| token.text)
+>      .collect();
+>  assert_eq!(texts, ["a", "bc"]);
+> ```
+>
+> #### <ins>1.2. A separator replaces the whitespace</ins> {#basics.separator}
+>
+> ```diff
+> +let texts: Vec<String> = tokens::tokenize("a,bc", Some(","))
+> +    .into_iter()
+> +    .map(|token| token.text)
+> +    .collect();
+> +assert_eq!(texts, ["a", "bc"]);
+> ```
+
+### 2. Inputs that tend to break tokenizers {#edge_cases}
+
+```rust
+use crate::tokens;
+```
+
+#### 2.1. Empty input returns no tokens {#edge_cases.empty}
+
+> ```diff
+> -assert_eq!(tokens::tokenize(""), []);
+> +assert_eq!(tokens::tokenize("", None), []);
+> ```
+
+#### 2.2. Token {#edge_cases.token}
+
+```rust
+let token = tokens::Token {
+    text: "a".to_string(),
+};
+assert_eq!(token.text, "a");
+```
+`````
+
+</details>
+
 `--format json` and `--format html` print the changes as JSON or as HTML fragments. `--check` sets the exit status to 1 when the change introduces a rule violation with the severity error.
+
+### Mixed projects
+
+A project root can have a `presmod` table in more than one project file. For example, a Python package with a Rust extension has a `pyproject.toml` and a `Cargo.toml` in the same directory. In that case, `presmod check` checks the files of each language and prints all rule violations in one list. The summary counts the files and the rule violations of all languages together. The exit status is 1 when the check finds an error in any language.
+
+Each language reads its own table, so the tables do not conflict. The `package` setting in each table names the package of its language. `--language python` or `--language rust` limits the check to one language, also when its project file has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. The rules do not compare the files of different languages.
+
+The other commands read one language only. They report an error when the project root has a `presmod` table for more than one language.
 
 ### Coverage reports
 
-`presmod` does not run tests. To check rule `PM015`, it can read a `coverage.py` JSON report that records for every line which test(s) execute it. With `pytest-cov`, these commands create the report and pass it to `presmod`:
+`presmod` does not run tests. To check rule `PM015`, it can read a coverage report with `presmod check --coverage`. The format of the report depends on the language. For a [mixed project](#mixed-projects), repeat `--coverage` with one report for each language. Coverage is measured per module (i.e. a module should test itself), as part of the convention.
+
+#### Python
+
+The report is a `coverage.py` JSON report that records for every line which test(s) execute it. With `pytest-cov`, these commands create the report and pass it to `presmod`:
 
 ```sh
 pytest --cov=demo --cov-context=test
@@ -333,11 +626,13 @@ coverage json --show-contexts
 presmod check --coverage coverage.json
 ```
 
-Coverage is measured per-module (i.e. a module should test itself), as part of the convention.
+#### Rust
+
+The report is the JSON report of `cargo llvm-cov --json`. This report has no information about which test executes a line. A line counts as executed when any test in the run executes it, so a test in another module can satisfy `PM015` for a module. To limit this, run the tests of one module with `cargo llvm-cov --json -- module::tests` and check the report for that module. The `diff` command cannot relate demonstrations to changed lines with a Rust report.
 
 ### Coding agents
 
-Instead of an MCP server, there is a special help command for coding agents so they can use the tool. You can (for example) add the following to your `AGENTS.md` file:
+Instead of an MCP server, there is a special help command for coding agents so they can use the tool. In a project, it describes the convention with the profile and the rules for the language of the project. You can (for example) add the following to your `AGENTS.md` file:
 
 ```markdown
 This project follows the Presentable Modules convention. Run `presmod -h --agent` before you change code, and follow its instructions.
@@ -345,14 +640,24 @@ This project follows the Presentable Modules convention. Run `presmod -h --agent
 
 ### Configuration
 
-Settings are defined in the `[tool.presmod]` section(s) in `pyproject.toml`, and all of them are optional:
+Settings are defined in a `presmod` table in the project file, and all of them are optional. The project file and the name of the table depend on the language:
+
+| Language | Project file | Table |
+| --- | --- | --- |
+| Python | `pyproject.toml` | `[tool.presmod]` |
+| Rust | `Cargo.toml` | `[package.metadata.presmod]` or `[workspace.metadata.presmod]` |
+
+`presmod` detects the languages of a project from the project files in the project root. A project file with a `presmod` table selects its language. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in more than one project file.
+
+The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
 
 ```toml
 [tool.presmod]
 # The top-level package. The default is the package with the project name, or the
 # only package in `src/` or in the project root.
 package = "demo"
-# The test root for the mirrored layout. The default is the detected test root.
+# The test root for the mirrored layout, only for Python. The default is the
+# detected test root.
 test-root = "tests/unit"
 # The cache directory, relative to the project root.
 cache-dir = ".presmod_cache"
@@ -376,107 +681,98 @@ The linter scope applies only to rule violations, so `presmod` still reads a fil
 
 ### VS Code extension
 
-The presmod extension for VS Code shows the poster for the active Python file in a poster editor. The poster updates when the file is modified, scrolls along with the cursor, and uses the token colors from the color theme. Links between posters are recorded in the editor history, so Back and Forward move between posters. These commands control the poster editor:
+The presmod extension for VS Code shows the poster for the active source file in a poster editor. The poster updates when the file is modified, scrolls along with the cursor, and uses the token colors from the color theme. Links between posters are recorded in the editor history, so Back and Forward move between posters. These commands control the poster editor:
 
 - "presmod: Open Poster" (Ctrl+Shift+V) opens the poster editor in a new tab, and "presmod: Open Poster to the Side" (Ctrl+K V) opens it beside the editor.
 - "presmod: Open Project Poster" opens the poster for the top-level package of the project.
 - "presmod: Toggle Poster Locking" keeps the poster editor on one module.
 - "presmod: Toggle Poster Changes" switches the poster editor to the diff page for the module. The old revision is in the setting `presmod.diffBase`, and is `HEAD` when the setting is empty.
-- "presmod: Show Poster Changes" opens the diff page for the active Python file, or for the top-level package without such a file. The Source Control view also has this command in the context menu for a file.
+- "presmod: Show Poster Changes" opens the diff page for the active source file, or for the top-level package without such a file. The Source Control view also has this command in the context menu for a file.
 - "presmod: Show Poster Changes with Revision..." opens the diff page against an old revision that you select or type.
 
 A double-click on a word in the poster selects that word in the source file.
 
-The extension also shows rule violations in the Problems panel, following the configuration in `pyproject.toml`. The extension package bundles the `presmod` binary, but you can select a specific one with the `presmod.path` setting.
+The extension also shows rule violations in the Problems panel, following the configuration in the project file. The extension package bundles the `presmod` binary, but you can select a specific one with the `presmod.path` setting.
 
 ## The PresMod convention
 
-This section defines the Presentable Modules convention. A project follows the convention when it meets each numbered *requirement* below. Each requirement specifies the code of the linter rule that checks it, such as [`PM001`]. Some parts are only *recommendations* instead of requirements, generally because they have a measure of subjectivity and/or cannot be checked by the linter. We say a project conforms to the PresMod convention if all requirements are followed, recommendations are optional.
+This section defines the Presentable Modules convention. The convention is stated in terms that apply to each supported language. A [*language profile*](#language-profiles) maps these terms to one language, and adds the requirements that apply only to that language.
+
+A project follows the convention when it meets each numbered *requirement* below and in the profile for its language. Each requirement specifies the code of the linter rule that checks it, such as [`PM001`]. When the rule differs per language, the requirement specifies the rule for each language. Some parts are only *recommendations* instead of requirements, generally because they have a measure of subjectivity and/or cannot be checked by the linter. We say a project conforms to the PresMod convention if all requirements are followed, recommendations are optional.
 
 ### Terminology
 
-- A *package* is a directory with an `__init__.py` file. The *top-level package* is the package that the project distributes.
-- A *source module* is a Python file in the top-level package or one of its subpackages, other than a test file or a `conftest.py` file. An `__init__.py` file is a source module.
-- The *package of a module* is the package whose directory holds its file. An `__init__.py` file is therefore in its own package.
-- A *test file* is a Python file whose name starts with `test_`.
-- The *test file of a source module* is named `test_`, followed by the name of the source module without a leading underscore. The test file of an `__init__.py` file is `test_init.py`. In the *sibling* layout, the test file is in the directory of the source module. In the *mirrored* layout, it is below a test root, in a directory tree with the same structure as the top-level package.
-- A *defined name* is a name that a module binds at the top level with `def`, `class` or an assignment. A *re-exported name* is a name that a module imports from another module.
-- The *public interface* of a module is the list of names in its `__all__`, in that order. It contains only top-level names, and the methods and attributes of a class are part of that class.
-- A *demonstration* is a test function in a test file, and a *chapter* is a test class.
-- The *poster* of a module is a document that combines its module docstring, its public interface, and its demonstrations.
+- A *module* is a source file, such as a `.py` or `.rs` file. A *package* is a module that groups other modules, together with these modules. The *top-level package* is the package that the project distributes.
+- A *source module* is a module in the top-level package or one of its subpackages that contains code of the package and not only tests. A module that defines a package is in its own package.
+- *Module docs* are the documentation for a module as a whole. *Item docs* are the documentation for one function, class, type, constant or test.
+- A *defined name* is a name that a module defines at the top level. A *re-exported name* is a name that a module imports from another module.
+- The *public interface* of a module is a list of the names that it exposes, in a fixed order. It contains only top-level names, and the methods and attributes of a class or type are part of that class or type.
+- A *test module* is the code that tests one source module. A *demonstration* is a test in a test module, and a *chapter* is a group of demonstrations.
+- The *poster* of a module is a document that combines its module docs, its public interface, and its demonstrations.
 - The *storyline* of a package is the path a reader takes through the subpackages, modules and code.
 - A paragraph is *one sentence* when it ends with `.`, `?` or `!` and has no other sentence end outside code spans.
 
-| Layout | Source module | Test file |
-| --- | --- | --- |
-| Sibling | `src/demo/tokens.py` | `src/demo/test_tokens.py` |
-| Mirrored | `src/demo/syntax/_tokens.py` | `tests/syntax/test_tokens.py` |
+### Module docs
 
-### Module docstrings
-
-1. Each source module has a module docstring. [`PM001`]
-2. The first paragraph of the module docstring is one sentence, which is the *summary* of the module. [`PM017`]
+1. Each source module has module docs. [`PM001`]
+2. The first paragraph of the module docs is one sentence, which is the *summary* of the module. [`PM017`]
 
 Recommendations:
 
-- Write the summary so that it is understandable without the rest of the docstring.
-- Let the rest of the docstring state what the module provides, why it exists and why its boundaries are where they are.
-- In an `__init__.py` file, introduce the package and state how its modules and subpackages divide the work.
+- Write the summary so that it is understandable without the rest of the module docs.
+- Let the rest of the module docs state what the module provides, why it exists and why its boundaries are where they are.
+- In the module that defines a package, introduce the package and state how its modules and subpackages divide the work.
 
 ### Public interface
 
-1. Each source module assigns `__all__` at the top level. A module without public names still has to assign it, as in `__all__ = []`. [`PM002`]
-2. `__all__` is assigned once, as a list or tuple of string literals. [`PM003`]
-3. Each name in `__all__` is defined in the module or imported into it. [`PM004`]
-4. Each defined name in `__all__` has a docstring. A class or function has it in its body, and a module-level attribute has it as a string on the line below its assignment. [`PM018`]
+1. Each source module lists each name in its public interface explicitly, so that `presmod` can read the list from the module itself. [Python: [`PM002`], [`PM003`]. Rust: [`PM024`]]
+2. Each name in the public interface is defined in the module or imported into it. [`PM004`]
+3. Each defined name in the public interface has item docs. [`PM018`]
 
 Recommendations:
 
-- Put the main names first in `__all__`, and the names that support them after.
-- Let each docstring state what the object is and what its purpose is, and motivate its existence.
+- Put the main names first in the public interface, and the names that support them after.
+- Let the item docs for each name state what the object is and what its purpose is, and motivate its existence.
 
 ### Imports
 
-A *project import* is an import of a module in the top-level package, wherever it is in the file, `if TYPE_CHECKING:` blocks included. A test file is treated as if it were in the place of its source module, so a test file can import what its source module can import.
+A *project import* is an import of a module in the top-level package. A test module is treated as if it were in the place of its source module, so a test module can import what its source module can import.
 
 1. A module imports only modules whose parent package is its own package or one of its ancestors. In other words, an import goes up or sideways in the package tree, never down. [`PM020`]
-2. A name imported from a project module, as in `from demo.tokens import tokenize`, is in the `__all__` of that module. An import of a module, as in `from demo import tokens`, has no such limit. [`PM021`]
+2. A name imported from a project module, as in `from demo.tokens import tokenize` or `use crate::tokens::tokenize`, is in the public interface of that module. An import of a module, as in `from demo import tokens` or `use crate::tokens`, has no such limit. [`PM021`]
 
 Recommendations:
 
-- When code in another package uses a name, re-export the name in the `__init__.py` file of its own package.
+- When code in another package uses a name, re-export the name in the module that defines its own package.
 
-### Test file location
+### Test module location
 
-1. Each source module with at least one defined name in `__all__` has a test file. A module whose `__all__` contains only re-exported names needs no test file. [`PM005`]
-2. Two source modules in one directory do not have the same test file name, as `_tokens.py` and `tokens.py` would. [`PM007`]
-3. Each test file is the test file of a source module. [`PM006`]
+1. Each source module with at least one defined name in its public interface has a test module. A module whose public interface contains only re-exported names needs no test module. [`PM005`]
+2. Each test module is in the place that the language profile sets. [Python: [`PM006`], [`PM007`]. Rust: [`PM023`]]
 
 Recommendations:
 
-- Use `__init__.py` files only for re-exporting, so that they need no test file.
+- Use the modules that define packages only for re-exports, so that they need no test module.
 
-### Test file content
+### Test module content
 
-The paragraphs after the title of a test docstring are the *description*. A test file reads from top to bottom. Its imports, helpers and fixtures are part of the demonstrations, at their positions in the file.
+The paragraphs after the title in the docs for a demonstration are the *description*. A test module reads from top to bottom. Its imports, helpers and other definitions are part of the demonstrations, at their positions in the file.
 
-1. Each test file has a module docstring, which introduces the demonstrations. [`PM008`]
-2. Test classes are not nested. [`PM011`]
-3. Each test function and test class has a docstring. [`PM009`]
-4. The first paragraph of the docstring of a test function or test class is one sentence, which is the *title*. [`PM010`]
-5. A test file defines each module-level name above the first test, fixture or helper that uses it. [`PM019`]
+1. Each test module has module docs, which introduce the demonstrations. [`PM008`]
+2. Chapters are not nested. [`PM011`]
+3. Each demonstration and each chapter has item docs. [`PM009`]
+4. The first paragraph of the item docs for a demonstration or a chapter is one sentence, which is the *title*. [`PM010`]
 
 Recommendations:
 
 - Let the description state why the behavior matters, or which case the test covers.
-- Order the demonstrations so that the test file tells one story, and group related demonstrations in test classes, which form its chapters.
+- Order the demonstrations so that the test module tells one story, and group related demonstrations in chapters.
 - Start with the basic use, and put special cases and failures in later chapters.
-- Put code that a reader does not need in a `conftest.py` file.
 
 ### Coverage of the interface
 
-1. Each defined name in `__all__` is used by at least one demonstration in the module's own test file, which imports the name from the module itself, as in `from demo.tokens import tokenize`. [`PM012`]
-2. Together, the demonstrations in the module's own test file execute the code of each defined name in `__all__`. This can be validated by running the tests in the module's own test file while measuring line coverage of only the source module. [`PM015`]
+1. Each defined name in the public interface is used by at least one demonstration in the module's own test module. A use in the code between the demonstrations, such as a helper in the same test module, also counts. A use in another file does not count, because the poster does not show that file. [`PM012`]
+2. Together, the demonstrations in the module's own test module execute the code of each defined name in the public interface. This can be validated by running the tests in the module's own test module while measuring line coverage of only the source module. [`PM015`]
 
 ### Storyline
 
@@ -485,35 +781,128 @@ The storyline has four levels:
 | Level | Order |
 | --- | --- |
 | The modules and subpackages of a package | Dependencies before dependents, and alphabetical where the imports set no order |
-| The names in a module | The order of `__all__` |
-| The chapters in a test file | The order of the test classes in the file |
-| The demonstrations in a chapter | The order of the test functions in the file |
+| The names in a module | The order of the public interface |
+| The chapters in a test module | The order of the chapters in the file |
+| The demonstrations in a chapter | The order of the demonstrations in the file |
 
-The order of the modules follows from the imports at the top level of each module. An import inside a function does not count. When the imports form a cycle, dependencies in the cycle are removed in two steps:
-
-1. Remove each dependency whose imported names the declarations of the public interface do not use. The declarations are the signatures, the annotations and the base classes of the names in `__all__`.
-2. Remove each dependency whose imports are only in an `if TYPE_CHECKING:` block.
-
-The requirement for the storyline is this:
+The order of the modules follows from the imports at the top level of each module. An import inside a function does not count. When the imports form a cycle, each dependency in the cycle whose imported names the declarations of the public interface do not use is removed. The language profile defines the declarations, and it can add more removal steps.
 
 1. No import cycle remains after the removal steps, so that the storyline has an order for every module. [`PM014`]
 
-### Docstring format
+### Documentation format
 
-Docstrings are CommonMark markdown, with tables, task lists, strikethrough and heading attributes. A reference link label is a dotted path, as in `[the parser][demo.parse]`. A code span that contains a name in the module's namespace or a dotted path in the project, such as `` `tokenize` `` or `` `demo.parse` ``, refers to that name. Math is written as `$...$` inline and as `$$...$$` for a display.
+Module docs and item docs are CommonMark markdown, with tables, task lists, strikethrough and heading attributes. A reference link label is a path in the syntax of the project language, as in `[the parser][demo.parse]` in Python and `[the parser][crate::parse]` in Rust. A code span that contains a name in the module's namespace or a path in the project, such as `` `tokenize` ``, `` `demo.parse` `` or `` `crate::parse` ``, refers to that name. Math is written as `$...$` inline and as `$$...$$` for a display.
 
-1. Each reference link label and each dotted path in a code span resolves to a module or a name in the project. [`PM013`]
-2. A docstring with math is a raw string, as in `r"""..."""`, so that Python does not read `\f` in `\frac` as an escape sequence. [`PM016`]
+1. Each reference link label and each path in a code span resolves to a module or a name in the project. [`PM013`]
+
+### Language profiles
+
+A language profile maps the terms of the convention to one language. It also adds the requirements that only apply to that language. This table compares the terms in the profiles:
+
+| Term | Python | Rust |
+| --- | --- | --- |
+| Module | `.py` file | `.rs` file |
+| Package | Directory with an `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` |
+| Module docs | Module docstring | `//!` comments |
+| Item docs | Docstring | `///` comments |
+| Public interface | The names in `__all__`, in that order | The items that are not private and the names that `pub use` items bind, in declaration order |
+| Test module | Test file | Inline `#[cfg(test)] mod tests` |
+| Demonstration | Test function | `#[test]` function |
+| Chapter | Test class | Module in the `tests` module |
+| Module path | `demo.tokens` | `demo::tokens` |
+
+#### Python
+
+A *test file* is a Python file whose name starts with `test_`. The test file of a source module is named `test_`, followed by the name of the source module without a leading underscore. The test file of an `__init__.py` file is `test_init.py`. In the *sibling* layout, the test file is in the directory of the source module. In the *mirrored* layout, it is below a test root, in a directory tree with the same structure as the top-level package.
+
+| Layout | Source module | Test file |
+| --- | --- | --- |
+| Sibling | `src/demo/tokens.py` | `src/demo/test_tokens.py` |
+| Mirrored | `src/demo/syntax/_tokens.py` | `tests/syntax/test_tokens.py` |
+
+A test file and a `conftest.py` file are not source modules. An `__init__.py` file is a source module in its own package. A class or function has its docstring in its body, and a module-level attribute has it as a string on the line below its assignment.
+
+A project import can be anywhere in the file, `if TYPE_CHECKING:` blocks included. A demonstration uses a name when the test file imports the name from the module itself, as in `from demo.tokens import tokenize`. For the storyline, the declarations are the signatures, the type annotations and the base classes of the names in `__all__`. After the generic removal step, each dependency whose imports are only in an `if TYPE_CHECKING:` block is removed as well.
+
+1. Each source module assigns `__all__` at the top level. A module without public names still has to assign it, as in `__all__ = []`. [`PM002`]
+2. `__all__` is assigned once, as a list or tuple of string literals. [`PM003`]
+3. Each test file is the test file of a source module. [`PM006`]
+4. Two source modules in one directory do not have the same test file name, as `_tokens.py` and `tokens.py` would. [`PM007`]
+5. A test file defines each module-level name above the first test, fixture or helper that uses it. [`PM019`]
+6. A docstring with math is a raw string, as in `r"""..."""`, so that Python does not read `\f` in `\frac` as an escape sequence. [`PM016`]
+
+Recommendations:
+
+- Put code that a reader does not need in a `conftest.py` file.
+
+#### Rust
+
+A Rust module is a source file. The module path follows from the file path, as in `src/tokens.rs` for the module `demo::tokens` in the crate `demo`, and not from the `mod` declarations. The files `main.rs` and `build.rs` and the directory `bin/` are not modules.
+
+A Rust path on the command line and in the docs uses `::` as the separator. It can start with `crate` for the top-level module. In the docs, it can also start with `self` or `super`, which are relative to the module of the docs. In the docs in the `tests` module, `super` is the source module. A path with `.` as the separator, such as `demo.tokens`, is also accepted.
+
+The test module is the inline `#[cfg(test)] mod tests` at the end of the source module, so the source module and its test module are in one file. A module in the `tests` module is a chapter. The docs for a chapter are its `///` comments or the `//!` comments in its body.
+
+A project import is a top-level `use` item. For the storyline, the declaration of a function is its signature, and the declaration of another item, such as a struct or a trait, is the whole item.
+
+1. A module is one file. Only the test module can have an inline body or a `#[path]` attribute. [`PM022`]
+2. The test module is an inline `#[cfg(test)] mod tests` at the end of the file. [`PM023`]
+3. No `pub use` item re-exports with a glob. [`PM024`]
+4. An inherent `impl` block is in the module that defines its type. [`PM025`]
+5. A trait `impl` block is in the package of the trait or in the package of the type. [`PM026`]
+6. The `tests` module and the chapters in it import no names with a glob, as in `use super::*`. A chapter imports the module under test, as in `use crate::tokens;`, or each name that it uses. [`PM027`]
+
+The Rust profile has these limits:
+
+- `presmod` does not expand macros. An item that a macro defines is not in the public interface, and `PM021` skips an import from a module that contains an item-level macro.
+- `presmod` collects only the top-level `use` items as imports. A path in a function body is not an import for `PM014`, `PM020` and `PM021`.
+- A demonstration uses an item when the body of the test contains the name of the item as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts.
+- Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
+- `PM015` reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
+
+### Rule index
+
+`presmod explain` prints this table, and `presmod explain CODE` prints the explanation for one rule:
+
+| Code | Name | Rule violation | Languages | Default level |
+| --- | --- | --- | --- | --- |
+| `PM001` | `missing-module-docs` | A source module has no module docs. | Python, Rust | error |
+| `PM002` | `missing-all` | A source module has no `__all__`. | Python | error |
+| `PM003` | `non-literal-all` | A source module assigns a value to `__all__` that is not a list or tuple with only string literals. | Python | error |
+| `PM004` | `unresolved-interface-name` | The public interface contains a name that the module does not define or import. | Python, Rust | error |
+| `PM005` | `missing-test-module` | A source module has a defined name in its public interface and no test module. A name that the module only re-exports does not count. | Python, Rust | error |
+| `PM006` | `orphan-test-file` | A test file has no source module. | Python | error |
+| `PM007` | `shared-test-file` | Two source modules map to the same test file name. | Python | error |
+| `PM008` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust | warning |
+| `PM009` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust | warning |
+| `PM010` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust | warning |
+| `PM011` | `nested-chapter` | A chapter contains another chapter. | Python, Rust | error |
+| `PM012` | `undemonstrated-name` | A defined name in the public interface has no demonstration that refers to it. | Python, Rust | warning |
+| `PM013` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust | warning |
+| `PM014` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust | error |
+| `PM015` | `uncovered-name` | No test in the module's own test module executes a defined name in the public interface. This check needs a coverage report. | Python, Rust | warning |
+| `PM016` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | Python | error |
+| `PM017` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust | warning |
+| `PM018` | `missing-entry-docs` | A defined name in the public interface has no item docs. | Python, Rust | warning |
+| `PM019` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | Python | warning |
+| `PM020` | `downward-import` | A module imports a module whose parent package is not its own package or one of its ancestors. | Python, Rust | error |
+| `PM021` | `hidden-name-import` | A project import takes a name that is not in the public interface of the module that it imports from. | Python, Rust | error |
+| `PM022` | `inline-module` | A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. | Rust | error |
+| `PM023` | `misplaced-test-module` | A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. | Rust | error |
+| `PM024` | `glob-reexport` | A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. | Rust | error |
+| `PM025` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
+| `PM026` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |
+| `PM027` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. | Rust | warning |
 
 ## Motivation
 
 ### Semantic package structure
 
-The main goal of the PresMod convention is to make the structure of a Python package clearer, by giving modules and packages a more defined semantic role. In many projects, the split of code into files and folders follows from a mix of design and convenience, and it is not always clear which of the two a given split came from. We think modules and packages can carry more of the design than they usually do. A module is then a unit of code with a stated purpose, a public interface and demonstrations of its behavior. A package is a group of such modules, with its own description and a storyline that orders them.
+The main goal of the PresMod convention is to make the structure of a package clearer, by giving modules and packages a more defined semantic role. In many projects, the split of code into files and folders follows from a mix of design and convenience, and it is not always clear which of the two a given split came from. We think modules and packages can carry more of the design than they usually do. A module is then a unit of code with a stated purpose, a public interface and demonstrations of its behavior. A package is a group of such modules, with its own description and a storyline that orders them.
 
 Class hierarchies in object-oriented design are one example of giving code units such a role, where each class represents a concept and inheritance expresses how the concepts relate. The PresMod convention aims for something similar, but it is not tied to a particular paradigm, so it applies in the same way to modules that contain classes, functions or both.
 
-The convention is built from parts that Python projects already have: the module docstring, `__all__` and pytest tests. We avoided a new file format or a separate documentation tree, because anything that is kept apart from the code can get out of sync with it. The convention only asks that these parts are present, and that they are written for a reader who does not know the module yet.
+The convention is built from parts that projects already have: module docs, a public interface and tests. In Python, these are the module docstring, `__all__` and pytest tests, and in Rust, they are `//!` comments, `pub` items and `#[test]` functions. We avoided a new file format or a separate documentation tree, because anything that is kept apart from the code can get out of sync with it. The convention only asks that these parts are present, and that they are written for a reader who does not know the module yet.
 
 ### Multi-level code analysis
 
@@ -523,11 +912,11 @@ If the requirements of a piece of software are its computational level and its c
 
 ### Cohesive architecture
 
-The parts of a package are not independent of each other, and we think the structure of the package should make the relations between them explicit. That is the reason for the storyline. A reader who follows it meets each module after the modules that it builds on, and in each module meets the main names before the names that support them. In the test file, the reader sees the typical use before the exceptions.
+The parts of a package are not independent of each other, and we think the structure of the package should make the relations between them explicit. That is the reason for the storyline. A reader who follows it meets each module after the modules that it builds on, and in each module meets the main names before the names that support them. In the test module, the reader sees the typical use before the exceptions.
 
-The order of the names and the tests is a choice of the author, and each choice tells the reader something. A module that lists its main class first in `__all__` shows which name matters most. A test file that groups the special cases in a later chapter shows what a typical use looks like before it shows what can go wrong.
+The order of the names and the tests is a choice of the author, and each choice tells the reader something. A module that lists its main class first in its public interface shows which name matters most. A test module that groups the special cases in a later chapter shows what a typical use looks like before it shows what can go wrong.
 
-The storyline also gives each docstring a role, which depends on its place in the order. The package docstring introduces the package, a module docstring explains what the module adds, and a test docstring explains why one behavior matters. Read in storyline order, from the package docstring to the last demonstration, the docstrings should form one connected text about the package. Each docstring can then build on the ones before it, in the same way that a chapter of a book builds on the chapters before it.
+The storyline also gives the docs for each module and test a role, which depends on their place in the order. The docs for the package introduce the package, the module docs explain what the module adds, and the docs for a test explain why one behavior matters. Read in storyline order, from the docs for the package to the last demonstration, the docs should form one connected text about the package. The docs at each place can then build on the docs before them, in the same way that a chapter of a book builds on the chapters before it.
 
 ### Code accessibility
 
@@ -549,7 +938,7 @@ With the PresMod convention, the files are the implementation. Each module on a 
 
 The convention is motivated by the pace of LLM-assisted development. When a large part of the code is produced with a large language model (LLM), the implementation level becomes too large and changes too often to follow by reading the code. Reviewing every change line by line does not scale to this pace, and the design of the software becomes hard to keep track of. We think this calls for a clearer design at the algorithmic level, so that the design can be followed and discussed at that level, and the implementation can be checked against it.
 
-The module docstring, the public interface and the tests together contain this design for a module, but they are in different files, and no tool checks that all three exist. `presmod` shows the three parts on one page, and it reports the parts that are missing.
+The module docs, the public interface and the tests together contain this design for a module, but they are in different files, and no tool checks that all three exist. `presmod` shows the three parts on one page, and it reports the parts that are missing.
 
 An LLM agent can use the same output. `presmod show` prints a poster as markdown when its output is not a terminal, so an agent can read the poster instead of the full source. `presmod check` lists the missing parts, so an agent can add them before a person reviews the code.
 

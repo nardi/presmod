@@ -1,0 +1,9 @@
+[
+  {
+    "code": "PM009",
+    "severity": "warning",
+    "path": "src/demo/test_tokens.py",
+    "line": 26,
+    "message": "The test `test_token` has no docstring."
+  }
+]

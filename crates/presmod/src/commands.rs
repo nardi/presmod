@@ -6,235 +6,41 @@
 //! in `cli.rs`, and the server mode is in `server.rs`.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 use anstream::AutoStream;
 use anstream::stream::{AsLockedWrite, RawStream};
-use xxhash_rust::xxh3::Xxh3;
 
-use crate::aliases::AliasError;
-use crate::cache::{Cache, RenderedKind};
-use crate::checks::{
-    CheckSelection, RuleLevel, Severity, ViolationSink, check_project, is_checked,
-    select_checked_modules,
-};
-use crate::coverage::{CoverageError, CoverageReport};
+use crate::cache::RenderedKind;
+use crate::checks::{CheckSelection, check_project, is_checked, select_checked_modules};
+use crate::command_error::CommandError;
+use crate::coverage::CoverageReport;
 use crate::diff::{
-    LoadedRevisions, ModuleChange, NewModuleId, ProjectDiff, RevisionOptions, RevisionProject,
-    create_project_diff, load_revisions,
+    ModuleChange, NewModuleId, RevisionOptions, RevisionProject, create_project_diff,
+    load_revisions,
 };
-use crate::diff_json::{DiffDocument, create_diff_json};
+use crate::diff_json::create_diff_json;
 use crate::diff_markdown::{ModulePosters, write_diff_markdown};
 use crate::diff_pages::{find_old_path, list_changed_posters, write_diff_fragments};
-use crate::git::{GitError, RevisionRange};
-use crate::html::{PageTheme, write_page_html, write_poster_html};
+use crate::html::PageTheme;
 use crate::index::{ModuleId, to_module_id};
-use crate::layout::{LayoutError, ProjectFile, relative_project_path, walk_project_files};
-use crate::markdown::write_poster_markdown;
-use crate::posters::{Poster, PosterInputs, create_poster};
-use crate::project::{DiskReader, Project, ProjectError};
+use crate::language::Language;
+use crate::layout::relative_project_path;
+use crate::loaded_diff::LoadedDiff;
+use crate::poster_output::{create_poster_markdown, render_poster};
+use crate::project::DiskReader;
+use crate::project_loading::{LoadOptions, LoadedProject, load_project, load_projects};
 use crate::rules::Rule;
-use crate::rules::{write_rule_explanation, write_rule_list};
-use crate::settings::{SettingsError, load_settings};
+use crate::rules::Severity;
+use crate::rules::{ProjectRuleSetting, write_rule_explanation, write_rule_list};
+use crate::settings::load_settings;
 use crate::terminal::{
-    PathDisplay, Spinner, StatusWriter, format_duration, write_styled_markdown,
+    PathDisplay, Spinner, StatusWriter, ViolationGroup, format_duration, write_styled_markdown,
     write_violations_json, write_violations_text,
 };
-
-/// An error that stops a command.
-#[derive(Debug)]
-pub enum CommandError {
-    /// The settings cannot be read.
-    Settings(SettingsError),
-    /// The project cannot be loaded.
-    Project(ProjectError),
-    /// The coverage report cannot be read.
-    UnreadableCoverage { path: PathBuf, message: String },
-    /// The coverage report is not a coverage.py JSON report.
-    InvalidCoverage { path: PathBuf, error: CoverageError },
-    /// The current directory cannot be read.
-    UnreadableCurrentDirectory(io::Error),
-    /// Standard input cannot be read.
-    UnreadableInput(io::Error),
-    /// The path for `--stdin-filename` is not in the project.
-    OutsideProject { path: PathBuf },
-    /// The code for `presmod explain` is not a rule code.
-    UnknownRule { code: String },
-    /// An alias cannot be added or removed.
-    Alias(AliasError),
-    /// The server cannot start.
-    Server(io::Error),
-    /// The output cannot be written.
-    Output(io::Error),
-    /// A `git` command for `presmod diff` failed.
-    Git(GitError),
-    /// `--stdin-filename` is given for a range whose new revision is a commit.
-    StdinWithoutWorkingTree,
-}
-
-impl fmt::Display for CommandError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CommandError::Settings(error) => error.fmt(formatter),
-            CommandError::Project(error) => error.fmt(formatter),
-            CommandError::UnreadableCoverage { path, message } => {
-                write!(
-                    formatter,
-                    "Cannot read the coverage report `{}`: {message}.",
-                    path.display()
-                )
-            }
-            CommandError::InvalidCoverage { path, error } => {
-                write!(formatter, "In `{}`: {error}", path.display())
-            }
-            CommandError::UnreadableCurrentDirectory(error) => {
-                write!(formatter, "Cannot read the current directory: {error}.")
-            }
-            CommandError::UnreadableInput(error) => {
-                write!(formatter, "Cannot read standard input: {error}.")
-            }
-            CommandError::OutsideProject { path } => {
-                write!(
-                    formatter,
-                    "The file `{}` is not in the project.",
-                    path.display()
-                )
-            }
-            CommandError::UnknownRule { code } => {
-                write!(
-                    formatter,
-                    "`{code}` is not a rule code. Run `presmod explain` for a list of all rules."
-                )
-            }
-            CommandError::Alias(error) => error.fmt(formatter),
-            CommandError::Server(error) => write!(formatter, "Cannot start the server: {error}."),
-            CommandError::Output(error) => write!(formatter, "Cannot write the output: {error}."),
-            CommandError::Git(error) => error.fmt(formatter),
-            CommandError::StdinWithoutWorkingTree => formatter.write_str(
-                "`--stdin-filename` needs the working tree as the new revision, so the range cannot end in a commit.",
-            ),
-        }
-    }
-}
-
-impl From<SettingsError> for CommandError {
-    fn from(error: SettingsError) -> CommandError {
-        CommandError::Settings(error)
-    }
-}
-
-impl From<ProjectError> for CommandError {
-    fn from(error: ProjectError) -> CommandError {
-        CommandError::Project(error)
-    }
-}
-
-impl From<LayoutError> for CommandError {
-    fn from(error: LayoutError) -> CommandError {
-        CommandError::Project(ProjectError::Layout(error))
-    }
-}
-
-/// The options that control how `load_project` reads a project.
-pub struct LoadOptions<'o> {
-    /// The current directory, which is the start for the search for `pyproject.toml` and
-    /// the base for relative paths.
-    pub current_directory: &'o Path,
-    /// Whether the command uses the cache, which `--no-cache` turns off.
-    pub uses_cache: bool,
-    /// The path from `--stdin-filename` and the content from standard input.
-    pub override_file: Option<(&'o Path, String)>,
-}
-
-/// A loaded project with its cache.
-pub struct LoadedProject {
-    /// The project.
-    pub project: Project,
-    /// The cache.
-    pub cache: Cache,
-    /// The path and the content for the file from standard input, with the path relative
-    /// to the project root.
-    pub override_file: Option<(String, String)>,
-    /// The hash of the project files and the settings, which is an input for each
-    /// rendered poster. It is `None` when a file comes from standard input, because such
-    /// content is not cached.
-    pub input_hash: Option<u64>,
-    /// The Python files in the project, as the walk found them.
-    pub files: Vec<ProjectFile>,
-}
-
-/// Returns a hash of the file paths, sizes and modification times and the settings.
-///
-/// A change to any file changes the hash, so that each rendered poster is created again.
-/// A file change that keeps the size and the modification time does not change it.
-fn hash_project_files(files: &[ProjectFile], settings_fingerprint: u64) -> u64 {
-    let mut hasher = Xxh3::new();
-    hasher.update(&settings_fingerprint.to_le_bytes());
-    for file in files {
-        hasher.update(file.path.as_bytes());
-        hasher.update(&[0]);
-        hasher.update(&file.size.to_le_bytes());
-        hasher.update(&file.modified.to_le_bytes());
-    }
-    hasher.digest()
-}
-
-/// Returns the file from standard input with its path relative to the project root.
-///
-/// `override_file` contains the path from `--stdin-filename`, relative to
-/// `current_directory`, and the content.
-pub(crate) fn resolve_override_file(
-    project_root: &Path,
-    current_directory: &Path,
-    override_file: Option<(&Path, String)>,
-) -> Result<Option<(String, String)>, CommandError> {
-    let Some((path, text)) = override_file else {
-        return Ok(None);
-    };
-    let relative =
-        relative_project_path(project_root, &current_directory.join(path)).ok_or_else(|| {
-            CommandError::OutsideProject {
-                path: path.to_path_buf(),
-            }
-        })?;
-    Ok(Some((relative, text)))
-}
-
-/// Finds the project from the current directory upward and loads its index.
-pub fn load_project(options: LoadOptions<'_>) -> Result<LoadedProject, CommandError> {
-    let settings = load_settings(options.current_directory)?;
-    let project_root = settings.project_root.clone();
-    let override_file = resolve_override_file(
-        &project_root,
-        options.current_directory,
-        options.override_file,
-    )?;
-    let mut cache = if options.uses_cache {
-        Cache::open(&settings.cache_dir)
-    } else {
-        Cache::disabled()
-    };
-    let files = walk_project_files(&project_root);
-    let input_hash = override_file
-        .is_none()
-        .then(|| hash_project_files(&files, settings.fingerprint));
-    let mut reader = DiskReader {
-        project_root: &project_root,
-        override_file: override_file.clone(),
-    };
-    let project = Project::load(settings, files.clone(), &mut reader, &mut cache)?;
-    Ok(LoadedProject {
-        project,
-        cache,
-        override_file,
-        input_hash,
-        files,
-    })
-}
 
 /// The output of `presmod show --print`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,97 +49,6 @@ pub enum PosterFormat {
     Markdown,
     /// The HTML fragment.
     Html,
-}
-
-/// Returns the rendered poster for a module, from the cache or newly rendered.
-///
-/// The theme applies only to `RenderedKind::Page`. Each new rendering is stored in the
-/// cache, unless a file comes from standard input.
-pub fn render_poster(
-    loaded: &mut LoadedProject,
-    module: ModuleId,
-    kind: RenderedKind,
-    theme: PageTheme,
-) -> Result<String, CommandError> {
-    let module_path = loaded.project.index.module_path(module).to_owned();
-    let entry_hash = loaded.input_hash.map(|input_hash| {
-        let mut hasher = Xxh3::new();
-        hasher.update(&input_hash.to_le_bytes());
-        hasher.update(&[kind as u8, theme as u8]);
-        hasher.digest()
-    });
-    if let Some(entry_hash) = entry_hash
-        && let Some(content) = loaded.cache.find_rendered(kind, &module_path, entry_hash)
-    {
-        return Ok(content);
-    }
-    // The reader cannot borrow the project root from the project that it parses into.
-    let project_root = loaded.project.settings.project_root.clone();
-    let mut reader = DiskReader {
-        project_root: &project_root,
-        override_file: loaded.override_file.clone(),
-    };
-    loaded.project.parse_module(module, &mut reader)?;
-    let content = write_poster_output(&loaded.project, module, kind, theme)?;
-    if let Some(entry_hash) = entry_hash {
-        loaded
-            .cache
-            .store_rendered(kind, &module_path, entry_hash, &content);
-    }
-    Ok(content)
-}
-
-/// Creates the poster for a parsed module and returns it with its markdown.
-pub(crate) fn create_poster_markdown(
-    project: &Project,
-    module: ModuleId,
-) -> Result<(Poster<'_>, String), CommandError> {
-    let index = &project.index;
-    let lint = &project.settings.lint;
-    let module_levels = lint.levels_for(index.module_file(module))?;
-    let test_file = index.test_file(module);
-    let test_levels = match test_file {
-        Some(test_file) => lint.levels_for(&index.layout.test_files[test_file].path)?,
-        None => module_levels,
-    };
-    let mut sink = ViolationSink::new(module_levels, test_levels);
-    let inputs = PosterInputs {
-        index,
-        module,
-        // `parse_module` parses the source module and the test file before this call.
-        source: project
-            .module_source(module)
-            .expect("The source module is parsed."),
-        test_source: test_file.and_then(|test_file| project.test_source(test_file)),
-        coverage: None,
-    };
-    let poster = create_poster(&inputs, &mut sink);
-    let mut markdown = String::new();
-    // Writing into a `String` never returns an error.
-    let _ = write_poster_markdown(&mut markdown, index, &poster, &mut sink);
-    Ok((poster, markdown))
-}
-
-/// Creates the poster for a parsed module and writes it in the form for `kind`.
-pub(crate) fn write_poster_output(
-    project: &Project,
-    module: ModuleId,
-    kind: RenderedKind,
-    theme: PageTheme,
-) -> Result<String, CommandError> {
-    let index = &project.index;
-    let (poster, markdown) = create_poster_markdown(project, module)?;
-    let mut output = String::new();
-    match kind {
-        RenderedKind::Markdown => return Ok(markdown),
-        RenderedKind::Fragment => {
-            let _ = write_poster_html(&mut output, index, &poster, &markdown);
-        }
-        RenderedKind::Page => {
-            let _ = write_page_html(&mut output, index, &poster, &markdown, theme);
-        }
-    }
-    Ok(output)
 }
 
 /// Returns the module for a command line target in a loaded project.
@@ -389,8 +104,11 @@ pub struct CheckOptions<'o> {
     pub paths: &'o [PathBuf],
     /// The output format.
     pub format: ViolationFormat,
-    /// The path to a coverage.py JSON report.
-    pub coverage_path: Option<&'o Path>,
+    /// The paths to the coverage reports, which contain the files of all languages.
+    pub coverage_paths: &'o [PathBuf],
+    /// The language to check, or `None` to check each language that the project root
+    /// sets.
+    pub language: Option<Language>,
 }
 
 /// Returns the modification time of a file in nanoseconds since the Unix epoch, or 0.
@@ -418,6 +136,23 @@ fn read_coverage(path: &Path, current_directory: &Path) -> Result<CoverageReport
     })
 }
 
+/// Reads the coverage reports for `presmod check --coverage` and merges them into one
+/// report, or returns `None` for no path.
+fn read_coverage_reports(
+    paths: &[PathBuf],
+    current_directory: &Path,
+) -> Result<Option<CoverageReport>, CommandError> {
+    let mut merged: Option<CoverageReport> = None;
+    for path in paths {
+        let report = read_coverage(path, current_directory)?;
+        match &mut merged {
+            Some(merged_report) => merged_report.merge(report),
+            None => merged = Some(report),
+        }
+    }
+    Ok(merged)
+}
+
 /// Returns the selection for paths relative to the current directory. An empty list
 /// selects the whole project.
 fn select_paths(
@@ -439,6 +174,10 @@ fn select_paths(
 
 /// Runs `presmod check`, writes the rule violations to `output` and the status lines to
 /// `status`, and returns whether it found an error.
+///
+/// The check reads each language that the project root sets, or only the language in
+/// `check_options`. The output contains the rule violations of all languages as one
+/// list, and the summary counts them together.
 pub fn run_check<O, S>(
     output: &mut AutoStream<O>,
     status: &mut StatusWriter<S>,
@@ -452,61 +191,97 @@ where
 {
     let start = Instant::now();
     let current_directory = options.current_directory;
-    let coverage_report = check_options
-        .coverage_path
-        .map(|path| read_coverage(path, current_directory))
-        .transpose()?;
+    let coverage_report = read_coverage_reports(check_options.coverage_paths, current_directory)?;
     let spinner = Spinner::start("Checking the project", shows_spinner);
-    let mut loaded = load_project(options)?;
-    let project_root = loaded.project.settings.project_root.clone();
-    let selection = match &loaded.override_file {
-        Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
-        None => select_paths(&project_root, current_directory, check_options.paths)?,
-    };
-    let modules = select_checked_modules(&loaded.project, &selection);
-    let mut reader = DiskReader {
-        project_root: &project_root,
-        override_file: loaded.override_file.clone(),
-    };
-    for &module in &modules {
-        loaded.project.parse_module(module, &mut reader)?;
+    let mut loaded_projects = load_projects(options, check_options.language)?;
+    let mut checked_projects = Vec::new();
+    for loaded in &mut loaded_projects {
+        let project_root = loaded.project.settings.project_root.clone();
+        let selection = match &loaded.override_file {
+            Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
+            None => select_paths(&project_root, current_directory, check_options.paths)?,
+        };
+        let modules = select_checked_modules(&loaded.project, &selection);
+        let mut reader = DiskReader {
+            project_root: &project_root,
+            override_file: loaded.override_file.clone(),
+        };
+        for &module in &modules {
+            loaded.project.parse_module(module, &mut reader)?;
+        }
+        checked_projects.push((selection, modules));
     }
-    let project = &loaded.project;
-    let violations = check_project(project, &modules, &selection, coverage_report.as_ref())?;
+    let path_displays: Vec<PathDisplay> = loaded_projects
+        .iter()
+        .map(|loaded| PathDisplay::new(&loaded.project.settings.project_root, current_directory))
+        .collect();
+    let violations = loaded_projects
+        .iter()
+        .zip(&checked_projects)
+        .map(|(loaded, (selection, modules))| {
+            check_project(
+                &loaded.project,
+                modules,
+                selection,
+                coverage_report.as_ref(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     spinner.finish();
-    let paths = PathDisplay::new(&project_root, current_directory);
-    let index = &project.index;
+    let groups: Vec<ViolationGroup<'_, '_>> = loaded_projects
+        .iter()
+        .zip(&path_displays)
+        .zip(&violations)
+        .map(|((loaded, paths), violations)| ViolationGroup {
+            index: &loaded.project.index,
+            paths,
+            violations,
+        })
+        .collect();
     let write_result = match check_options.format {
-        ViolationFormat::Text => write_violations_text(output, index, &paths, &violations),
-        ViolationFormat::Json => write_violations_json(output, index, &paths, &violations),
+        ViolationFormat::Text => groups.iter().try_for_each(|group| {
+            write_violations_text(output, group.index, group.paths, group.violations)
+        }),
+        ViolationFormat::Json => write_violations_json(output, &groups),
     };
     write_result.map_err(CommandError::Output)?;
-    let file_count = index
-        .layout
-        .source_modules
+    let file_count: usize = loaded_projects
         .iter()
-        .map(|module| module.file.path.as_str())
-        .chain(
-            index
-                .layout
-                .test_files
+        .zip(&checked_projects)
+        .map(|(loaded, (selection, _))| {
+            let layout = &loaded.project.index.layout;
+            layout
+                .source_modules
                 .iter()
-                .map(|file| file.path.as_str()),
-        )
-        .filter(|path| is_checked(project, &selection, path))
-        .count();
-    if let Some(coverage_path) = check_options.coverage_path {
-        let report_time = read_modification_time(&current_directory.join(coverage_path));
-        let newest_file = loaded.files.iter().max_by_key(|file| file.modified);
-        if let Some(file) = newest_file.filter(|file| file.modified > report_time) {
+                .map(|module| module.file.path.as_str())
+                .chain(layout.test_files.iter().map(|file| file.path.as_str()))
+                .filter(|path| is_checked(&loaded.project, selection, path))
+                .count()
+        })
+        .sum();
+    if !check_options.coverage_paths.is_empty() {
+        let report_time = check_options
+            .coverage_paths
+            .iter()
+            .map(|path| read_modification_time(&current_directory.join(path)))
+            .min()
+            .unwrap_or_default();
+        let newest = loaded_projects
+            .iter()
+            .zip(&path_displays)
+            .flat_map(|(loaded, paths)| loaded.files.iter().map(move |file| (file, paths)))
+            .max_by_key(|(file, _)| file.modified);
+        if let Some((file, paths)) = newest.filter(|(file, _)| file.modified > report_time) {
             let _ = status.write_warning(format_args!(
                 "The source file `{}` is newer than the coverage report, so the coverage can be out of date.",
                 paths.display(&file.path)
             ));
         }
     }
+    let violation_count: usize = violations.iter().map(Vec::len).sum();
     let error_count = violations
         .iter()
+        .flatten()
         .filter(|violation| violation.severity == Severity::Error)
         .count();
     let file_noun = if file_count == 1 { "file" } else { "files" };
@@ -519,9 +294,13 @@ where
         ),
     );
     if check_options.format == ViolationFormat::Text {
-        let _ = status.write_violation_summary(error_count, violations.len() - error_count);
+        let _ = status.write_violation_summary(error_count, violation_count - error_count);
     }
-    let _ = loaded.cache.save();
+    drop(groups);
+    drop(violations);
+    for loaded in &mut loaded_projects {
+        let _ = loaded.cache.save();
+    }
     Ok(error_count > 0)
 }
 
@@ -532,7 +311,7 @@ pub struct DiffOptions<'o> {
     /// The files and directories whose modules the output contains, relative to the
     /// current directory. An empty list selects the whole project.
     pub paths: &'o [PathBuf],
-    /// The path to a coverage.py JSON report for the new revision.
+    /// The path to a coverage report for the new revision.
     pub coverage_path: Option<&'o Path>,
     /// The output format.
     pub format: DiffFormat,
@@ -560,35 +339,6 @@ pub struct DiffOutcome {
     /// Whether the new revision has a rule violation with the severity error that the
     /// old revision does not have.
     pub has_introduced_error: bool,
-}
-
-/// The two loaded revisions and their poster changes.
-pub struct LoadedDiff {
-    /// The loaded revisions.
-    pub revisions: LoadedRevisions,
-    /// The poster changes.
-    pub diff: ProjectDiff,
-    /// The selection for the paths after `--`.
-    pub selection: CheckSelection,
-}
-
-impl LoadedDiff {
-    /// Returns the inputs for the markdown and the JSON output.
-    pub fn create_document<'d>(
-        &'d self,
-        range: &'d RevisionRange,
-        added_posters: &'d HashMap<NewModuleId, String>,
-    ) -> DiffDocument<'d> {
-        DiffDocument {
-            range,
-            old_commit: &self.revisions.old_commit,
-            new_commit: self.revisions.new_commit.as_deref(),
-            old: &self.revisions.old.project.index,
-            new: &self.revisions.new.project.index,
-            diff: &self.diff,
-            added_posters,
-        }
-    }
 }
 
 /// Loads the two revisions and compares the modules in `paths`, for `presmod diff`.
@@ -739,10 +489,14 @@ pub fn run_explain<W: Write>(
                     code: code.to_owned(),
                 }
             })?;
-            let project_level: Option<RuleLevel> = load_settings(current_directory)
-                .ok()
-                .map(|settings| settings.lint.project_level(rule));
-            let _ = write_rule_explanation(&mut text, rule, project_level);
+            let project =
+                load_settings(current_directory)
+                    .ok()
+                    .map(|settings| ProjectRuleSetting {
+                        language: settings.language,
+                        level: settings.lint.project_level(rule),
+                    });
+            let _ = write_rule_explanation(&mut text, rule, project);
         }
     }
     output
@@ -752,8 +506,27 @@ pub fn run_explain<W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::project::testing::{DEMO_FILES, write_project_directory};
+    //! Shows how the commands load projects, print posters and explain rules.
+    use super::{
+        CheckOptions, DiffFormat, DiffOptions, DiffOutcome, PosterFormat, ViolationFormat,
+        load_diff, print_diff, print_poster, resolve_module, run_check, run_explain,
+    };
+    use crate::cache::RenderedKind;
+    use crate::command_error::CommandError;
+    use crate::diff::RevisionOptions;
+    use crate::git::RevisionRange;
+    use crate::git_testing::{create_repository, write_files};
+    use crate::html::PageTheme;
+    use crate::poster_output::render_poster;
+    use crate::project_loading::LoadOptions;
+    use crate::project_loading::load_project;
+    use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::terminal::StatusWriter;
+    use anstream::AutoStream;
+    use anstream::ColorChoice;
+    use std::fs;
+    use std::path::Path;
+    use std::path::PathBuf;
 
     /// Returns the options that load the project in `directory` with the cache.
     fn cached_options(directory: &Path) -> LoadOptions<'_> {
@@ -764,34 +537,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_project_hash_covers_paths_sizes_times_and_settings() {
-        let file = ProjectFile {
-            path: "a.py".to_owned(),
-            size: 1,
-            modified: 2,
-        };
-        let hash = hash_project_files(std::slice::from_ref(&file), 0);
-        let changed_files = [
-            ProjectFile {
-                path: "b.py".to_owned(),
-                ..file.clone()
-            },
-            ProjectFile {
-                size: 3,
-                ..file.clone()
-            },
-            ProjectFile {
-                modified: 3,
-                ..file.clone()
-            },
-        ];
-        for changed in changed_files {
-            assert_ne!(hash_project_files(&[changed], 0), hash);
-        }
-        assert_ne!(hash_project_files(&[file], 1), hash);
-    }
-
+    /// A file edit that keeps the size and modified time reuses the cached poster.
     #[test]
     fn a_file_change_with_the_same_size_and_time_keeps_the_cached_poster() {
         let directory = write_project_directory(DEMO_FILES);
@@ -817,6 +563,7 @@ mod tests {
         assert_eq!(first, second);
     }
 
+    /// An HTML poster is printed as an `article` fragment.
     #[test]
     fn html_posters_are_fragments() {
         let directory = write_project_directory(DEMO_FILES);
@@ -832,6 +579,7 @@ mod tests {
         assert!(html.starts_with("<article class=\"poster\">"), "{html}");
     }
 
+    /// Standard input with a path outside the project is rejected with an outside-project error.
     #[test]
     fn standard_input_must_have_a_path_in_the_project() {
         let directory = write_project_directory(DEMO_FILES);
@@ -846,6 +594,7 @@ mod tests {
         );
     }
 
+    /// The `explain` command accepts lowercase rule codes and rejects unknown codes.
     #[test]
     fn explanations_accept_lowercase_codes() {
         let directory = write_project_directory(DEMO_FILES);
@@ -857,5 +606,198 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, CommandError::UnknownRule { .. }), "{error}");
+    }
+
+    /// Runs `presmod check` with `check_options` in `directory` and returns the result, the output and the status lines.
+    fn run_check_in(
+        directory: &Path,
+        check_options: CheckOptions<'_>,
+    ) -> (Result<bool, CommandError>, String, String) {
+        let mut output = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: false,
+        };
+        let result = run_check(
+            &mut output,
+            &mut status,
+            cached_options(directory),
+            check_options,
+            false,
+        );
+        (
+            result,
+            String::from_utf8(output.into_inner()).unwrap(),
+            String::from_utf8(status.stream.into_inner()).unwrap(),
+        )
+    }
+
+    /// The text format of `run_check` writes one line for each violation, and the result states that an error exists.
+    #[test]
+    fn the_text_format_lists_the_violations() {
+        let directory = write_project_directory(DEMO_FILES);
+        let check_options = CheckOptions {
+            paths: &[],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (result, output, status) = run_check_in(directory.path(), check_options);
+        assert!(result.unwrap());
+        assert!(output.contains("PM"), "{output}");
+        assert!(!output.starts_with('['), "{output}");
+        assert!(status.contains("Checked"), "{status}");
+    }
+
+    /// The JSON format of `run_check` writes a JSON list and no violation summary.
+    #[test]
+    fn the_json_format_writes_a_list() {
+        let directory = write_project_directory(DEMO_FILES);
+        let check_options = CheckOptions {
+            paths: &[],
+            format: ViolationFormat::Json,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (result, output, status) = run_check_in(directory.path(), check_options);
+        assert!(result.unwrap());
+        let violations: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert!(violations.as_array().is_some_and(|list| !list.is_empty()));
+        assert!(status.contains("Checked"), "{status}");
+    }
+
+    /// The paths in `CheckOptions` limit the check to the files at those paths, and a path outside the project is an error.
+    #[test]
+    fn the_check_options_select_the_paths_to_check() {
+        let directory = write_project_directory(DEMO_FILES);
+        let paths = [PathBuf::from("src/demo/tokens.py")];
+        let check_options = CheckOptions {
+            paths: &paths,
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, output, status) = run_check_in(directory.path(), check_options);
+        assert!(
+            output.lines().all(|line| line.contains("tokens")),
+            "{output}"
+        );
+        assert!(status.contains("1 file in"), "{status}");
+        let outside_paths = [PathBuf::from("../outside.py")];
+        let check_options = CheckOptions {
+            paths: &outside_paths,
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (result, _, _) = run_check_in(directory.path(), check_options);
+        assert!(matches!(result, Err(CommandError::OutsideProject { .. })));
+    }
+
+    /// Returns a repository with `DEMO_FILES` in a commit, and with `tokens.py` changed in the working tree.
+    fn create_changed_repository(tokens_text: &str) -> tempfile::TempDir {
+        let directory = create_repository(DEMO_FILES);
+        write_files(directory.path(), &[("src/demo/tokens.py", tokens_text)]);
+        directory
+    }
+
+    /// Returns the options for `presmod diff` from `HEAD` to the working tree in `directory`.
+    fn diff_options<'o>(
+        directory: &'o Path,
+        range: &'o RevisionRange,
+        format: DiffFormat,
+    ) -> DiffOptions<'o> {
+        DiffOptions {
+            revisions: RevisionOptions {
+                current_directory: directory,
+                uses_cache: false,
+                range,
+                override_file: None,
+            },
+            paths: &[],
+            coverage_path: None,
+            format,
+            context: Some(1),
+        }
+    }
+
+    /// `print_diff` returns a `DiffOutcome` that states a poster change and a rule error that the working tree introduces.
+    #[test]
+    fn a_diff_outcome_states_the_poster_change_and_the_introduced_error() {
+        let range = RevisionRange::parse(None);
+        let unchanged = create_repository(DEMO_FILES);
+        let options = diff_options(unchanged.path(), &range, DiffFormat::Markdown);
+        let outcome = print_diff(&mut Vec::new(), options).unwrap();
+        assert_eq!(
+            outcome,
+            DiffOutcome {
+                has_poster_change: false,
+                has_introduced_error: false,
+            }
+        );
+        let reworded = DEMO_FILES[2].1.replace("Splits", "Breaks");
+        let changed = create_changed_repository(&reworded);
+        let options = diff_options(changed.path(), &range, DiffFormat::Markdown);
+        let mut output = Vec::new();
+        let outcome = print_diff(&mut output, options).unwrap();
+        assert_eq!(
+            outcome,
+            DiffOutcome {
+                has_poster_change: true,
+                has_introduced_error: false,
+            }
+        );
+        assert!(String::from_utf8(output).unwrap().contains("Breaks"));
+        let without_all = DEMO_FILES[2].1.replace("__all__ = [\"tokenize\"]\n\n", "");
+        let broken = create_changed_repository(&without_all);
+        let options = diff_options(broken.path(), &range, DiffFormat::Markdown);
+        let outcome = print_diff(&mut Vec::new(), options).unwrap();
+        assert!(outcome.has_introduced_error);
+    }
+
+    /// Each `DiffFormat` writes the changes in its own form.
+    #[test]
+    fn each_diff_format_writes_its_own_form() {
+        let range = RevisionRange::parse(None);
+        let reworded = DEMO_FILES[2].1.replace("Splits", "Breaks");
+        let directory = create_changed_repository(&reworded);
+        let write_diff = |format| {
+            let mut output = Vec::new();
+            print_diff(&mut output, diff_options(directory.path(), &range, format)).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let markdown = write_diff(DiffFormat::Markdown);
+        assert!(markdown.contains("Breaks"), "{markdown}");
+        assert!(!markdown.starts_with('{'), "{markdown}");
+        let json = write_diff(DiffFormat::Json);
+        let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(document.is_object(), "{json}");
+        let html = write_diff(DiffFormat::Html);
+        assert!(html.contains("<ins>Breaks</ins>"), "{html}");
+    }
+
+    /// `load_diff` returns the changes for the modules at the given paths, and a path outside the project is an error.
+    #[test]
+    fn load_diff_selects_the_modules_at_the_paths() {
+        let range = RevisionRange::parse(None);
+        let reworded = DEMO_FILES[2].1.replace("Splits", "Breaks");
+        let directory = create_changed_repository(&reworded);
+        let revisions = || RevisionOptions {
+            current_directory: directory.path(),
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        };
+        let loaded = load_diff(revisions(), &[], None).unwrap();
+        assert_eq!(loaded.diff.modules.len(), 1);
+        let paths = [PathBuf::from("src/demo/parse.py")];
+        let loaded = load_diff(revisions(), &paths, None).unwrap();
+        assert!(loaded.diff.modules.is_empty());
+        let outside_paths = [PathBuf::from("../outside.py")];
+        let error = load_diff(revisions(), &outside_paths, None).err().unwrap();
+        assert!(
+            matches!(error, CommandError::OutsideProject { .. }),
+            "{error}"
+        );
     }
 }

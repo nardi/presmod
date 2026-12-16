@@ -1,5 +1,6 @@
-//! Runs the `presmod` binary on the projects in `tests/fixtures` and compares the output
-//! with the files in `tests/snapshots`.
+//! Runs the `presmod` binary on the projects in `tests/fixtures` and in the `examples`
+//! directory of the repository, and compares the output with the files in
+//! `tests/snapshots`.
 //!
 //! Each test copies its fixture to a temporary directory, so that the cache files and the
 //! changed files do not appear in the repository. Set `PRESMOD_UPDATE_SNAPSHOTS=1` to
@@ -72,6 +73,17 @@ fn copy_fixture(name: &str) -> TempDir {
     let directory = tempfile::tempdir().unwrap();
     copy_directory(
         &find_crate_path(&format!("tests/fixtures/{name}")),
+        directory.path(),
+    );
+    directory
+}
+
+/// Copies the example project for `language` in the `examples` directory of the repository
+/// to a new temporary directory.
+fn copy_example(language: &str) -> TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    copy_directory(
+        &find_crate_path(&format!("../../examples/{language}")),
         directory.path(),
     );
     directory
@@ -158,6 +170,180 @@ fn sibling_posters_match_the_snapshots() {
         assert!(output.status.success(), "{}", read_stderr(&output));
         assert_snapshot(&format!("sibling/{module}.md"), &read_stdout(&output));
     }
+}
+
+#[test]
+fn rust_posters_and_violations_match_the_snapshots() {
+    let directory = copy_fixture("rust");
+    for module in ["shapes", "shapes.geometry"] {
+        let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(&format!("rust/{module}.md"), &read_stdout(&output));
+    }
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("rust/check.txt", &read_stdout(&output));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--coverage", "coverage.json"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_snapshot("rust/check-coverage.txt", &read_stdout(&output));
+}
+
+/// Copies the Python fixture `rules` and the Rust fixture `rust` into one directory, and
+/// adds a `presmod` table to `pyproject.toml` if `python_table` is true.
+fn copy_mixed_fixture(python_table: bool) -> TempDir {
+    let directory = copy_fixture("rules");
+    copy_directory(&find_crate_path("tests/fixtures/rust"), directory.path());
+    if python_table {
+        let mut project_file = fs::OpenOptions::new()
+            .append(true)
+            .open(directory.path().join("pyproject.toml"))
+            .unwrap();
+        writeln!(project_file, "\n[tool.presmod]").unwrap();
+    }
+    directory
+}
+
+/// Returns the text of a snapshot file.
+fn read_snapshot(name: &str) -> String {
+    fs::read_to_string(find_crate_path(&format!("tests/snapshots/{name}"))).unwrap()
+}
+
+#[test]
+fn check_lints_each_language_with_a_settings_table() {
+    let python_lines = read_snapshot("rules/check.txt");
+    let rust_lines = read_snapshot("rust/check.txt");
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), format!("{python_lines}{rust_lines}"));
+    let summary = read_stderr(&output);
+    assert!(summary.contains("Checked 14 files in"), "{summary}");
+    assert!(
+        summary.contains("Found 5 errors and 9 warnings."),
+        "{summary}"
+    );
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--output-format", "json"],
+    );
+    let violations: serde_json::Value = serde_json::from_str(&read_stdout(&output)).unwrap();
+    let line_count = python_lines.lines().count() + rust_lines.lines().count();
+    assert_eq!(violations.as_array().unwrap().len(), line_count);
+    assert_eq!(violations[0]["path"], "src/shop/catalog.py");
+    assert_eq!(violations[line_count - 1]["path"], "src/sloppy.rs");
+}
+
+#[test]
+fn check_without_a_python_table_lints_only_rust() {
+    let directory = copy_mixed_fixture(false);
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rust/check.txt"));
+}
+
+#[test]
+fn the_language_option_selects_one_language() {
+    let directory = copy_mixed_fixture(true);
+    for (language, snapshot) in [("python", "rules/check.txt"), ("rust", "rust/check.txt")] {
+        let output = run_presmod(
+            directory.path(),
+            &["-q", "--no-cache", "check", "--language", language],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(read_stdout(&output), read_snapshot(snapshot));
+    }
+    let output = run_presmod(directory.path(), &["check", "--language", "c"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("[possible values: python, rust]"));
+}
+
+#[test]
+fn the_language_option_reads_a_project_file_without_a_table() {
+    let directory = copy_mixed_fixture(false);
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "--language", "python"],
+    );
+    assert_eq!(read_stdout(&output), read_snapshot("rules/check.txt"));
+    fs::remove_file(directory.path().join("Cargo.toml")).unwrap();
+    let output = run_presmod(directory.path(), &["check", "--language", "rust"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(read_stderr(&output).contains("No `Cargo.toml` is in"));
+}
+
+#[test]
+fn check_paths_and_the_exit_status_apply_to_each_language() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["-q", "--no-cache", "check", "src/shop"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rules/check.txt"));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "src/shop/catalog.py"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "--no-cache", "check", "src/sloppy.rs"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(read_stdout(&output), read_snapshot("rust/check.txt"));
+}
+
+#[test]
+fn coverage_reports_for_each_language_are_merged() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(
+        directory.path(),
+        &[
+            "-q",
+            "--no-cache",
+            "check",
+            "--coverage",
+            "coverage.json",
+            "--coverage",
+            "coverage.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        read_stdout(&output),
+        format!(
+            "{}{}",
+            read_snapshot("rules/check.txt"),
+            read_snapshot("rust/check-coverage.txt")
+        )
+    );
+}
+
+#[test]
+fn each_language_has_its_own_cache_directory() {
+    let directory = copy_mixed_fixture(true);
+    let first = run_presmod(directory.path(), &["-q", "check"]);
+    let second = run_presmod(directory.path(), &["-q", "check"]);
+    assert_eq!(read_stdout(&first), read_stdout(&second));
+    for language in ["python", "rust"] {
+        let version = directory.path().join(".presmod_cache").join(language);
+        assert!(version.is_dir(), "{}", version.display());
+    }
+    let single = copy_fixture("rust");
+    run_presmod(single.path(), &["-q", "check"]);
+    assert!(!single.path().join(".presmod_cache/rust").exists());
+}
+
+#[test]
+fn a_command_for_one_language_rejects_two_settings_tables() {
+    let directory = copy_mixed_fixture(true);
+    let output = run_presmod(directory.path(), &["show", "--print", "shop"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        read_stderr(&output).contains("Only `presmod check` reads more than one language."),
+        "{}",
+        read_stderr(&output)
+    );
 }
 
 #[test]
@@ -448,6 +634,9 @@ fn run_git(directory: &Path, arguments: &[&str]) {
             "-c",
             "core.hooksPath=/dev/null",
         ])
+        // Git for Windows converts line ends by default. A converted patch target would
+        // differ from the committed file in every line.
+        .args(["-c", "core.autocrlf=false"])
         .args(arguments)
         .output()
         .unwrap();
@@ -632,9 +821,90 @@ fn diff_limits_the_output_to_the_given_paths() {
     assert!(markdown.starts_with(start), "{markdown}");
 }
 
+/// Creates a repository with the example project for `language` in a commit, and the
+/// change in `examples/<language>-separator.patch` in the working tree.
+fn create_example_repository(language: &str) -> TempDir {
+    let directory = copy_example(language);
+    run_git(directory.path(), &["init", "-q", "-b", "main"]);
+    run_git(directory.path(), &["add", "-A"]);
+    run_git(directory.path(), &["commit", "-q", "-m", "Add the example"]);
+    let patch = find_crate_path(&format!("../../examples/{language}-separator.patch"));
+    run_git(directory.path(), &["apply", patch.to_str().unwrap()]);
+    directory
+}
+
+/// The example projects give the output in the README. The README copies the output from
+/// these snapshots.
+#[test]
+fn example_projects_match_the_snapshots() {
+    let examples = [
+        ("python", "src/demo/tokens.py", "demo.tokens"),
+        ("rust", "src/tokens.rs", "demo::tokens"),
+    ];
+    for (language, source_file, module_path) in examples {
+        let directory = copy_example(language);
+        let output = run_presmod(directory.path(), &["--no-cache", "-q", "check"]);
+        assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/check.txt"),
+            &read_stdout(&output),
+        );
+        let arguments = ["--no-cache", "check", "--output-format", "json", "--quiet"];
+        let output = run_presmod(directory.path(), &arguments);
+        assert_snapshot(
+            &format!("examples/{language}/check.json"),
+            &read_stdout(&output),
+        );
+        let output = run_presmod(
+            directory.path(),
+            &["--no-cache", "show", "--print", module_path],
+        );
+        assert!(output.status.success(), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/demo.tokens.md"),
+            &read_stdout(&output),
+        );
+        let directory = create_example_repository(language);
+        let output = run_presmod(directory.path(), &["diff", "--print", "--", source_file]);
+        assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
+        assert_snapshot(
+            &format!("examples/{language}/diff.md"),
+            &read_stdout(&output),
+        );
+    }
+}
+
+/// The README contains the example source files, the example output in the snapshots
+/// and the rule table, so that a change to one of them fails until the README is updated.
+#[test]
+fn readme_contains_the_examples_and_the_rule_table() {
+    let readme = fs::read_to_string(find_crate_path("README.md")).unwrap();
+    let mut included_paths = vec![
+        "../../examples/python/src/demo/tokens.py".to_owned(),
+        "../../examples/python/src/demo/test_tokens.py".to_owned(),
+        "../../examples/rust/src/tokens.rs".to_owned(),
+        "tests/snapshots/explain.md".to_owned(),
+        "tests/snapshots/examples/python/check.json".to_owned(),
+    ];
+    // The README shows the JSON output for Python only, because its fields are the same
+    // in each language.
+    for language in ["python", "rust"] {
+        for name in ["check.txt", "demo.tokens.md", "diff.md"] {
+            included_paths.push(format!("tests/snapshots/examples/{language}/{name}"));
+        }
+    }
+    for path in included_paths {
+        let text = fs::read_to_string(find_crate_path(&path)).unwrap();
+        assert!(
+            readme.contains(text.trim_end()),
+            "The README does not contain `{path}`."
+        );
+    }
+}
+
 #[test]
 fn diff_marks_the_changes_on_the_poster() {
-    let directory = create_fixture_repository("separator");
+    let directory = create_example_repository("python");
     let output = run_presmod(directory.path(), &["diff", "--context", "all"]);
     assert_eq!(output.status.code(), Some(0), "{}", read_stderr(&output));
     assert_snapshot("diff/separator.md", &read_stdout(&output));

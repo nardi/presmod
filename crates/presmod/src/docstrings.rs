@@ -223,10 +223,17 @@ pub fn create_summary(docstring: &Docstring<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how docstrings are read, cleaned, split into paragraphs and checked for sentences.
+    use super::{
+        Docstring, StringKind, collapse_whitespace, create_summary, is_one_sentence,
+        read_body_docstring, read_docstring, string_statement, write_cleaned_docstring,
+        write_collapsed_whitespace,
+    };
+    use crate::language::Language;
+    use crate::sources::SourceFile;
 
     fn module_docstring(source: &str) -> (SourceFile, Option<(String, u16, u32, StringKind)>) {
-        let file = SourceFile::parse("a.py".to_owned(), source.to_owned());
+        let file = SourceFile::parse(Language::Python, "a.py".to_owned(), source.to_owned());
         let docstring = read_body_docstring(&file, file.statements()).map(|docstring| {
             (
                 docstring.text.to_owned(),
@@ -238,6 +245,7 @@ mod tests {
         (file, docstring)
     }
 
+    /// A docstring holds the text between the quotes, and a raw docstring keeps its backslashes.
     #[test]
     fn a_docstring_is_a_slice_without_the_quotes() {
         let (_, docstring) = module_docstring("\n\"\"\"  Summary.\n\n    Details.\n    \"\"\"\n");
@@ -257,6 +265,7 @@ mod tests {
         );
     }
 
+    /// A blank or missing docstring gives `None`, and only the first string literal counts.
     #[test]
     fn empty_and_missing_docstrings_are_none() {
         assert_eq!(module_docstring("\"\"\"  \"\"\"").1, None);
@@ -266,9 +275,11 @@ mod tests {
         assert_eq!(module_docstring("\"a\" \"b\"").1.unwrap().0, "a");
     }
 
+    /// Cleaning a docstring removes the common indentation from its lines.
     #[test]
     fn cleaning_removes_the_common_indentation() {
         let file = SourceFile::parse(
+            Language::Python,
             "a.py".to_owned(),
             "def f():\n    \"\"\"Title.\n\n    Text\n      indented.\r\n    \"\"\"\n".to_owned(),
         );
@@ -286,6 +297,7 @@ mod tests {
         assert_eq!(output, "Text\n  indented.");
     }
 
+    /// The first paragraph ends at the first blank line, and its summary joins the lines with spaces.
     #[test]
     fn the_first_paragraph_ends_at_a_blank_line() {
         let docstring = Docstring {
@@ -307,6 +319,7 @@ mod tests {
         assert_eq!(single.split_first_paragraph(), ("Only.", None));
     }
 
+    /// `is_one_sentence` reads `e.g.` as a sentence break, but ignores periods inside code spans.
     #[test]
     fn sentences_end_at_punctuation_before_whitespace() {
         assert!(is_one_sentence("Words become tokens."));
@@ -319,8 +332,60 @@ mod tests {
         assert!(!is_one_sentence("Open `code. span."));
     }
 
+    /// `collapse_whitespace` replaces each run of white space with one space and trims the ends.
     #[test]
     fn whitespace_collapses_to_single_spaces() {
         assert_eq!(collapse_whitespace(" a \n  b\tc "), "a b c");
+    }
+
+    /// A string statement contains a string literal, and the literal of an implicit concatenation is its first part.
+    #[test]
+    fn string_statements_contain_their_first_literal() {
+        let file = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "\"a\" \"b\"\nx = 1\n42\n'c'\n".to_owned(),
+        );
+        let statements = file.statements();
+        let literal_value = |position: usize| {
+            string_statement(&statements[position]).map(|literal| literal.value.to_string())
+        };
+        assert_eq!(literal_value(0), Some("a".to_owned()));
+        assert_eq!(literal_value(1), None);
+        assert_eq!(literal_value(2), None);
+        assert_eq!(literal_value(3), Some("c".to_owned()));
+    }
+
+    /// A docstring has the text between the quotes of its literal, and a literal with only whitespace has no docstring.
+    #[test]
+    fn literals_with_only_whitespace_have_no_docstring() {
+        let file = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "'''  \n  Text.  '''\n\"   \"\nr\"raw\"\n".to_owned(),
+        );
+        let statements = file.statements();
+        let read = |position: usize| {
+            let literal = string_statement(&statements[position]).unwrap();
+            read_docstring(&file, literal)
+        };
+        let text = read(0).unwrap();
+        assert_eq!(text.text, "Text.");
+        assert_eq!(text.line, 2);
+        assert_eq!(text.kind, StringKind::Regular);
+        assert_eq!(read(1), None);
+        let raw = read(2).unwrap();
+        assert_eq!(raw.text, "raw");
+        assert_eq!(raw.kind, StringKind::Raw);
+    }
+
+    /// Collapsing whitespace appends each word to the output, with one space between the words.
+    #[test]
+    fn collapsed_whitespace_is_appended_to_the_output() {
+        let mut output = String::from("Start: ");
+        write_collapsed_whitespace("  a \n b\t", &mut output);
+        assert_eq!(output, "Start: a b");
+        write_collapsed_whitespace(" \n ", &mut output);
+        assert_eq!(output, "Start: a b");
     }
 }

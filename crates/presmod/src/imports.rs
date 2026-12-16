@@ -1,17 +1,13 @@
-//! Contains `collect_imports`, which reads the import statements in a file, and
-//! `ImportGraph` and `order_by_dependencies`, which create the storyline from the imports
-//! and remove dependencies in import cycles.
+//! Contains `ImportSummary`, one name that an import statement binds, and `ImportGraph`
+//! and `order_by_dependencies`, which create the storyline from the imports and remove
+//! dependencies in import cycles.
 //!
 //! The storyline needs only the imports, so it is created from the file summaries and
-//! does not need the syntax trees.
+//! does not need the syntax trees. The frontends create the summaries.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use ruff_python_ast::{Expr, Stmt};
-use ruff_text_size::Ranged;
 use serde::{Deserialize, Serialize};
-
-use crate::sources::SourceFile;
 
 /// The place of an import statement in its file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,174 +71,6 @@ pub struct ImportSummary {
     pub used_by_interface: bool,
     /// The line of the import statement, counted from 1.
     pub line: u32,
-}
-
-/// The base for relative imports in a file.
-#[derive(Clone, Copy)]
-pub enum RelativeImportBase<'p> {
-    /// The file is a source module in the package with this dotted path.
-    Package(&'p str),
-    /// The file is a test file. Its relative imports refer to files outside the package.
-    TestFile,
-}
-
-/// Returns the absolute module path for an import with `level` leading dots.
-fn resolve_relative_module(
-    base: RelativeImportBase<'_>,
-    level: u32,
-    module: Option<&str>,
-) -> String {
-    if level == 0 {
-        return module.unwrap_or_default().to_owned();
-    }
-    let RelativeImportBase::Package(package) = base else {
-        // A relative import in a test file keeps its dots, so it resolves to no module.
-        let mut path = ".".repeat(level as usize);
-        path.push_str(module.unwrap_or_default());
-        return path;
-    };
-    let mut parts: Vec<&str> = package.split('.').collect();
-    parts.truncate(parts.len().saturating_sub(level as usize - 1));
-    let mut path = parts.join(".");
-    if let Some(module) = module {
-        if !path.is_empty() {
-            path.push('.');
-        }
-        path.push_str(module);
-    }
-    path
-}
-
-/// Returns whether an `if` test is `TYPE_CHECKING` or an attribute named `TYPE_CHECKING`.
-fn is_type_checking_test(test: &Expr) -> bool {
-    match test {
-        Expr::Name(name) => name.id.as_str() == "TYPE_CHECKING",
-        Expr::Attribute(attribute) => attribute.attr.as_str() == "TYPE_CHECKING",
-        _ => false,
-    }
-}
-
-/// Returns the import bindings in a file, in source order.
-pub fn collect_imports(source: &SourceFile, base: RelativeImportBase<'_>) -> Vec<ImportSummary> {
-    let mut imports = Vec::new();
-    collect_body_imports(
-        source,
-        base,
-        source.statements(),
-        ImportLocation::ModuleLevel,
-        &mut imports,
-    );
-    imports
-}
-
-/// Adds the imports in one body, and in the bodies nested in it, to `imports`.
-fn collect_body_imports(
-    source: &SourceFile,
-    base: RelativeImportBase<'_>,
-    body: &[Stmt],
-    location: ImportLocation,
-    imports: &mut Vec<ImportSummary>,
-) {
-    let nested_location = |inner: ImportLocation| match location {
-        ImportLocation::ModuleLevel => inner,
-        _ => location,
-    };
-    for statement in body {
-        let line = source.line_number(statement.range().start());
-        let mut push = |binding| {
-            imports.push(ImportSummary {
-                binding,
-                location,
-                used_by_interface: false,
-                line,
-            });
-        };
-        match statement {
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    let module = alias.name.as_str().to_owned();
-                    let (bound_name, bound_module) = match &alias.asname {
-                        Some(asname) => (asname.as_str().to_owned(), module.clone()),
-                        None => {
-                            let first = module.split('.').next().unwrap_or_default().to_owned();
-                            (first.clone(), first)
-                        }
-                    };
-                    push(ImportBinding::Module {
-                        module,
-                        bound_name,
-                        bound_module,
-                    });
-                }
-            }
-            Stmt::ImportFrom(import) => {
-                let module = resolve_relative_module(
-                    base,
-                    import.level,
-                    import.module.as_ref().map(|module| module.as_str()),
-                );
-                for alias in &import.names {
-                    let name = alias.name.as_str();
-                    if name == "*" {
-                        push(ImportBinding::Star {
-                            module: module.clone(),
-                        });
-                        continue;
-                    }
-                    let bound_name = alias.asname.as_ref().map_or(name, |asname| asname.as_str());
-                    push(ImportBinding::Name {
-                        module: module.clone(),
-                        name: name.to_owned(),
-                        bound_name: bound_name.to_owned(),
-                    });
-                }
-            }
-            Stmt::FunctionDef(function) => {
-                collect_body_imports(
-                    source,
-                    base,
-                    &function.body,
-                    ImportLocation::Function,
-                    imports,
-                );
-            }
-            Stmt::ClassDef(class) => {
-                collect_body_imports(source, base, &class.body, location, imports)
-            }
-            Stmt::If(if_statement) => {
-                let body_location = if is_type_checking_test(&if_statement.test) {
-                    nested_location(ImportLocation::TypeChecking)
-                } else {
-                    location
-                };
-                collect_body_imports(source, base, &if_statement.body, body_location, imports);
-                for clause in &if_statement.elif_else_clauses {
-                    collect_body_imports(source, base, &clause.body, location, imports);
-                }
-            }
-            Stmt::Try(try_statement) => {
-                collect_body_imports(source, base, &try_statement.body, location, imports);
-                for handler in &try_statement.handlers {
-                    let ruff_python_ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_body_imports(source, base, &handler.body, location, imports);
-                }
-                collect_body_imports(source, base, &try_statement.orelse, location, imports);
-                collect_body_imports(source, base, &try_statement.finalbody, location, imports);
-            }
-            Stmt::With(with_statement) => {
-                collect_body_imports(source, base, &with_statement.body, location, imports)
-            }
-            Stmt::For(for_statement) => {
-                collect_body_imports(source, base, &for_statement.body, location, imports);
-                collect_body_imports(source, base, &for_statement.orelse, location, imports);
-            }
-            Stmt::While(while_statement) => {
-                collect_body_imports(source, base, &while_statement.body, location, imports);
-                collect_body_imports(source, base, &while_statement.orelse, location, imports);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Marks each import whose bound name is in `__all__` or in `declaration_names`.
@@ -467,12 +295,12 @@ fn find_strongly_connected_components(successors: &[Vec<usize>]) -> Vec<Vec<usiz
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn imports(source: &str, base: RelativeImportBase<'_>) -> Vec<ImportSummary> {
-        let file = SourceFile::parse("a.py".to_owned(), source.to_owned());
-        collect_imports(&file, base)
-    }
+    //! Shows how imports are bound, located, and ordered by their dependencies.
+    use super::{
+        ImportBinding, ImportGraph, ImportLocation, ImportSummary, OrderedUnit, UnitImport,
+        mark_interface_imports, order_by_dependencies,
+    };
+    use std::collections::HashSet;
 
     fn unit_import(
         dependent: usize,
@@ -488,147 +316,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn import_statements_bind_names() {
-        let found = imports(
-            "import a.b\nimport a.b as c\nfrom . import d\nfrom ..e import f as g\nfrom h import *\n",
-            RelativeImportBase::Package("demo.sub"),
-        );
-        let bindings: Vec<ImportBinding> = found.into_iter().map(|import| import.binding).collect();
-        assert_eq!(
-            bindings,
-            [
-                ImportBinding::Module {
-                    module: "a.b".to_owned(),
-                    bound_name: "a".to_owned(),
-                    bound_module: "a".to_owned()
-                },
-                ImportBinding::Module {
-                    module: "a.b".to_owned(),
-                    bound_name: "c".to_owned(),
-                    bound_module: "a.b".to_owned()
-                },
-                ImportBinding::Name {
-                    module: "demo.sub".to_owned(),
-                    name: "d".to_owned(),
-                    bound_name: "d".to_owned()
-                },
-                ImportBinding::Name {
-                    module: "demo.e".to_owned(),
-                    name: "f".to_owned(),
-                    bound_name: "g".to_owned()
-                },
-                ImportBinding::Star {
-                    module: "h".to_owned()
-                },
-            ]
-        );
-        assert_eq!(bindings[4].bound_name(), None);
-        assert_eq!(
-            resolve_relative_module(RelativeImportBase::Package("demo"), 3, Some("x")),
-            "x"
-        );
-        assert_eq!(
-            resolve_relative_module(RelativeImportBase::Package("demo"), 2, None),
-            ""
-        );
+    /// Returns an import of `name` from `module` at `location`.
+    fn name_import(name: &str, location: ImportLocation) -> ImportSummary {
+        ImportSummary {
+            binding: ImportBinding::Name {
+                module: "m".to_owned(),
+                name: name.to_owned(),
+                bound_name: name.to_owned(),
+            },
+            location,
+            used_by_interface: false,
+            line: 1,
+        }
     }
 
-    #[test]
-    fn relative_imports_in_test_files_keep_their_dots() {
-        let found = imports("from ...conftest import X\n", RelativeImportBase::TestFile);
-        assert_eq!(
-            found[0].binding,
-            ImportBinding::Name {
-                module: "...conftest".to_owned(),
-                name: "X".to_owned(),
-                bound_name: "X".to_owned()
-            }
-        );
-    }
-
-    #[test]
-    fn import_locations_follow_the_blocks() {
-        let found = imports(
-            "\
-import typing
-if typing.TYPE_CHECKING:
-    import a
-    def f():
-        import f_inner
-elif x:
-    import b
-else:
-    import c
-try:
-    import d
-except ImportError:
-    import e
-else:
-    import f
-finally:
-    import g
-with x:
-    import h
-for i in x:
-    import i
-else:
-    import j
-while x:
-    import k
-else:
-    import l
-class C:
-    import m
-    def method(self):
-        import n
-if TYPE_CHECKING:
-    if x:
-        import o
-def g():
-    if TYPE_CHECKING:
-        import p
-x = 1
-",
-            RelativeImportBase::Package("demo"),
-        );
-        let locations: Vec<(&str, ImportLocation)> = found
-            .iter()
-            .map(|import| (import.binding.bound_name().unwrap(), import.location))
-            .collect();
-        use ImportLocation::*;
-        assert_eq!(
-            locations,
-            [
-                ("typing", ModuleLevel),
-                ("a", TypeChecking),
-                ("f_inner", Function),
-                ("b", ModuleLevel),
-                ("c", ModuleLevel),
-                ("d", ModuleLevel),
-                ("e", ModuleLevel),
-                ("f", ModuleLevel),
-                ("g", ModuleLevel),
-                ("h", ModuleLevel),
-                ("i", ModuleLevel),
-                ("j", ModuleLevel),
-                ("k", ModuleLevel),
-                ("l", ModuleLevel),
-                ("m", ModuleLevel),
-                ("n", Function),
-                ("o", TypeChecking),
-                ("p", Function),
-            ]
-        );
-        assert_eq!(found[1].line, 3);
-    }
-
+    /// The imports that the interface uses are marked, and the other imports are not.
     #[test]
     fn interface_imports_are_marked() {
-        let mut found = imports(
-            "from a import b, c, d\nfrom e import *\ndef f():\n    from g import b\n",
-            RelativeImportBase::Package("demo"),
-        );
+        let mut found = vec![
+            name_import("b", ImportLocation::ModuleLevel),
+            name_import("c", ImportLocation::ModuleLevel),
+            name_import("d", ImportLocation::ModuleLevel),
+            ImportSummary {
+                binding: ImportBinding::Star {
+                    module: "e".to_owned(),
+                },
+                location: ImportLocation::ModuleLevel,
+                used_by_interface: false,
+                line: 2,
+            },
+            name_import("b", ImportLocation::Function),
+        ];
         let all_names = HashSet::from(["b"]);
         let declaration_names = HashSet::from(["c".to_owned()]);
         mark_interface_imports(&mut found, &all_names, &declaration_names);
@@ -639,6 +357,7 @@ x = 1
         assert_eq!(used, [true, true, false, true, false]);
     }
 
+    /// A unit comes after the units that it imports.
     #[test]
     fn dependencies_come_before_dependents() {
         // `parse` imports `tokens`, and `evaluate` imports `parse`.
@@ -661,6 +380,7 @@ x = 1
         );
     }
 
+    /// Units without dependencies between them are ordered by name.
     #[test]
     fn independent_units_are_in_name_order() {
         let graph = ImportGraph::new(3, []);
@@ -675,6 +395,7 @@ x = 1
         );
     }
 
+    /// An import that the interface does not use is removed first, which breaks a cycle.
     #[test]
     fn the_first_step_removes_imports_that_the_interface_does_not_use() {
         // `_profile` (0) imports `_context` (1) only for methods, and `_context` imports
@@ -690,6 +411,7 @@ x = 1
         assert_eq!(order, [OrderedUnit::Single(0), OrderedUnit::Single(1)]);
     }
 
+    /// Type checking imports are removed when the remaining imports still form a cycle.
     #[test]
     fn the_second_step_removes_type_checking_imports() {
         let graph = ImportGraph::new(
@@ -704,6 +426,7 @@ x = 1
         assert_eq!(order, [OrderedUnit::Single(1), OrderedUnit::Single(0)]);
     }
 
+    /// A cycle that remains is placed as one unit in the order.
     #[test]
     fn a_remaining_cycle_takes_one_position() {
         let graph = ImportGraph::new(

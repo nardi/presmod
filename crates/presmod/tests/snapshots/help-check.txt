@@ -7,7 +7,8 @@ Arguments:
 
 Options:
       --output-format <OUTPUT_FORMAT>  The output format [default: text] [possible values: text, json]
-      --coverage <PATH>                A coverage.py JSON report, which enables `PM015`
+      --coverage <PATH>                A coverage report, which enables `PM015`: a coverage.py JSON report for Python, or the output of `cargo llvm-cov --json` for Rust. A project with more than one language needs one report for each language, so the option can repeat
+      --language <LANGUAGE>            Checks only the files of one language. The default is each language with a `presmod` settings table in the project root [possible values: python, rust]
       --stdin-filename <PATH>          Reads the content for the file at PATH from standard input and checks only that file
       --color <COLOR>                  Controls the use of color in the output [default: auto] [possible values: auto, always, never]
   -q, --quiet                          Turns off the status lines

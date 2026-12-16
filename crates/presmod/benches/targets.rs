@@ -1,11 +1,13 @@
-//! Measures `presmod check` and `presmod show --print` on a generated project and fails
-//! when a command is slower than its target.
+//! Measures `presmod check` and `presmod show --print` on a generated Python project and on
+//! a generated Rust crate, and fails when a command is slower than its target.
 //!
-//! The generated project has the size of a typical package. It contains a top-level
+//! The generated Python project has the size of a typical package. It contains a top-level
 //! package with 7 subpackages, 63 private modules and one test file for each module, so
-//! 134 Python files with about 800 kB of code. Each measurement runs the release binary
-//! with a warm cache and takes the median time over several runs, so that one slow run
-//! does not fail the benchmark.
+//! 134 Python files with about 800 kB of code. The generated Rust crate has 7 subpackages
+//! with 63 public modules. It contains 71 Rust files with about 530 kB of code, and the
+//! tests of each module are at the end of its file. Each measurement runs the release
+//! binary with a warm cache and takes the median time over several runs, so that one slow
+//! run does not fail the benchmark.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -214,6 +216,208 @@ fn write_project(root: &Path) {
     fs::write(package.join("__init__.py"), top_imports).unwrap();
 }
 
+/// Appends `line` and a newline to `source`.
+fn push_line(source: &mut String, line: &str) {
+    source.push_str(line);
+    source.push('\n');
+}
+
+/// Returns the source of `lib.rs` for the generated Rust crate.
+fn create_rust_lib_source() -> String {
+    let mut source = String::from(
+        "//! A generated crate for the benchmark.\n//!\n//! It contains one module for each part of the computation.\n\n",
+    );
+    for subpackage in 0..SUBPACKAGE_COUNT {
+        push_line(
+            &mut source,
+            &format!("pub mod {};", create_subpackage_name(subpackage)),
+        );
+    }
+    source
+}
+
+/// Returns the source of the module file `part_N.rs` for one subpackage.
+fn create_rust_part_source(subpackage: usize) -> String {
+    let mut source = format!(
+        "//! Part {subpackage} of the computation.\n//!\n//! Each module in this part contains one step of the computation.\n\n"
+    );
+    for module in 0..MODULE_COUNT {
+        push_line(
+            &mut source,
+            &format!("pub mod {};", create_module_name(module)),
+        );
+    }
+    source
+}
+
+/// Appends one public function to `source`.
+///
+/// The last function of a module after the first calls the function that the previous module
+/// defines, so that the import is used.
+fn push_rust_function(source: &mut String, module: usize, function: usize) {
+    let name = format!("compute_{module}_{function}");
+    if module > 0 && function + 1 == FUNCTION_COUNT {
+        push_line(
+            source,
+            "/// Adds one to each value that the previous step computes.",
+        );
+        push_line(
+            source,
+            &format!("pub fn {name}(values: &[f64]) -> Vec<f64> {{"),
+        );
+        push_line(
+            source,
+            &format!(
+                "    compute_{}_0(values).iter().map(|value| value + 1.0).collect()",
+                module - 1
+            ),
+        );
+        push_line(source, "}");
+        return;
+    }
+    push_line(source, "/// Scales each value and adds its position.");
+    push_line(
+        source,
+        &format!("pub fn {name}(values: &[f64]) -> Vec<f64> {{"),
+    );
+    push_line(source, &format!("    let scale = {function}.0;"));
+    push_line(
+        source,
+        "    let mut result = Vec::with_capacity(values.len());",
+    );
+    push_line(
+        source,
+        "    for (index, value) in values.iter().enumerate() {",
+    );
+    push_line(source, "        let position = index as f64;");
+    push_line(source, "        if *value < 0.0 {");
+    push_line(
+        source,
+        "            result.push(-*value * scale + position);",
+    );
+    push_line(source, "        } else if *value == 0.0 {");
+    push_line(source, "            result.push(position);");
+    push_line(source, "        } else {");
+    push_line(
+        source,
+        "            result.push(*value * scale + position);",
+    );
+    push_line(source, "        }");
+    push_line(source, "    }");
+    push_line(source, "    result");
+    push_line(source, "}");
+}
+
+/// Appends the test chapter for one public function to `source`.
+fn push_rust_test_chapter(source: &mut String, module: usize, function: usize) {
+    let name = format!("compute_{module}_{function}");
+    push_line(source, "");
+    push_line(source, &format!("    /// Tests for `{name}`."));
+    push_line(source, &format!("    mod {name}_tests {{"));
+    push_line(source, "        use super::*;");
+    push_line(source, "");
+    push_line(
+        source,
+        "        /// The result has the length of the input.",
+    );
+    push_line(source, "        #[test]");
+    push_line(source, "        fn keeps_length() {");
+    push_line(
+        source,
+        &format!("            assert_eq!({name}(&[-1.0, 0.0, 2.0]).len(), 3);"),
+    );
+    push_line(source, "        }");
+    push_line(source, "");
+    push_line(source, "        /// An empty input gives an empty result.");
+    push_line(source, "        #[test]");
+    push_line(source, "        fn handles_empty_input() {");
+    push_line(
+        source,
+        &format!("            assert!({name}(&[]).is_empty());"),
+    );
+    push_line(source, "        }");
+    push_line(source, "    }");
+}
+
+/// Returns the source of one Rust module file.
+///
+/// Each module after the first imports a function from the previous module.
+fn create_rust_module_source(subpackage: usize, module: usize) -> String {
+    let mut source = String::new();
+    push_line(
+        &mut source,
+        &format!("//! Computations for step {module} in part {subpackage}."),
+    );
+    push_line(&mut source, "//!");
+    push_line(
+        &mut source,
+        "//! The functions in this module transform a slice of numbers. Each function returns a",
+    );
+    push_line(
+        &mut source,
+        "//! new vector and does not change its argument.",
+    );
+    push_line(&mut source, "");
+    if module > 0 {
+        push_line(
+            &mut source,
+            &format!(
+                "use crate::{}::{}::compute_{}_0;",
+                create_subpackage_name(subpackage),
+                create_module_name(module - 1),
+                module - 1
+            ),
+        );
+        push_line(&mut source, "");
+    }
+    for function in 0..FUNCTION_COUNT {
+        push_rust_function(&mut source, module, function);
+        push_line(&mut source, "");
+    }
+    push_line(&mut source, "#[cfg(test)]");
+    push_line(&mut source, "mod tests {");
+    push_line(
+        &mut source,
+        &format!("    //! Tests for the functions in `module_{module}`."),
+    );
+    push_line(&mut source, "");
+    push_line(&mut source, "    use super::*;");
+    for function in 0..FUNCTION_COUNT {
+        push_rust_test_chapter(&mut source, module, function);
+    }
+    push_line(&mut source, "}");
+    source
+}
+
+/// Writes the generated Rust crate to `root`.
+fn write_rust_project(root: &Path) {
+    let source_directory = root.join("src");
+    fs::create_dir_all(&source_directory).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"bench\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(source_directory.join("lib.rs"), create_rust_lib_source()).unwrap();
+    for subpackage in 0..SUBPACKAGE_COUNT {
+        let subpackage_name = create_subpackage_name(subpackage);
+        let directory = source_directory.join(&subpackage_name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            source_directory.join(format!("{subpackage_name}.rs")),
+            create_rust_part_source(subpackage),
+        )
+        .unwrap();
+        for module in 0..MODULE_COUNT {
+            fs::write(
+                directory.join(format!("{}.rs", create_module_name(module))),
+                create_rust_module_source(subpackage, module),
+            )
+            .unwrap();
+        }
+    }
+}
+
 /// Runs `presmod` with `arguments` in `root` and returns the time that the run took.
 fn measure_run(root: &Path, arguments: &[&str]) -> Duration {
     let start = Instant::now();
@@ -256,17 +460,34 @@ fn report_result(command: &str, median: Duration, target: Duration) -> bool {
     met
 }
 
-fn main() -> ExitCode {
-    let directory = tempfile::tempdir().unwrap();
-    write_project(directory.path());
-    let check_median = measure_median(directory.path(), &["check", "--quiet"]);
-    let show_median = measure_median(
-        directory.path(),
-        &["show", "--print", "--quiet", "bench.part_3._module_4"],
+/// Measures `presmod check` and `presmod show --print` on the project in `root` and returns
+/// whether both targets are met.
+///
+/// The results are labeled with `language`.
+fn measure_project(language: &str, root: &Path, module_path: &str) -> bool {
+    let check_median = measure_median(root, &["check", "--quiet"]);
+    let show_median = measure_median(root, &["show", "--print", "--quiet", module_path]);
+    let check_met = report_result(
+        &format!("{language} presmod check"),
+        check_median,
+        CHECK_TARGET,
     );
-    let check_met = report_result("presmod check", check_median, CHECK_TARGET);
-    let show_met = report_result("presmod show --print", show_median, SHOW_TARGET);
-    if check_met && show_met {
+    let show_met = report_result(
+        &format!("{language} presmod show --print"),
+        show_median,
+        SHOW_TARGET,
+    );
+    check_met && show_met
+}
+
+fn main() -> ExitCode {
+    let python_directory = tempfile::tempdir().unwrap();
+    write_project(python_directory.path());
+    let rust_directory = tempfile::tempdir().unwrap();
+    write_rust_project(rust_directory.path());
+    let python_met = measure_project("Python", python_directory.path(), "bench.part_3._module_4");
+    let rust_met = measure_project("Rust", rust_directory.path(), "bench.part_3.module_4");
+    if python_met && rust_met {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -7,9 +7,61 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+/** The language ids of the source files that `presmod` reads, as VS Code names them. */
+export type SourceLanguage = "python" | "rust";
+
+/** A language that `presmod` reads, with the names and files that belong to it. */
+interface SourceLanguageProfile {
+  /** The VS Code language id. */
+  id: SourceLanguage;
+  /** The language name in messages. */
+  name: string;
+  /** The extension of the source files. */
+  extension: string;
+  /** The file that marks a project root. */
+  projectFileName: string;
+}
+
+/** The languages that `presmod` reads. */
+const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
+  { id: "python", name: "Python", extension: ".py", projectFileName: "pyproject.toml" },
+  { id: "rust", name: "Rust", extension: ".rs", projectFileName: "Cargo.toml" },
+];
+
+/** The language ids of the source files that `presmod` reads. */
+export const SOURCE_LANGUAGE_IDS: SourceLanguage[] = SOURCE_LANGUAGES.map((language) => language.id);
+
+/** The names of the languages that `presmod` reads, as alternatives, such as "Python or Rust". */
+export const SOURCE_LANGUAGE_NAMES = formatAlternatives(SOURCE_LANGUAGES.map((language) => language.name));
+
+/** Returns `names` as a list of alternatives, with "or" before the last name. */
+export function formatAlternatives(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
+/** Returns whether `languageId` is the language id of a source file. */
+export function isSourceLanguage(languageId: string): boolean {
+  return SOURCE_LANGUAGES.some((language) => language.id === languageId);
+}
+
+/** Returns the language of the source file `filePath` from its extension, or `undefined`. */
+export function findSourceLanguage(filePath: string): SourceLanguage | undefined {
+  return SOURCE_LANGUAGES.find((language) => filePath.endsWith(language.extension))?.id;
+}
+
+/** Returns whether `filePath` has the extension of a source file. */
+export function isSourceFile(filePath: string): boolean {
+  return findSourceLanguage(filePath) !== undefined;
+}
+
+/** Returns whether `filePath` is a file with the settings of a project. */
+export function isProjectFile(filePath: string): boolean {
+  return SOURCE_LANGUAGES.some((language) => language.projectFileName === path.basename(filePath));
+}
+
 /**
- * Returns the nearest directory that contains `pyproject.toml`, starting at the directory
- * of `filePath`, or `undefined` when no such directory exists.
+ * Returns the nearest directory that contains the project file for a language, starting at
+ * the directory of `filePath`, or `undefined` when no such directory exists.
  *
  * `presmod` searches for the project root in the same way, so the extension runs each
  * command in this directory and reads the paths in the output relative to it.
@@ -17,7 +69,7 @@ import * as path from "node:path";
 export function findProjectRoot(filePath: string, isFile: (candidate: string) => boolean = isExistingFile): string | undefined {
   let directory = path.dirname(filePath);
   for (;;) {
-    if (isFile(path.join(directory, "pyproject.toml"))) {
+    if (SOURCE_LANGUAGES.some((language) => isFile(path.join(directory, language.projectFileName)))) {
       return directory;
     }
     const parent = path.dirname(directory);

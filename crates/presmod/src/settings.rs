@@ -1,5 +1,6 @@
 //! Contains `Settings` and `load_settings`, which reads the `[tool.presmod]` table in
-//! `pyproject.toml`, and `LintScope`, which matches the `include` and `exclude` patterns.
+//! `pyproject.toml` or the `[package.metadata.presmod]` table in `Cargo.toml`, and
+//! `LintScope`, which matches the `include` and `exclude` patterns.
 //!
 //! The settings are read once for each command. All other modules receive them as a
 //! reference, so this module is the only place that knows the table layout.
@@ -12,17 +13,18 @@ use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::checks::{RuleLevel, Severity};
+use crate::language::{Language, LanguageError, detect_language, detect_languages};
 use crate::rules::Rule;
+use crate::rules::{RuleLevel, Severity};
 
-/// The name of the project file that contains the settings.
-pub const PROJECT_FILE_NAME: &str = "pyproject.toml";
-
-/// The settings for one project, from `pyproject.toml`.
+/// The settings for one project, from `pyproject.toml` or `Cargo.toml`.
 pub struct Settings {
-    /// The directory that contains `pyproject.toml`.
+    /// The language of the project.
+    pub language: Language,
+    /// The directory that contains the project file.
     pub project_root: PathBuf,
-    /// The value of `name` in the `[project]` table, if the table has one.
+    /// The value of `name` in the `[project]` table of `pyproject.toml`, or in the
+    /// `[package]` table of `Cargo.toml`, if the table has one.
     pub project_name: Option<String>,
     /// The name of the top-level package, if `package` is set.
     pub package: Option<String>,
@@ -32,7 +34,7 @@ pub struct Settings {
     pub cache_dir: PathBuf,
     /// The settings for `presmod check`.
     pub lint: LintSettings,
-    /// A hash of `pyproject.toml`, which is an input for the cached posters.
+    /// A hash of the project file, which is an input for the cached posters.
     pub fingerprint: u64,
 }
 
@@ -85,11 +87,20 @@ impl LintScope {
 /// An error in the settings, which stops the command.
 #[derive(Debug)]
 pub enum SettingsError {
-    /// No directory from the start directory upward contains `pyproject.toml`.
+    /// No directory from the start directory upward contains a project file.
     ProjectNotFound { start: PathBuf },
-    /// `pyproject.toml` cannot be read.
+    /// A directory contains more than one project file, and the files do not show which
+    /// language `presmod` reads.
+    AmbiguousLanguage { directory: PathBuf },
+    /// A directory contains a `presmod` settings table for more than one language, and
+    /// the command reads one language.
+    MultipleLanguages { directory: PathBuf },
+    /// `--language` names a language whose project file is in no directory from the
+    /// current directory upward.
+    LanguageNotFound { language: Language, start: PathBuf },
+    /// The project file cannot be read.
     Unreadable { path: PathBuf, message: String },
-    /// `pyproject.toml` is not valid TOML, or the table has a wrong value.
+    /// The project file is not valid TOML, or the table has a wrong value.
     Invalid { path: PathBuf, message: String },
     /// A rule table contains a key that is not a rule code.
     UnknownRule { code: String },
@@ -104,12 +115,46 @@ pub enum SettingsError {
     },
 }
 
+/// Returns one text for each language, created by `describe`, as a list with "or"
+/// before the last text.
+fn list_alternatives(describe: impl Fn(Language) -> String) -> String {
+    let texts = Language::ALL.map(describe);
+    let (last, others) = texts
+        .split_last()
+        .expect("More than one language is supported.");
+    format!("{} or {last}", others.join(", "))
+}
+
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ProjectNotFound { start } => write!(
                 formatter,
-                "No `{PROJECT_FILE_NAME}` is in `{}` or a parent directory.",
+                "No project file ({}) is in `{}` or a parent directory.",
+                list_alternatives(|language| format!("`{}`", language.project_file_name())),
+                start.display()
+            ),
+            Self::AmbiguousLanguage { directory } => write!(
+                formatter,
+                "`{}` contains more than one project file. Add a `presmod` table to at \
+                 least one of them: {}.",
+                directory.display(),
+                list_alternatives(|language| format!(
+                    "`{}` in `{}`",
+                    language.settings_table_name(),
+                    language.project_file_name()
+                ))
+            ),
+            Self::MultipleLanguages { directory } => write!(
+                formatter,
+                "`{}` contains a `presmod` settings table for more than one language. Only \
+                 `presmod check` reads more than one language.",
+                directory.display()
+            ),
+            Self::LanguageNotFound { language, start } => write!(
+                formatter,
+                "No `{}` is in `{}` or a parent directory.",
+                language.project_file_name(),
                 start.display()
             ),
             Self::Unreadable { path, message } => {
@@ -142,30 +187,7 @@ impl fmt::Display for SettingsError {
     }
 }
 
-/// The parts of `pyproject.toml` that `presmod` reads.
-#[derive(Deserialize)]
-struct ProjectFile {
-    /// The `[project]` table.
-    project: Option<ProjectTable>,
-    /// The `[tool]` table.
-    tool: Option<ToolTable>,
-}
-
-/// The `[project]` table.
-#[derive(Deserialize)]
-struct ProjectTable {
-    /// The distribution name.
-    name: Option<String>,
-}
-
-/// The `[tool]` table.
-#[derive(Deserialize)]
-struct ToolTable {
-    /// The `[tool.presmod]` table.
-    presmod: Option<PresmodTable>,
-}
-
-/// The `[tool.presmod]` table.
+/// The table with the `presmod` settings, which has the same keys in each language.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct PresmodTable {
@@ -215,33 +237,66 @@ impl LevelName {
 
 /// Finds the project root from `start` upward and reads the settings.
 pub fn load_settings(start: &Path) -> Result<Settings, SettingsError> {
-    let project_root = find_project_root(start)?;
-    let text = read_project_file(&project_root)?;
-    parse_settings(project_root, &text)
+    let (project_root, language) = find_project(start)?;
+    load_language_settings(project_root, language)
 }
 
-/// Returns the text of `pyproject.toml` in `project_root`.
-pub fn read_project_file(project_root: &Path) -> Result<String, SettingsError> {
-    let path = project_root.join(PROJECT_FILE_NAME);
+/// Reads the settings of `language` from its project file in `project_root`.
+pub fn load_language_settings(
+    project_root: PathBuf,
+    language: Language,
+) -> Result<Settings, SettingsError> {
+    let text = read_project_file(&project_root, language)?;
+    parse_language_settings(language, project_root, &text)
+}
+
+/// Returns the text of the project file of `language` in `project_root`.
+pub fn read_project_file(project_root: &Path, language: Language) -> Result<String, SettingsError> {
+    let path = project_root.join(language.project_file_name());
     std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
         path: path.clone(),
         message: error.to_string(),
     })
 }
 
-/// Returns the `[tool.presmod.lint]` table in the text of `pyproject.toml`, or `None`
-/// if the text has no such table or is not valid TOML.
-pub fn read_lint_table(text: &str) -> Option<toml::Value> {
+/// Returns the `lint` table in the text of a project file, or `None` if the text has no
+/// such table or is not valid TOML.
+pub fn read_lint_table(language: Language, text: &str) -> Option<toml::Value> {
     let table: toml::Table = text.parse().ok()?;
-    table.get("tool")?.get("presmod")?.get("lint").cloned()
+    read_presmod_value(language, &table)?.get("lint").cloned()
 }
 
-/// Returns the first directory from `start` upward that contains `pyproject.toml`.
-pub fn find_project_root(start: &Path) -> Result<PathBuf, SettingsError> {
+/// Returns the table with the `presmod` settings in a parsed project file.
+fn read_presmod_value(language: Language, table: &toml::Table) -> Option<&toml::Value> {
+    match language {
+        Language::Python => table.get("tool")?.get("presmod"),
+        Language::Rust => ["package", "workspace"]
+            .iter()
+            .find_map(|section| table.get(*section)?.get("metadata")?.get("presmod")),
+    }
+}
+
+/// Returns the first directory from `start` upward that contains a project file, with
+/// the language that the project file sets.
+///
+/// The directory must have the settings of one language only. `presmod check` reads all
+/// languages and uses `find_project_languages` instead.
+pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> {
     let mut directory = Some(start);
     while let Some(candidate) = directory {
-        if candidate.join(PROJECT_FILE_NAME).is_file() {
-            return Ok(candidate.to_path_buf());
+        match detect_language(candidate) {
+            Ok(Some(language)) => return Ok((candidate.to_path_buf(), language)),
+            Ok(None) => {}
+            Err(LanguageError::Ambiguous) => {
+                return Err(SettingsError::AmbiguousLanguage {
+                    directory: candidate.to_path_buf(),
+                });
+            }
+            Err(LanguageError::Multiple) => {
+                return Err(SettingsError::MultipleLanguages {
+                    directory: candidate.to_path_buf(),
+                });
+            }
         }
         directory = candidate.parent();
     }
@@ -250,21 +305,90 @@ pub fn find_project_root(start: &Path) -> Result<PathBuf, SettingsError> {
     })
 }
 
+/// Returns the first directory from `start` upward that contains a project file, with
+/// every language that the directory sets.
+///
+/// With `requested`, the directory is the first one with the project file of that
+/// language, and the list contains only that language. The project files of the other
+/// languages do not matter then, so this also reads a directory that `detect_languages`
+/// calls ambiguous.
+pub fn find_project_languages(
+    start: &Path,
+    requested: Option<Language>,
+) -> Result<(PathBuf, Vec<Language>), SettingsError> {
+    let mut directory = Some(start);
+    while let Some(candidate) = directory {
+        if let Some(language) = requested {
+            if candidate.join(language.project_file_name()).is_file() {
+                return Ok((candidate.to_path_buf(), vec![language]));
+            }
+        } else {
+            match detect_languages(candidate) {
+                Ok(languages) if languages.is_empty() => {}
+                Ok(languages) => return Ok((candidate.to_path_buf(), languages)),
+                Err(_) => {
+                    return Err(SettingsError::AmbiguousLanguage {
+                        directory: candidate.to_path_buf(),
+                    });
+                }
+            }
+        }
+        directory = candidate.parent();
+    }
+    Err(match requested {
+        Some(language) => SettingsError::LanguageNotFound {
+            language,
+            start: start.to_path_buf(),
+        },
+        None => SettingsError::ProjectNotFound {
+            start: start.to_path_buf(),
+        },
+    })
+}
+
+/// Returns the first directory from `start` upward that contains a project file.
+pub fn find_project_root(start: &Path) -> Result<PathBuf, SettingsError> {
+    find_project(start).map(|(project_root, _)| project_root)
+}
+
 /// Reads the settings from the text of `pyproject.toml` in `project_root`.
 pub fn parse_settings(project_root: PathBuf, text: &str) -> Result<Settings, SettingsError> {
-    let project_file: ProjectFile =
-        toml::from_str(text).map_err(|error| SettingsError::Invalid {
-            path: project_root.join(PROJECT_FILE_NAME),
-            message: error.message().to_owned(),
-        })?;
-    let table = project_file
-        .tool
-        .and_then(|tool| tool.presmod)
-        .unwrap_or_default();
-    let lint = create_lint_settings(table.lint.unwrap_or_default())?;
+    parse_language_settings(Language::Python, project_root, text)
+}
+
+/// Reads the settings from the text of the project file of `language` in `project_root`.
+pub fn parse_language_settings(
+    language: Language,
+    project_root: PathBuf,
+    text: &str,
+) -> Result<Settings, SettingsError> {
+    let invalid = |message: &str| SettingsError::Invalid {
+        path: project_root.join(language.project_file_name()),
+        message: message.to_owned(),
+    };
+    let file: toml::Table = text
+        .parse()
+        .map_err(|error: toml::de::Error| invalid(error.message()))?;
+    let name_table = match language {
+        Language::Python => file.get("project"),
+        Language::Rust => file.get("package"),
+    };
+    let project_name = name_table
+        .and_then(|table| table.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
+    let table: PresmodTable = match read_presmod_value(language, &file) {
+        Some(value) => value
+            .clone()
+            .try_into()
+            .map_err(|error: toml::de::Error| invalid(error.message()))?,
+        None => PresmodTable::default(),
+    };
+    let lint = create_lint_settings(language, table.lint.unwrap_or_default())?;
     let cache_dir = project_root.join(table.cache_dir.as_deref().unwrap_or(".presmod_cache"));
     Ok(Settings {
-        project_name: project_file.project.and_then(|project| project.name),
+        language,
+        project_name,
         package: table.package,
         test_root: table
             .test_root
@@ -277,8 +401,13 @@ pub fn parse_settings(project_root: PathBuf, text: &str) -> Result<Settings, Set
 }
 
 /// Compiles the scope and the rule levels in the `[tool.presmod.lint]` table.
-fn create_lint_settings(table: LintTable) -> Result<LintSettings, SettingsError> {
-    let include = table.include.unwrap_or_else(|| vec!["**/*.py".to_owned()]);
+fn create_lint_settings(
+    language: Language,
+    table: LintTable,
+) -> Result<LintSettings, SettingsError> {
+    let include = table
+        .include
+        .unwrap_or_else(|| vec![format!("**/*.{}", language.source_extension())]);
     let exclude = table.exclude.unwrap_or_default();
     let scope = LintScope {
         include: compile_patterns(&include)?,
@@ -382,20 +511,35 @@ impl LintSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how the project settings are parsed and checked.
+    use super::{
+        LintScope, LintSettings, RuleLevels, Settings, SettingsError, find_project,
+        find_project_languages, find_project_root, load_language_settings, load_settings,
+        parse_language_settings, parse_settings, read_lint_table, read_project_file,
+    };
+    use crate::language::Language;
+    use crate::rules::Rule;
+    use crate::rules::RuleLevel;
+    use crate::rules::Severity;
+    use std::path::Path;
+    use std::path::PathBuf;
 
     fn settings_from(text: &str) -> Result<Settings, SettingsError> {
         parse_settings(PathBuf::from("/project"), text)
     }
 
+    /// Settings without a `tool.presmod` table use the default values.
     #[test]
     fn defaults_apply_without_a_table() {
         let settings = settings_from("[project]\nname = \"demo\"\n").unwrap();
         assert_eq!(settings.project_name.as_deref(), Some("demo"));
         assert_eq!(settings.package, None);
         assert_eq!(settings.cache_dir, PathBuf::from("/project/.presmod_cache"));
-        assert!(settings.lint.scope.contains("src/demo/tokens.py"));
-        let levels = settings.lint.levels_for("src/demo/tokens.py").unwrap();
+        let lint: &LintSettings = &settings.lint;
+        let scope: &LintScope = &lint.scope;
+        assert!(scope.contains("src/demo/tokens.py"));
+        assert!(!scope.contains("src/demo/tokens.rs"));
+        let levels: RuleLevels = lint.levels_for("src/demo/tokens.py").unwrap();
         assert_eq!(
             levels.level(Rule::GeneratedTitle),
             RuleLevel::Reported(Severity::Warning)
@@ -404,8 +548,13 @@ mod tests {
             levels.level(Rule::MissingAll),
             RuleLevel::Reported(Severity::Error)
         );
+        assert_eq!(
+            lint.project_level(Rule::MissingAll),
+            RuleLevel::Reported(Severity::Error)
+        );
     }
 
+    /// The `tool.presmod` table sets the paths, the rule levels, and the per-path rule levels.
     #[test]
     fn the_table_sets_paths_and_levels() {
         let settings = settings_from(
@@ -434,7 +583,7 @@ PM012 = "off"
         assert!(!settings.lint.scope.contains("src/demo/_vendor/x/y.py"));
         assert!(settings.lint.scope.contains("src/demo/x.py"));
         let levels = settings.lint.levels_for("src/demo/_version.py").unwrap();
-        assert_eq!(levels.level(Rule::MissingTestFile), RuleLevel::Off);
+        assert_eq!(levels.level(Rule::MissingTestModule), RuleLevel::Off);
         assert_eq!(
             levels.level(Rule::GeneratedTitle),
             RuleLevel::Reported(Severity::Error)
@@ -442,11 +591,12 @@ PM012 = "off"
         assert_eq!(levels.level(Rule::UndemonstratedName), RuleLevel::Off);
         let legacy = settings.lint.levels_for("src/demo/legacy/a/b.py").unwrap();
         assert_eq!(
-            legacy.level(Rule::MissingModuleDocstring),
+            legacy.level(Rule::MissingModuleDocs),
             RuleLevel::Reported(Severity::Warning)
         );
     }
 
+    /// A `*` in a pattern does not match a path separator.
     #[test]
     fn a_star_does_not_match_a_separator() {
         let settings = settings_from("[tool.presmod.lint]\ninclude = [\"src/*.py\"]\n").unwrap();
@@ -454,6 +604,7 @@ PM012 = "off"
         assert!(!settings.lint.scope.contains("src/demo/a.py"));
     }
 
+    /// Per-path rules that set different levels for the same file are an error.
     #[test]
     fn conflicting_path_levels_are_an_error() {
         let settings = settings_from(
@@ -474,6 +625,7 @@ PM012 = "off"
         assert!(settings.lint.levels_for("tests/a.py").is_ok());
     }
 
+    /// Per-path rules that set the same level for the same file are not an error.
     #[test]
     fn equal_path_levels_are_not_an_error() {
         let settings = settings_from(
@@ -485,9 +637,10 @@ PM012 = "off"
         )
         .unwrap();
         let levels = settings.lint.levels_for("src/demo/a.py").unwrap();
-        assert_eq!(levels.level(Rule::MissingModuleDocstring), RuleLevel::Off);
+        assert_eq!(levels.level(Rule::MissingModuleDocs), RuleLevel::Off);
     }
 
+    /// Unknown rule codes, unknown keys, and invalid patterns are errors.
     #[test]
     fn wrong_values_are_errors() {
         let unknown_rule = settings_from("[tool.presmod.lint.rules]\nPM999 = \"off\"\n");
@@ -515,13 +668,14 @@ PM012 = "off"
         assert!(per_path.is_err());
     }
 
+    /// The project root is the first directory above the current one that has a project file.
     #[test]
     fn the_project_root_is_found_upward() {
         let directory = tempfile::tempdir().unwrap();
         let nested = directory.path().join("src/demo");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(
-            directory.path().join(PROJECT_FILE_NAME),
+            directory.path().join("pyproject.toml"),
             "[project]\nname = \"x\"\n",
         )
         .unwrap();
@@ -530,14 +684,130 @@ PM012 = "off"
         let missing = load_settings(Path::new("/")).err().unwrap();
         assert_eq!(
             missing.to_string(),
-            "No `pyproject.toml` is in `/` or a parent directory."
+            "No project file (`pyproject.toml` or `Cargo.toml`) is in `/` or a parent directory."
         );
     }
 
+    /// A directory with both project files and no settings table is an ambiguous project.
+    #[test]
+    fn two_project_files_without_a_settings_table_are_ambiguous() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "").unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        let error = find_project(directory.path()).unwrap_err();
+        assert!(matches!(error, SettingsError::AmbiguousLanguage { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml` or `[package.metadata.presmod]` in `Cargo.toml`.",
+                directory.path().display()
+            )
+        );
+        assert!(matches!(
+            find_project_root(directory.path()),
+            Err(SettingsError::AmbiguousLanguage { .. })
+        ));
+        assert!(matches!(
+            find_project_languages(directory.path(), None),
+            Err(SettingsError::AmbiguousLanguage { .. })
+        ));
+    }
+
+    /// A directory with a settings table for each language has more than one language, and only `find_project_languages` accepts it.
+    #[test]
+    fn two_settings_tables_in_one_directory_have_two_languages() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "[tool.presmod]\n").unwrap();
+        std::fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package.metadata.presmod]\n",
+        )
+        .unwrap();
+        let error = find_project(directory.path()).unwrap_err();
+        assert!(matches!(error, SettingsError::MultipleLanguages { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`{}` contains a `presmod` settings table for more than one language. Only `presmod check` reads more than one language.",
+                directory.path().display()
+            )
+        );
+        let nested = directory.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let (root, languages) = find_project_languages(&nested, None).unwrap();
+        assert_eq!(root, directory.path());
+        assert_eq!(languages, [Language::Python, Language::Rust]);
+    }
+
+    /// `load_language_settings` reads the project file of the given language, also when another project file is in the directory.
+    #[test]
+    fn load_language_settings_reads_the_project_file_of_the_language() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("pyproject.toml"),
+            "[project]\nname = \"py_name\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"rs_name\"\n",
+        )
+        .unwrap();
+        let load =
+            |language| load_language_settings(directory.path().to_path_buf(), language).unwrap();
+        assert_eq!(
+            load(Language::Python).project_name.as_deref(),
+            Some("py_name")
+        );
+        assert_eq!(
+            load(Language::Rust).project_name.as_deref(),
+            Some("rs_name")
+        );
+    }
+
+    /// A requested language selects the first directory with its project file, whatever the other project files contain.
+    #[test]
+    fn a_requested_language_selects_its_project_file() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "").unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        let (root, languages) =
+            find_project_languages(directory.path(), Some(Language::Rust)).unwrap();
+        assert_eq!(root, directory.path());
+        assert_eq!(languages, [Language::Rust]);
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("pyproject.toml"), "").unwrap();
+        let error = find_project_languages(other.path(), Some(Language::Rust)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "No `Cargo.toml` is in `{}` or a parent directory.",
+                other.path().display()
+            )
+        );
+        let missing = find_project_languages(Path::new("/"), None).unwrap_err();
+        assert!(matches!(missing, SettingsError::ProjectNotFound { .. }));
+    }
+
+    /// The project root from `find_project_root` is the directory of the project file.
+    #[test]
+    fn find_project_root_returns_the_project_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let nested = directory.path().join("src/demo");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            directory.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n",
+        )
+        .unwrap();
+        assert_eq!(find_project_root(&nested).unwrap(), directory.path());
+    }
+
+    /// A project file that is a directory or is not UTF-8 is an error.
     #[test]
     fn an_unreadable_project_file_is_an_error() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::create_dir(directory.path().join(PROJECT_FILE_NAME)).unwrap();
+        std::fs::create_dir(directory.path().join("pyproject.toml")).unwrap();
         std::fs::write(directory.path().join("x"), "").unwrap();
         // A directory named `pyproject.toml` is not a project file.
         assert!(matches!(
@@ -546,8 +816,56 @@ PM012 = "off"
         ));
         // A project file that is not UTF-8 cannot be read.
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join(PROJECT_FILE_NAME), [0xff]).unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), [0xff]).unwrap();
         let error = load_settings(directory.path()).err().unwrap();
         assert!(error.to_string().starts_with("Cannot read `"), "{error}");
+    }
+
+    /// The settings for a Rust project come from the `package.metadata.presmod` table and include Rust files.
+    #[test]
+    fn rust_settings_come_from_the_package_metadata_table() {
+        let text = "[package]\nname = \"demo\"\n\n[package.metadata.presmod]\npackage = \"demo\"\n";
+        let settings =
+            parse_language_settings(Language::Rust, PathBuf::from("/project"), text).unwrap();
+        assert_eq!(settings.language, Language::Rust);
+        assert_eq!(settings.project_name.as_deref(), Some("demo"));
+        assert_eq!(settings.package.as_deref(), Some("demo"));
+        assert!(settings.lint.scope.contains("src/lib.rs"));
+        assert!(!settings.lint.scope.contains("src/demo.py"));
+        let error = parse_language_settings(Language::Rust, PathBuf::from("/project"), "[package")
+            .err()
+            .unwrap();
+        let message = error.to_string();
+        assert!(message.contains("Cargo.toml"), "{message}");
+    }
+
+    /// `read_project_file` returns the text of the project file for a language, and an error when the file is missing.
+    #[test]
+    fn the_project_file_text_is_read_for_the_language() {
+        let directory = tempfile::tempdir().unwrap();
+        let text = "[package]\nname = \"demo\"\n";
+        std::fs::write(directory.path().join("Cargo.toml"), text).unwrap();
+        assert_eq!(
+            read_project_file(directory.path(), Language::Rust).unwrap(),
+            text
+        );
+        let error = read_project_file(directory.path(), Language::Python)
+            .err()
+            .unwrap();
+        assert!(matches!(error, SettingsError::Unreadable { .. }), "{error}");
+    }
+
+    /// `read_lint_table` returns the `lint` table in the settings of each language, and `None` when no table is present.
+    #[test]
+    fn the_lint_table_is_read_for_each_language() {
+        let python = "[tool.presmod.lint]\ninclude = [\"src/**\"]\n";
+        let table = read_lint_table(Language::Python, python).unwrap();
+        assert_eq!(table["include"][0].as_str(), Some("src/**"));
+        let rust = "[workspace.metadata.presmod.lint]\nexclude = [\"target/**\"]\n";
+        let table = read_lint_table(Language::Rust, rust).unwrap();
+        assert_eq!(table["exclude"][0].as_str(), Some("target/**"));
+        assert!(read_lint_table(Language::Python, "[project]\nname = \"demo\"\n").is_none());
+        assert!(read_lint_table(Language::Python, "[tool.presmod").is_none());
+        assert!(read_lint_table(Language::Rust, python).is_none());
     }
 }

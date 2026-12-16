@@ -1,6 +1,6 @@
 /**
  * Contains `loadPosterTokenColors`, which reads the active color theme from the theme
- * file in its extension and returns the colors for the poster code.
+ * file in its extension and returns the colors for the poster code in each language.
  */
 
 import * as fs from "node:fs";
@@ -14,6 +14,7 @@ import {
   readTokenColorCustomizations,
   type ThemeTokenColors,
 } from "./tokenColors.ts";
+import { SOURCE_LANGUAGE_IDS, type SourceLanguage } from "./projects.ts";
 
 /** A theme in the `contributes.themes` list in the manifest for an extension. */
 interface ThemeContribution {
@@ -65,20 +66,29 @@ function readThemeFile(file: string): ThemeTokenColors {
   return readThemeTokenColors(theme, (include) => readThemeFile(path.join(path.dirname(file), include)));
 }
 
+/** The values of the CSS variables for the poster code colors, for each language. */
+export type PosterTokenColors = Partial<Record<SourceLanguage, Record<string, string>>>;
+
 /**
- * Returns the value for each CSS variable for the poster code colors in the active color
+ * Returns the values of the CSS variables for the poster code colors in the active color
  * theme, or `undefined` when the theme file cannot be read. The rules in
  * `editor.tokenColorCustomizations` apply as well.
  */
-export function loadPosterTokenColors(): Record<string, string> | undefined {
+export function loadPosterTokenColors(): PosterTokenColors | undefined {
   const name = findActiveThemeName();
   const file = name === undefined ? undefined : findThemeFile(name);
   if (name === undefined || file === undefined) {
     return undefined;
   }
   try {
+    const theme = readThemeFile(file);
     const customizations = vscode.workspace.getConfiguration("editor").get("tokenColorCustomizations");
-    return createPosterTokenColors(readThemeFile(file), readTokenColorCustomizations(customizations, name));
+    const rules = readTokenColorCustomizations(customizations, name);
+    const colors: PosterTokenColors = {};
+    for (const language of SOURCE_LANGUAGE_IDS) {
+      colors[language] = createPosterTokenColors(theme, language, rules);
+    }
+    return colors;
   } catch {
     return undefined;
   }

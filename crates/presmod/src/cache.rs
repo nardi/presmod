@@ -6,7 +6,7 @@
 //! content of a blob never changes.
 //!
 //! The cache directory is `.presmod_cache/` next to `pyproject.toml`, unless the
-//! `cache-dir` setting changes it. As in the Ruff cache, it contains a `.gitignore` file
+//! `cache-dir` setting changes it. As in the Ruff cache, it contains a gitignore file
 //! with the pattern `*`, a `CACHEDIR.TAG` file and a subdirectory for each `presmod`
 //! version, so that two versions never read the entries of each other.
 //!
@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::index::FileSummary;
 use crate::layout::ProjectFile;
+use crate::summaries::FileSummary;
 
 /// The name of the file with the file summaries, in the version directory.
 const SUMMARIES_FILE_NAME: &str = "summaries.json";
@@ -286,8 +286,12 @@ fn write_table<E: Serialize>(path: &Path, table: &EntryTable<E>) -> io::Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::interface::AllNames;
+    //! Shows how the cache stores summaries and rendered output, and when it reuses them.
+    use super::{Cache, RenderedKind};
+    use crate::layout::ProjectFile;
+    use crate::summaries::AllNames;
+    use crate::summaries::FileSummary;
+    use std::fs;
 
     fn summary(text: &str) -> FileSummary {
         FileSummary {
@@ -296,6 +300,7 @@ mod tests {
             definitions: Vec::new(),
             imports: Vec::new(),
             tests: Vec::new(),
+            has_macro_items: false,
         }
     }
 
@@ -307,6 +312,7 @@ mod tests {
         }
     }
 
+    /// A file summary is found again only for the same file size, and unused summaries are dropped on save.
     #[test]
     fn summaries_persist_until_the_file_changes() {
         let directory = tempfile::tempdir().unwrap();
@@ -329,6 +335,7 @@ mod tests {
         cache.save().unwrap();
     }
 
+    /// A blob summary is found only for the same path and blob hash.
     #[test]
     fn blob_summaries_need_the_same_blob_and_path() {
         let directory = tempfile::tempdir().unwrap();
@@ -348,6 +355,7 @@ mod tests {
         cache.save().unwrap();
     }
 
+    /// A rendered output is found only for the same kind, name and input hash.
     #[test]
     fn rendered_posters_need_the_same_input_hash() {
         let directory = tempfile::tempdir().unwrap();
@@ -383,6 +391,7 @@ mod tests {
         );
     }
 
+    /// A disabled cache returns no stored summaries or rendered output.
     #[test]
     fn a_disabled_cache_stores_nothing() {
         let mut cache = Cache::disabled();
@@ -395,6 +404,7 @@ mod tests {
         cache.save().unwrap();
     }
 
+    /// Saving a cache at an unwritable path returns an error, and the cache finds no rendered output.
     #[test]
     fn an_unwritable_cache_is_skipped() {
         let directory = tempfile::tempdir().unwrap();

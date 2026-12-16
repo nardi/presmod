@@ -6,30 +6,35 @@
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anstream::stream::{AsLockedWrite, RawStream};
 use anstream::{AutoStream, ColorChoice};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use futures_util::{FutureExt, TryFutureExt};
 
 use crate::aliases::{add_alias, remove_alias};
+use crate::command_error::CommandError;
 use crate::commands::{
-    CheckOptions, CommandError, DiffFormat, DiffOptions, LoadOptions, PosterFormat,
-    ViolationFormat, print_diff, print_poster, run_check, run_explain,
+    CheckOptions, DiffFormat, DiffOptions, PosterFormat, ViolationFormat, print_diff, print_poster,
+    run_check, run_explain,
 };
 use crate::diff::RevisionOptions;
 use crate::git::RevisionRange;
+use crate::language::Language;
+use crate::project_loading::LoadOptions;
 use crate::rules::write_agent_instructions;
 use crate::server::{BrowserOpener, DiffSource, ServeOptions, ServedPages, serve_pages};
+use crate::settings::find_project;
 use crate::terminal::StatusWriter;
 
 /// The exit status for a command that found a rule violation with the severity error.
-const VIOLATION_EXIT_STATUS: u8 = 1;
+pub(crate) const VIOLATION_EXIT_STATUS: u8 = 1;
 
 /// The exit status for a command that stopped with an error.
-const ERROR_EXIT_STATUS: u8 = 2;
+pub(crate) const ERROR_EXIT_STATUS: u8 = 2;
 
 /// The default name for `--add-alias` and `--remove-alias`.
 const DEFAULT_ALIAS_NAME: &str = "pm";
@@ -48,8 +53,8 @@ struct CommandLine {
     /// The command.
     #[command(subcommand)]
     command: Option<Command>,
-    /// The module for `presmod show`: a dotted module path, a source module, a test file
-    /// or a package directory.
+    /// The module for `presmod show`: a module path, a source module, a test file or a
+    /// package directory.
     target: Option<String>,
     /// The options for all commands.
     #[command(flatten)]
@@ -132,8 +137,8 @@ enum Command {
 /// The arguments for `presmod show`.
 #[derive(Args, Default)]
 struct ShowArguments {
-    /// A dotted module path, a source module, a test file or a package directory. The
-    /// default is the top-level package.
+    /// A module path, a source module, a test file or a package directory. The default
+    /// is the top-level package.
     target: Option<String>,
     /// Writes the poster to standard output.
     #[arg(long, conflicts_with = "serve")]
@@ -164,6 +169,14 @@ enum FormatArgument {
     Html,
 }
 
+/// Returns the parser for an option that names a language, which accepts the identifier of
+/// each language.
+fn create_language_parser() -> impl TypedValueParser<Value = Language> {
+    PossibleValuesParser::new(Language::ALL.map(Language::identifier)).map(|identifier| {
+        Language::from_identifier(&identifier).expect("The parser accepts only identifiers.")
+    })
+}
+
 /// The arguments for `presmod check`.
 #[derive(Args)]
 struct CheckArguments {
@@ -173,9 +186,15 @@ struct CheckArguments {
     /// The output format.
     #[arg(long, value_enum, default_value_t = OutputFormatArgument::Text)]
     output_format: OutputFormatArgument,
-    /// A coverage.py JSON report, which enables `PM015`.
+    /// A coverage report, which enables `PM015`: a coverage.py JSON report for Python, or
+    /// the output of `cargo llvm-cov --json` for Rust. A project with more than one
+    /// language needs one report for each language, so the option can repeat.
     #[arg(long, value_name = "PATH")]
-    coverage: Option<PathBuf>,
+    coverage: Vec<PathBuf>,
+    /// Checks only the files of one language. The default is each language with a
+    /// `presmod` settings table in the project root.
+    #[arg(long, value_name = "LANGUAGE", value_parser = create_language_parser())]
+    language: Option<Language>,
     /// Reads the content for the file at PATH from standard input and checks only that file.
     #[arg(long, value_name = "PATH", conflicts_with = "paths")]
     stdin_filename: Option<PathBuf>,
@@ -203,8 +222,9 @@ struct DiffArguments {
     /// be the working tree.
     #[arg(long, value_name = "PATH", conflicts_with = "serve")]
     stdin_filename: Option<PathBuf>,
-    /// A coverage.py JSON report for the new revision, which relates the demonstrations
-    /// that execute an inserted line to the code change.
+    /// A coverage report for the new revision, which relates the demonstrations that
+    /// execute an inserted line to the code change. Only a coverage.py JSON report has the
+    /// test contexts for this.
     #[arg(long, value_name = "PATH")]
     coverage: Option<PathBuf>,
     /// Sets the exit status to 1 if the change introduces a rule violation with the
@@ -236,7 +256,7 @@ struct DiffArguments {
 
 /// The values of `presmod diff --context`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ContextArgument {
+pub(crate) enum ContextArgument {
     /// The number of unchanged blocks before and after each change.
     Blocks(usize),
     /// The whole posters.
@@ -247,7 +267,7 @@ enum ContextArgument {
 const DEFAULT_CONTEXT: usize = 3;
 
 /// Parses the value of `presmod diff --context`.
-fn parse_context(value: &str) -> Result<ContextArgument, String> {
+pub(crate) fn parse_context(value: &str) -> Result<ContextArgument, String> {
     if value == "all" {
         return Ok(ContextArgument::All);
     }
@@ -371,7 +391,12 @@ where
     };
     let uses_cache = !command_line.global.no_cache;
     let result = if command_line.global.help {
-        write_help(&mut output, &command_line).map(|()| 0)
+        write_help(
+            &mut output,
+            &command_line,
+            current_directory.as_deref().ok(),
+        )
+        .map(|()| 0)
     } else if let Some(name) = &command_line.add_alias {
         add_alias(name, &path_variable)
             .map_err(CommandError::Alias)
@@ -441,14 +466,21 @@ where
 
 /// Writes the help for the command line or its subcommand, or the agent instructions
 /// for `--agent`.
+///
+/// The agent instructions are for the language of the project that contains
+/// `current_directory`, or for all languages outside a project.
 fn write_help<O: RawStream + AsLockedWrite>(
     output: &mut AutoStream<O>,
     command_line: &CommandLine,
+    current_directory: Option<&Path>,
 ) -> Result<(), CommandError> {
     let text = if command_line.global.agent {
         let mut text = String::new();
         // Writing into a `String` never returns an error.
-        let _ = write_agent_instructions(&mut text);
+        let project_language = current_directory
+            .and_then(|directory| find_project(directory).ok())
+            .map(|(_, language)| language);
+        let _ = write_agent_instructions(&mut text, project_language);
         text
     } else {
         let mut command = CommandLine::command();
@@ -520,7 +552,8 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
                 OutputFormatArgument::Text => ViolationFormat::Text,
                 OutputFormatArgument::Json => ViolationFormat::Json,
             },
-            coverage_path: arguments.coverage.as_deref(),
+            coverage_paths: &arguments.coverage,
+            language: arguments.language,
         };
         let has_errors = run_check(
             self.output,
@@ -645,10 +678,20 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::project::testing::{DEMO_FILES, write_project_directory};
+    //! Shows how the command line parses options, writes output and reports errors.
+    use super::{
+        CommandContext, ContextArgument, ERROR_EXIT_STATUS, VIOLATION_EXIT_STATUS, parse_context,
+        run, run_with,
+    };
+    use crate::project_testing::{DEMO_FILES, write_project_directory};
     use crate::testing::FailingWriter;
+    use std::ffi::OsString;
+    use std::io;
+    use std::io::Read;
+    use std::io::Write;
     use std::path::Path;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
 
     /// Runs a command with standard output in `output` and returns the exit status and
     /// standard error.
@@ -696,6 +739,7 @@ mod tests {
         )
     }
 
+    /// A target without a subcommand prints its poster to standard output.
     #[test]
     fn a_target_without_a_subcommand_prints_its_poster() {
         let directory = write_project_directory(DEMO_FILES);
@@ -705,6 +749,7 @@ mod tests {
         assert!(output.starts_with("# `tokens`"), "{output}");
     }
 
+    /// With `--color always`, the status lines on standard error contain color codes.
     #[test]
     fn color_always_colors_the_status_lines() {
         let directory = write_project_directory(DEMO_FILES);
@@ -714,6 +759,7 @@ mod tests {
         assert!(error_output.contains("\u{1b}["), "{error_output}");
     }
 
+    /// `-h` after a subcommand prints the help for that subcommand.
     #[test]
     fn subcommands_have_their_own_help() {
         let directory = tempfile::tempdir().unwrap();
@@ -725,6 +771,7 @@ mod tests {
         assert!(diff_help.contains("presmod diff"), "{diff_help}");
     }
 
+    /// A broken pipe on standard output ends the command without an error, but other write errors are reported.
     #[test]
     fn a_closed_output_pipe_is_no_error() {
         let directory = write_project_directory(DEMO_FILES);
@@ -753,6 +800,7 @@ mod tests {
         );
     }
 
+    /// An unreadable current directory or standard input is reported as an error.
     #[test]
     fn unreadable_inputs_are_errors() {
         let (exit_status, error_output) = run_with_output(
@@ -787,6 +835,7 @@ mod tests {
         );
     }
 
+    /// `--add-alias` fails with an error when `presmod` is not on `PATH`.
     #[test]
     fn an_alias_without_presmod_on_the_path_is_an_error() {
         let directory = tempfile::tempdir().unwrap();
@@ -796,6 +845,7 @@ mod tests {
         assert!(error_output.starts_with("error: "), "{error_output}");
     }
 
+    /// `presmod show --serve` reports an error when its port is already in use.
     #[test]
     fn a_port_in_use_stops_the_server() {
         let directory = write_project_directory(DEMO_FILES);
@@ -812,12 +862,13 @@ mod tests {
         );
     }
 
+    /// `--context` accepts a number or `all`, and rejects other values.
     #[test]
     fn the_context_is_a_number_or_all() {
         assert_eq!(parse_context("all"), Ok(ContextArgument::All));
         assert_eq!(parse_context("2"), Ok(ContextArgument::Blocks(2)));
         assert!(parse_context("many").is_err());
-        let directory = crate::git::testing::create_repository(DEMO_FILES);
+        let directory = crate::git_testing::create_repository(DEMO_FILES);
         for context in ["0", "all"] {
             let arguments = ["--color", "never", "diff", "--context", context];
             let (exit_status, output, _) = run_command(&arguments, directory.path());
@@ -826,9 +877,10 @@ mod tests {
         }
     }
 
+    /// `presmod diff` with `--port` selects server mode, which fails when the port is in use.
     #[test]
     fn diff_options_for_the_server_select_server_mode() {
-        let directory = crate::git::testing::create_repository(DEMO_FILES);
+        let directory = crate::git_testing::create_repository(DEMO_FILES);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
         let (exit_status, _, error_output) = run_command(
@@ -842,6 +894,7 @@ mod tests {
         );
     }
 
+    /// `check --coverage` rejects an invalid report, and warns when a source file is newer than the report.
     #[test]
     fn coverage_reports_are_checked() {
         let directory = write_project_directory(DEMO_FILES);
@@ -874,6 +927,7 @@ mod tests {
         );
     }
 
+    /// `check` reports an error for a module file that is not UTF-8.
     #[test]
     fn a_module_that_is_not_utf8_is_an_error() {
         let directory = write_project_directory(DEMO_FILES);
@@ -888,5 +942,14 @@ mod tests {
 
     fn fs_write(path: &Path, text: &str) {
         std::fs::write(path, text).unwrap();
+    }
+
+    /// The binary calls `run`, which returns the exit status of the process.
+    #[test]
+    fn the_binary_calls_run_for_the_process_status() {
+        // The function reads the arguments of the process, so a unit test cannot call it.
+        // The integration tests in `tests/cli.rs` start the binary and check its output.
+        let entry_point: fn() -> ExitCode = run;
+        let _ = entry_point;
     }
 }

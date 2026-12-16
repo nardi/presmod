@@ -4,18 +4,35 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ## Convention
 
-- Each source module has a module docstring that says what the module contains. The first paragraph of the docstring is one sentence.
-- Each source module has a literal `__all__`, which is its public interface. Each name that the module defines in `__all__` has a docstring.
-- A module imports modules only from its own package and from the packages that contain it. It imports only the names in the `__all__` of a module.
-- Each source module with a defined name in `__all__` has a test file. The test file is in the mirrored location under the test root, or next to the module.
-- Each test has a docstring that starts with one sentence. This sentence is the title of the demonstration on the poster.
-- The order of the tests in the test file tells a storyline. Put the basic use first and the edge cases later. A test class is a chapter.
+- Each source module has module docs that say what the module contains. The first paragraph of the module docs is one sentence.
+- Each source module declares its public interface in a form that `presmod` can read without running the code. Each name that the module defines in its interface has item docs.
+- A module imports modules only from its own package and from the packages that contain it. It imports only the names in the public interface of a module.
+- Each source module with a defined name in its interface has a test module.
+- Each test has docs that start with one sentence. This sentence is the title of the demonstration on the poster.
+- The order of the tests in the test module tells a storyline. Put the basic use first and the edge cases later. A group of tests is a chapter.
+
+## Language profiles
+
+### Python
+
+- The module docs are the module docstring, and the item docs are the docstrings of the classes, functions and attributes.
+- The public interface is the literal `__all__` of the module, in its order.
+- The test module is a test file in the mirrored location under the test root, or next to the module. A test function is a demonstration, and a test class is a chapter.
 - A test file imports each name that it demonstrates from the module that defines it. It defines each helper and fixture above the tests that use it.
+- The settings are in `[tool.presmod]` in `pyproject.toml`.
+
+### Rust
+
+- The module docs are the `//!` comments at the top of the file, and the item docs are the `///` comments above an item.
+- The public interface contains the items that are not private and the names that `pub use` items bind, in the order of their declarations.
+- The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A `#[test]` function is a demonstration, and a module in `tests` is a chapter.
+- Each module is in its own file. An `impl` block is in the module of its type, or for a trait `impl`, in the package of the trait or of the type.
+- The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in `Cargo.toml`.
 
 ## Workflow
 
-1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a dotted module path or a file path. The poster contains the interface, the docstrings and the tests, so you do not need to read the full source and test file.
-2. Change the code, the docstrings and the tests together.
+1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a module path or a file path. The poster contains the interface, the docs and the tests, so you do not need to read the full source and test module.
+2. Change the code, the docs and the tests together.
 3. Run `presmod check PATH ...` for the changed files, and fix each rule violation. Run `presmod explain CODE` for the details of a rule.
 4. Run `presmod diff --print` and read the poster changes. Check that each changed function has a demonstration that calls it.
 
@@ -28,26 +45,32 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ## Rules
 
-- `PM001` A source module has no module docstring. Fix: Add a docstring at the top of the module. Start with one sentence that says what the module contains, such as `"""Contains `tokenize`, which splits text into tokens."""`.
-- `PM002` A source module has no `__all__`. Fix: Add `__all__ = ["name", ...]` after the imports, with the names that other modules use.
-- `PM003` A source module assigns a value to `__all__` that is not a list or tuple with only string literals. Fix: Write the names as string literals in one list, such as `__all__ = ["parse", "tokenize"]`.
-- `PM004` `__all__` contains a name that the module does not define or import. Fix: Remove the name from `__all__`, or define or import it in the module. Check the spelling of the name.
-- `PM005` A source module has a defined name in `__all__` and no test file. A name that the module only re-exports does not count. Fix: Create the test file at the expected path. Add a module docstring and one test for each behavior that a reader must know.
-- `PM006` A test file has no source module. Fix: Rename or move the test file so that it matches its source module, as in `src/demo/tokens.py` and `tests/demo/test_tokens.py`. Exclude the file in `[tool.presmod.lint]` if it is not a test file for one module, such as an integration test.
-- `PM007` Two source modules map to the same test file name. Fix: Rename one of the modules.
-- `PM008` A test file has no module docstring. Fix: Add a docstring that says what the demonstrations show, such as `"""Demonstrations for `tokenize`."""`.
-- `PM009` A test function or test class has no docstring. Fix: Add a docstring that starts with one sentence that says what the test shows, such as `"""Empty input returns no tokens."""`.
-- `PM010` The first docstring paragraph for a test function or test class is not one sentence. Fix: Start the docstring with one sentence, and put the details in the next paragraphs.
-- `PM011` A test file contains a nested test class. Fix: Move the nested test class to the module level of the test file.
-- `PM012` A defined name in `__all__` has no demonstration that refers to it. Fix: Add a test that uses the name, or use the name in an existing test. Import the name from the module itself.
-- `PM013` A reference link label or code span does not resolve. Fix: Correct the name, or write the path from the top-level package.
-- `PM014` Modules in one package form an import cycle that the removal steps do not remove. Fix: Move the shared code into a new module that both modules import, or move one import into the function that uses it.
-- `PM015` No test in the module's own test file executes a defined name in `__all__`. This check needs a coverage report. Fix: Add a test to the module's own test file that calls the name.
-- `PM016` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Fix: Add the prefix `r` to the docstring, as in `r"""..."""`.
-- `PM017` The first paragraph of the module docstring of a source module is not one sentence. Fix: Start the module docstring with one sentence that says what the module contains, and put the details in the next paragraphs.
-- `PM018` A defined name in `__all__` has no docstring. Fix: Add a docstring that says what the object is and what its purpose is. For an attribute, add a string on the line below the assignment.
-- `PM019` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Fix: Move the definition above the first test, fixture or helper that uses it.
-- `PM020` A module imports a module whose parent package is not its own package or one of its ancestors. Fix: Import the name from the package that contains the module, and re-export the name in the `__init__.py` file of that package.
-- `PM021` A project import takes a name that is not in the `__all__` of the module that it imports from. Fix: Import a name that is in `__all__`, or add the name to the `__all__` of the module that defines it.
+- `PM001` A source module has no module docs. Languages: Python, Rust.
+- `PM002` A source module has no `__all__`. Languages: Python.
+- `PM003` A source module assigns a value to `__all__` that is not a list or tuple with only string literals. Languages: Python.
+- `PM004` The public interface contains a name that the module does not define or import. Languages: Python, Rust.
+- `PM005` A source module has a defined name in its public interface and no test module. A name that the module only re-exports does not count. Languages: Python, Rust.
+- `PM006` A test file has no source module. Languages: Python.
+- `PM007` Two source modules map to the same test file name. Languages: Python.
+- `PM008` A test module has no module docs. Languages: Python, Rust.
+- `PM009` A test or a chapter has no docs. Languages: Python, Rust.
+- `PM010` The first paragraph of the docs for a test or a chapter is not one sentence. Languages: Python, Rust.
+- `PM011` A chapter contains another chapter. Languages: Python, Rust.
+- `PM012` A defined name in the public interface has no demonstration that refers to it. Languages: Python, Rust.
+- `PM013` A reference link label or code span does not resolve. Languages: Python, Rust.
+- `PM014` Modules in one package form an import cycle that the removal steps do not remove. Languages: Python, Rust.
+- `PM015` No test in the module's own test module executes a defined name in the public interface. This check needs a coverage report. Languages: Python, Rust.
+- `PM016` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Languages: Python.
+- `PM017` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust.
+- `PM018` A defined name in the public interface has no item docs. Languages: Python, Rust.
+- `PM019` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Languages: Python.
+- `PM020` A module imports a module whose parent package is not its own package or one of its ancestors. Languages: Python, Rust.
+- `PM021` A project import takes a name that is not in the public interface of the module that it imports from. Languages: Python, Rust.
+- `PM022` A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. Languages: Rust.
+- `PM023` A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. Languages: Rust.
+- `PM024` A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. Languages: Rust.
+- `PM025` An inherent `impl` block is in another module than the type that it extends. Languages: Rust.
+- `PM026` A trait `impl` block is not directly in the package of its trait or of its type. Languages: Rust.
+- `PM027` The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. Languages: Rust.
 
 Run `presmod explain CODE` for the full text of a rule.

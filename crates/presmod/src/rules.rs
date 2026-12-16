@@ -1,12 +1,63 @@
 //! Contains `Rule`, the rules of the convention with their text, and the agent
 //! instructions, which `presmod explain` and `presmod -h --agent` print.
 //!
+//! The text of a rule has a part that is the same for all languages and a profile for
+//! each language that the rule applies to. A profile contains the details and the fix in
+//! the syntax of its language, so the list of profiles is also the list of languages.
 //! The agent instructions contain one line for each rule, from the same text as
 //! `presmod explain`. The instructions therefore always match the installed version.
 
 use std::fmt::{self, Write};
 
-use crate::checks::{RuleLevel, Severity};
+use crate::language::Language;
+
+impl Rule {
+    /// Returns whether the rule applies to projects in `language`.
+    pub fn applies_to(self, language: Language) -> bool {
+        self.languages().contains(&language)
+    }
+
+    /// Returns the level of the rule when the project file does not set one.
+    pub fn default_level(self) -> RuleLevel {
+        match self {
+            Rule::MissingTestModuleDocs
+            | Rule::MissingTestDocs
+            | Rule::GeneratedTitle
+            | Rule::UndemonstratedName
+            | Rule::UnresolvedReference
+            | Rule::UncoveredName
+            | Rule::MultiSentenceSummary
+            | Rule::MissingEntryDocs
+            | Rule::LateTestDefinition
+            | Rule::GlobTestImport => RuleLevel::Reported(Severity::Warning),
+            _ => RuleLevel::Reported(Severity::Error),
+        }
+    }
+}
+
+/// The severity of a rule violation, which sets the exit status of `presmod check`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    /// Returns the name of the severity in lower case, as in the JSON output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// The configured level of a rule for one file, from the defaults or the `lint` table.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RuleLevel {
+    Off,
+    Reported(Severity),
+}
 
 /// The text that explains one rule.
 pub struct RuleText {
@@ -14,8 +65,29 @@ pub struct RuleText {
     pub name: &'static str,
     /// The rule violation in one sentence, as in the rule table.
     pub summary: &'static str,
-    /// The reason for the rule and the details, as markdown paragraphs.
+    /// The reason for the rule and the details that are the same in all languages, as
+    /// markdown paragraphs.
     pub explanation: &'static str,
+    /// The text for each language that the rule applies to, in the order of
+    /// `Language::ALL`.
+    pub profiles: &'static [RuleProfile],
+}
+
+impl RuleText {
+    /// Returns the profile for `language`, or `None` if the rule does not apply to it.
+    pub fn profile(&self, language: Language) -> Option<&'static RuleProfile> {
+        self.profiles
+            .iter()
+            .find(|profile| profile.language == language)
+    }
+}
+
+/// The text of a rule for one language.
+pub struct RuleProfile {
+    /// The language that the text is for.
+    pub language: Language,
+    /// The details that apply only to this language, as markdown paragraphs.
+    pub details: Option<&'static str>,
     /// The usual fix, as markdown.
     pub fix: &'static str,
 }
@@ -23,6 +95,17 @@ pub struct RuleText {
 /// Returns the text for a rule.
 pub fn describe_rule(rule: Rule) -> &'static RuleText {
     &RULE_TEXTS[rule.index()]
+}
+
+/// Returns `Some` with the text, or `None` without a text, for an optional macro
+/// argument.
+macro_rules! optional_text {
+    () => {
+        None
+    };
+    ($text:literal) => {
+        Some($text)
+    };
 }
 
 /// Defines `Rule`, with a doc comment for each variant from its rule text, and the rule
@@ -35,7 +118,12 @@ macro_rules! define_rules {
         name: $name:literal,
         summary: $summary:literal,
         explanation: $explanation:literal,
-        fix: $fix:literal $(,)?
+        profiles: {
+            $($language:ident: {
+                $(details: $details:literal,)?
+                fix: $fix:literal $(,)?
+            }),+ $(,)?
+        } $(,)?
     }),* $(,)?) => {
         /// A rule of the convention.
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -43,7 +131,11 @@ macro_rules! define_rules {
             $(
                 #[doc = concat!(
                     "`", $code, "` `", $name, "`: ", $summary,
-                    "\n\n# Explanation\n\n", $explanation, "\n\n# Fix\n\n", $fix
+                    "\n\n# Explanation\n\n", $explanation,
+                    $(
+                        "\n\n# ", stringify!($language), $("\n\n", $details,)?
+                        "\n\nFix: ", $fix,
+                    )+
                 )]
                 $variant,
             )*
@@ -61,6 +153,14 @@ macro_rules! define_rules {
                 const CODES: [&str; Rule::COUNT] = [$($code),*];
                 CODES[self.index()]
             }
+
+            /// Returns the languages that the rule applies to, in the order of
+            /// `Language::ALL`.
+            pub fn languages(self) -> &'static [Language] {
+                const LANGUAGES: [&[Language]; Rule::COUNT] =
+                    [$(&[$(Language::$language),+]),*];
+                LANGUAGES[self.index()]
+            }
         }
 
         /// The text for each rule, in the order of the rule codes.
@@ -68,20 +168,36 @@ macro_rules! define_rules {
             name: $name,
             summary: $summary,
             explanation: $explanation,
-            fix: $fix,
+            profiles: &[$(RuleProfile {
+                language: Language::$language,
+                details: optional_text!($($details)?),
+                fix: $fix,
+            }),+],
         }),*];
     };
 }
 
 define_rules! {
-    MissingModuleDocstring {
+    MissingModuleDocs {
         code: "PM001",
-        name: "missing-module-docstring",
-        summary: "A source module has no module docstring.",
-        explanation: "The module docstring is the overview on the poster. Its first paragraph is also the \
-                      summary of the module in the table of contents and in the navigation.",
-        fix: "Add a docstring at the top of the module. Start with one sentence that says what the module \
-              contains, such as `\"\"\"Contains `tokenize`, which splits text into tokens.\"\"\"`.",
+        name: "missing-module-docs",
+        summary: "A source module has no module docs.",
+        explanation: "The module docs are the overview on the poster. Their first paragraph is also \
+                      the summary of the module in the table of contents and in the navigation.",
+        profiles: {
+            Python: {
+                details: "The module docs are the module docstring.",
+                fix: "Add a docstring at the top of the module. Start with one sentence that says what \
+                      the module contains, such as \
+                      ``\"\"\"Contains `tokenize`, which splits text into tokens.\"\"\"``.",
+            },
+            Rust: {
+                details: "The module docs are the `//!` comments at the top of the file.",
+                fix: "Add `//!` comments at the top of the file. Start with one sentence that says what \
+                      the module contains, such as ``//! Contains `tokenize`, which splits text into \
+                      tokens.``.",
+            },
+        },
     },
     MissingAll {
         code: "PM002",
@@ -89,7 +205,12 @@ define_rules! {
         summary: "A source module has no `__all__`.",
         explanation: "`__all__` is the public interface of the module. The poster shows an entry for each \
                       name in `__all__`, in the same order. A module without public names has the value `[]`.",
-        fix: "Add `__all__ = [\"name\", ...]` after the imports, with the names that other modules use.",
+        profiles: {
+            Python: {
+                fix: "Add `__all__ = [\"name\", ...]` after the imports, with the names that other \
+                      modules use.",
+            },
+        },
     },
     NonLiteralAll {
         code: "PM003",
@@ -99,27 +220,53 @@ define_rules! {
         explanation: "`presmod` reads the code and does not run it. It can therefore read `__all__` only \
                       when the value is a list or tuple of string literals. A computed value, or a later \
                       change with `+=` or `extend`, is not visible.",
-        fix: "Write the names as string literals in one list, such as `__all__ = [\"parse\", \"tokenize\"]`.",
+        profiles: {
+            Python: {
+                fix: "Write the names as string literals in one list, such as \
+                      `__all__ = [\"parse\", \"tokenize\"]`.",
+            },
+        },
     },
-    UnresolvedAllName {
+    UnresolvedInterfaceName {
         code: "PM004",
-        name: "unresolved-all-name",
-        summary: "`__all__` contains a name that the module does not define or import.",
-        explanation: "A name in `__all__` that the module does not define or import causes an error in \
-                      `from module import *`. The poster shows the entry with only its name.",
-        fix: "Remove the name from `__all__`, or define or import it in the module. Check the spelling of \
-              the name.",
+        name: "unresolved-interface-name",
+        summary: "The public interface contains a name that the module does not define or import.",
+        explanation: "The poster shows an entry for each name in the public interface. The entry for a \
+                      name that the module does not define or import shows only the name.",
+        profiles: {
+            Python: {
+                details: "A name in `__all__` that the module does not define or import also causes an \
+                          error in `from module import *`.",
+                fix: "Remove the name from `__all__`, or define or import it in the module. Check the \
+                      spelling of the name.",
+            },
+            Rust: {
+                details: "A `pub mod` item with an inline body has no file, so its name does not \
+                          resolve.",
+                fix: "Move the body of the module into its own file, and declare the module with \
+                      `pub mod name;`.",
+            },
+        },
     },
-    MissingTestFile {
+    MissingTestModule {
         code: "PM005",
-        name: "missing-test-file",
-        summary: "A source module has a defined name in `__all__` and no test file. A name that the module \
-                  only re-exports does not count.",
-        explanation: "The tests in the test file are the demonstrations on the poster. A test file is in \
-                      the mirrored location under the test root, or next to the module. The message gives \
-                      the expected path.",
-        fix: "Create the test file at the expected path. Add a module docstring and one test for each \
-              behavior that a reader must know.",
+        name: "missing-test-module",
+        summary: "A source module has a defined name in its public interface and no test module. A name \
+                  that the module only re-exports does not count.",
+        explanation: "The tests in the test module are the demonstrations on the poster.",
+        profiles: {
+            Python: {
+                details: "The test module is a test file in the mirrored location under the test root, \
+                          or next to the module. The message gives the expected path.",
+                fix: "Create the test file at the expected path. Add a module docstring and one test for \
+                      each behavior that a reader must know.",
+            },
+            Rust: {
+                details: "The test module is the `tests` module at the end of the file.",
+                fix: "Add `#[cfg(test)] mod tests { ... }` at the end of the file. Add `//!` comments \
+                      and one `#[test]` function for each behavior that a reader must know.",
+            },
+        },
     },
     OrphanTestFile {
         code: "PM006",
@@ -128,9 +275,14 @@ define_rules! {
         explanation: "A test file maps to the source module with the same name, in the mirrored location \
                       or next to it. A test file without a source module is not on a poster. This often \
                       occurs after a module is renamed or moved.",
-        fix: "Rename or move the test file so that it matches its source module, as in `src/demo/tokens.py` \
-              and `tests/demo/test_tokens.py`. Exclude the file in `[tool.presmod.lint]` if it is not a \
-              test file for one module, such as an integration test.",
+        profiles: {
+            Python: {
+                fix: "Rename or move the test file so that it matches its source module, as in \
+                      `src/demo/tokens.py` and `tests/demo/test_tokens.py`. Exclude the file in \
+                      `[tool.presmod.lint]` if it is not a test file for one module, such as an \
+                      integration test.",
+            },
+        },
     },
     SharedTestFile {
         code: "PM007",
@@ -139,89 +291,177 @@ define_rules! {
         explanation: "The modules `_tokens.py` and `tokens.py` both map to `test_tokens.py`, because the test \
                       file name does not contain the leading underscore. The test file then cannot belong to \
                       one poster, so neither poster has demonstrations.",
-        fix: "Rename one of the modules.",
+        profiles: {
+            Python: {
+                fix: "Rename one of the modules.",
+            },
+        },
     },
-    MissingTestFileDocstring {
+    MissingTestModuleDocs {
         code: "PM008",
-        name: "missing-test-file-docstring",
-        summary: "A test file has no module docstring.",
-        explanation: "The docstring of the test file is the introduction to the demonstrations on the \
-                      poster.",
-        fix: "Add a docstring that says what the demonstrations show, such as \
-              `\"\"\"Demonstrations for `tokenize`.\"\"\"`.",
+        name: "missing-test-module-docs",
+        summary: "A test module has no module docs.",
+        explanation: "The module docs of the test module are the introduction to the demonstrations on \
+                      the poster.",
+        profiles: {
+            Python: {
+                fix: "Add a docstring that says what the demonstrations show, such as \
+                      ``\"\"\"Demonstrations for `tokenize`.\"\"\"``.",
+            },
+            Rust: {
+                fix: "Add `//!` comments at the top of the `tests` module that say what the \
+                      demonstrations show, such as ``//! Demonstrations for `tokenize`.``.",
+            },
+        },
     },
-    MissingTestDocstring {
+    MissingTestDocs {
         code: "PM009",
-        name: "missing-test-docstring",
-        summary: "A test function or test class has no docstring.",
-        explanation: "The first docstring paragraph is the title of the demonstration or the chapter. \
-                      Without a docstring, the poster shows a title that `presmod` creates from the function \
-                      name, such as `Empty input` for `test_empty_input`.",
-        fix: "Add a docstring that starts with one sentence that says what the test shows, such as \
-              `\"\"\"Empty input returns no tokens.\"\"\"`.",
+        name: "missing-test-docs",
+        summary: "A test or a chapter has no docs.",
+        explanation: "The first paragraph of the docs is the title of the demonstration or the chapter. \
+                      Without docs, the poster shows a title that `presmod` creates from the name, such \
+                      as `Empty input` for `test_empty_input`.",
+        profiles: {
+            Python: {
+                details: "A test function is a demonstration, and a test class is a chapter. Their docs \
+                          are their docstrings.",
+                fix: "Add a docstring that starts with one sentence that says what the test shows, such \
+                      as `\"\"\"Empty input returns no tokens.\"\"\"`.",
+            },
+            Rust: {
+                details: "A `#[test]` function is a demonstration, and a module in the `tests` module is \
+                          a chapter. The docs of a test are its `///` comments. The docs of a chapter are \
+                          its `///` comments or the `//!` comments in its body.",
+                fix: "Add `///` comments that start with one sentence that says what the test shows, \
+                      such as `/// Empty input returns no tokens.`.",
+            },
+        },
     },
     GeneratedTitle {
         code: "PM010",
         name: "generated-title",
-        summary: "The first docstring paragraph for a test function or test class is not one sentence.",
-        explanation: "The title of a demonstration is the first docstring paragraph when it is one sentence. \
-                      Otherwise the poster shows a title that `presmod` creates from the function name, and \
-                      the paragraph becomes the description.",
-        fix: "Start the docstring with one sentence, and put the details in the next paragraphs.",
+        summary: "The first paragraph of the docs for a test or a chapter is not one sentence.",
+        explanation: "The title of a demonstration is the first paragraph of its docs when it is one \
+                      sentence. Otherwise the poster shows a title that `presmod` creates from the \
+                      function name, and the paragraph becomes the description.",
+        profiles: {
+            Python: {
+                fix: "Start the docstring with one sentence, and put the details in the next paragraphs.",
+            },
+            Rust: {
+                fix: "Start the `///` comments with one sentence, and put the details in the next \
+                      paragraphs.",
+            },
+        },
     },
-    NestedTestClass {
+    NestedChapter {
         code: "PM011",
-        name: "nested-test-class",
-        summary: "A test file contains a nested test class.",
-        explanation: "A test class is a chapter on the poster, and a chapter cannot contain another chapter. \
-                      The poster shows the nested class as code.",
-        fix: "Move the nested test class to the module level of the test file.",
+        name: "nested-chapter",
+        summary: "A chapter contains another chapter.",
+        explanation: "A chapter on the poster cannot contain another chapter. The poster shows the \
+                      nested chapter as code.",
+        profiles: {
+            Python: {
+                details: "A chapter is a test class.",
+                fix: "Move the nested test class to the module level of the test file.",
+            },
+            Rust: {
+                details: "A chapter is a module with a body in the `tests` module.",
+                fix: "Move the nested module to the top level of the `tests` module.",
+            },
+        },
     },
     UndemonstratedName {
         code: "PM012",
         name: "undemonstrated-name",
-        summary: "A defined name in `__all__` has no demonstration that refers to it.",
-        explanation: "Each interface entry links to the demonstrations that refer to the name. A \
-                      demonstration refers to a name when its body uses the name and the test file imports \
-                      the name from the module itself, as in `from demo.tokens import tokenize`. An import \
-                      through a package that re-exports the name, as in `from demo import tokenize`, does \
-                      not count.",
-        fix: "Add a test that uses the name, or use the name in an existing test. Import the name from \
-              the module itself.",
+        summary: "A defined name in the public interface has no demonstration that refers to it.",
+        explanation: "Each interface entry links to the demonstrations that refer to the name. A use in \
+                      the code between the demonstrations, such as a helper in the test module, also \
+                      counts. A use in another file does not count, because the poster does not show \
+                      that file.",
+        profiles: {
+            Python: {
+                details: "A demonstration refers to a name when its body uses the name and the test file \
+                          imports the name from the module itself, as in \
+                          `from demo.tokens import tokenize`. An import through a package that re-exports \
+                          the name, as in `from demo import tokenize`, does not count. A fixture can also \
+                          use the name, but an import alone does not count.",
+                fix: "Add a test that uses the name, or use the name in an existing test or in the code \
+                      between the tests. Import the name from the module itself.",
+            },
+            Rust: {
+                details: "A demonstration refers to a name when its body contains the name as an \
+                          identifier, also in the arguments of a macro. A local variable with the same \
+                          name also counts, but a `use` item does not.",
+                fix: "Add a `#[test]` function that uses the name, or use the name in an existing test \
+                      or in a helper in the `tests` module.",
+            },
+        },
     },
     UnresolvedReference {
         code: "PM013",
         name: "unresolved-reference",
         summary: "A reference link label or code span does not resolve.",
-        explanation: "A docstring can refer to a name with a reference link, such as `[parse][]`, or with a \
-                      code span that contains a dotted path in the project, such as `` `demo.parse` ``. The \
-                      poster shows the link only when the name resolves. A reference link label is a name in \
-                      the namespace of the module or a full dotted path. A label that starts with `.` does \
-                      not resolve.",
-        fix: "Correct the name, or write the path from the top-level package.",
+        explanation: "Docs can refer to a name with a reference link, such as `[parse][]`, or with a \
+                      code span that contains a module path in the project. The poster shows the link \
+                      only when the name resolves. A reference link label is a name in the namespace of \
+                      the module or a full module path.",
+        profiles: {
+            Python: {
+                details: "A module path is a dotted path, such as `` `demo.parse` ``. A label that starts \
+                          with `.` does not resolve.",
+                fix: "Correct the name, or write the path from the top-level package.",
+            },
+            Rust: {
+                details: "A module path has `::` as the separator and starts with `crate`, `self`, \
+                          `super` or the crate name, such as `` `crate::parse` ``.",
+                fix: "Correct the name, or write the path from `crate`.",
+            },
+        },
     },
     ImportCycle {
         code: "PM014",
         name: "import-cycle",
         summary: "Modules in one package form an import cycle that the removal steps do not remove.",
         explanation: "The storyline orders the modules in a package so that each module comes after the \
-                      modules that it imports. An import inside a function does not count. In a cycle, the \
-                      removal steps first remove each dependency whose imported names the interface \
-                      declarations do not use. Then they remove each dependency whose imports are only in \
-                      an `if TYPE_CHECKING:` block. The modules in a cycle that remains have no order in the \
-                      storyline.",
-        fix: "Move the shared code into a new module that both modules import, or move one import into the \
-              function that uses it.",
+                      modules that it imports. In a cycle, the removal steps first remove each dependency \
+                      whose imported names the interface declarations do not use. The modules in a cycle \
+                      that remains have no order in the storyline.",
+        profiles: {
+            Python: {
+                details: "An import inside a function does not count. A second removal step removes each \
+                          dependency whose imports are only in an `if TYPE_CHECKING:` block.",
+                fix: "Move the shared code into a new module that both modules import, or move one \
+                      import into the function that uses it.",
+            },
+            Rust: {
+                details: "Only the `use` items at the top level of the file count.",
+                fix: "Move the shared code into a new module that both modules import, or move one \
+                      `use` item into the function that uses it.",
+            },
+        },
     },
     UncoveredName {
         code: "PM015",
         name: "uncovered-name",
-        summary: "No test in the module's own test file executes a defined name in `__all__`. This check \
-                  needs a coverage report.",
-        explanation: "`presmod check --coverage PATH` reads a coverage.py JSON report with test contexts. \
-                      Create one with `pytest --cov --cov-context=test` and `coverage json --show-contexts`. \
-                      Only the tests in the module's own test file count.",
-        fix: "Add a test to the module's own test file that calls the name.",
+        summary: "No test in the module's own test module executes a defined name in the public \
+                  interface. This check needs a coverage report.",
+        explanation: "`presmod check --coverage PATH` reads a coverage report. Only the tests in the \
+                      module's own test module count.",
+        profiles: {
+            Python: {
+                details: "The report is a coverage.py JSON report with test contexts. Create one with \
+                          `pytest --cov --cov-context=test` and `coverage json --show-contexts`.",
+                fix: "Add a test to the module's own test file that calls the name.",
+            },
+            Rust: {
+                details: "The report is the JSON report from `cargo llvm-cov --json`. This report does \
+                          not record which test executes a line, so a test in another module can also \
+                          cover the name. To check one module only, run its tests alone, as in \
+                          `cargo llvm-cov --json -- module::tests`.",
+                fix: "Add a `#[test]` function to the `tests` module of the file that calls the name.",
+            },
+        },
     },
     EscapedMath {
         code: "PM016",
@@ -231,29 +471,50 @@ define_rules! {
         explanation: "In a docstring that is not a raw string, Python reads `\\f` as a form feed and `\\b` as \
                       a backspace. The math on the poster then contains a control character in place of the \
                       LaTeX command.",
-        fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
+        profiles: {
+            Python: {
+                fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
+            },
+        },
     },
     MultiSentenceSummary {
         code: "PM017",
         name: "multi-sentence-summary",
-        summary: "The first paragraph of the module docstring of a source module is not one sentence.",
-        explanation: "The first paragraph of the module docstring is the summary of the module. The table \
-                      of contents and the navigation show the summary without the rest of the docstring. A \
-                      paragraph is one sentence when it ends with `.`, `?` or `!` and has no other sentence \
-                      end outside code spans.",
-        fix: "Start the module docstring with one sentence that says what the module contains, and put \
-              the details in the next paragraphs.",
+        summary: "The first paragraph of the module docs of a source module is not one sentence.",
+        explanation: "The first paragraph of the module docs is the summary of the module. The table of \
+                      contents and the navigation show the summary without the rest of the module docs. \
+                      A paragraph is one sentence when it ends with `.`, `?` or `!` and has no other \
+                      sentence end outside code spans.",
+        profiles: {
+            Python: {
+                fix: "Start the module docstring with one sentence that says what the module contains, \
+                      and put the details in the next paragraphs.",
+            },
+            Rust: {
+                fix: "Start the `//!` comments with one sentence that says what the module contains, \
+                      and put the details in the next paragraphs.",
+            },
+        },
     },
-    MissingEntryDocstring {
+    MissingEntryDocs {
         code: "PM018",
-        name: "missing-entry-docstring",
-        summary: "A defined name in `__all__` has no docstring.",
-        explanation: "The docstring of a name is the text of its entry on the poster. A class or function \
-                      has its docstring in its body. A module-level attribute has it as a string on the line \
-                      below its assignment. A name that the module only re-exports does not count, because \
-                      its docstring is in the module that defines it.",
-        fix: "Add a docstring that says what the object is and what its purpose is. For an attribute, \
-              add a string on the line below the assignment.",
+        name: "missing-entry-docs",
+        summary: "A defined name in the public interface has no item docs.",
+        explanation: "The item docs of a name are the text of its entry on the poster. A name that the \
+                      module only re-exports does not count, because its docs are in the module that \
+                      defines it.",
+        profiles: {
+            Python: {
+                details: "A class or function has its docstring in its body. A module-level attribute \
+                          has it as a string on the line below its assignment.",
+                fix: "Add a docstring that says what the object is and what its purpose is. For an \
+                      attribute, add a string on the line below the assignment.",
+            },
+            Rust: {
+                details: "The item docs are the `///` comments above the item.",
+                fix: "Add `///` comments that say what the item is and what its purpose is.",
+            },
+        },
     },
     LateTestDefinition {
         code: "PM019",
@@ -265,7 +526,11 @@ define_rules! {
                       decorators or the default values of a top-level function or class. A parameter of a \
                       test or fixture is also a use when a module-level fixture has its name. The first \
                       binding of each module-level name counts.",
-        fix: "Move the definition above the first test, fixture or helper that uses it.",
+        profiles: {
+            Python: {
+                fix: "Move the definition above the first test, fixture or helper that uses it.",
+            },
+        },
     },
     DownwardImport {
         code: "PM020",
@@ -273,27 +538,141 @@ define_rules! {
         summary: "A module imports a module whose parent package is not its own package or one of its \
                   ancestors.",
         explanation: "An import goes up or sideways in the package tree, never down into another package. \
-                      Code outside a package then uses only the names that the `__init__.py` file of the \
-                      package re-exports. All project imports count, also imports in \
-                      `if TYPE_CHECKING:` blocks and inside functions. The package of an `__init__.py` file \
-                      is its own package, so it can import its own modules and subpackages. A test file is \
-                      checked as if it were its source module.",
-        fix: "Import the name from the package that contains the module, and re-export the name in the \
-              `__init__.py` file of that package.",
+                      Code outside a package then uses only the names that the package re-exports. All \
+                      project imports count. The package file of a package is in that package, so it can \
+                      import its own modules and subpackages.",
+        profiles: {
+            Python: {
+                details: "The package file is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
+                          inside functions also count. A test file is checked as if it were its source \
+                          module.",
+                fix: "Import the name from the package that contains the module, and re-export the name \
+                      in the `__init__.py` file of that package.",
+            },
+            Rust: {
+                details: "The package file is `lib.rs`, a `mod.rs` file, or the file `x.rs` next to the \
+                          directory `x/`. Only the `use` items at the top level of the file count.",
+                fix: "Import the name from the package that contains the module, and re-export the name \
+                      with `pub use` in the package file.",
+            },
+        },
     },
     HiddenNameImport {
         code: "PM021",
         name: "hidden-name-import",
-        summary: "A project import takes a name that is not in the `__all__` of the module that it imports \
-                  from.",
-        explanation: "`__all__` is the public interface of a module, and an import of another name depends \
-                      on a detail of the module. Only `from m import n` is checked. An import of a \
-                      submodule, as in `from demo import tokens`, and a star import do not violate the rule. \
-                      A module without a literal `__all__` is skipped, because `PM002` or `PM003` reports \
-                      it. A test file also violates the rule when it imports a name from its own source \
-                      module that is not in `__all__`, because a demonstration shows the interface.",
-        fix: "Import a name that is in `__all__`, or add the name to the `__all__` of the module that \
-              defines it.",
+        summary: "A project import takes a name that is not in the public interface of the module that \
+                  it imports from.",
+        explanation: "An import of a name outside the public interface depends on a detail of the \
+                      module. An import of a submodule does not violate the rule.",
+        profiles: {
+            Python: {
+                details: "Only `from m import n` is checked, and a star import does not violate the \
+                          rule. A module without a literal `__all__` is skipped, because `PM002` or \
+                          `PM003` reports it. A test file also violates the rule when it imports a name \
+                          from its own source module that is not in `__all__`, because a demonstration \
+                          shows the interface.",
+                fix: "Import a name that is in `__all__`, or add the name to the `__all__` of the module \
+                      that defines it.",
+            },
+            Rust: {
+                details: "An import from a module that contains a macro item is skipped, because \
+                          `presmod` does not expand macros.",
+                fix: "Import a name that is in the interface, or make the item `pub` in the module that \
+                      defines it.",
+            },
+        },
+    },
+    InlineModule {
+        code: "PM022",
+        name: "inline-module",
+        summary: "A Rust file declares a module with an inline body or a `#[path]` attribute, and the module \
+                  is not the `tests` module.",
+        explanation: "Each Rust module is in its own file, so the module tree is the same as the file tree. \
+                      A reader finds a module from its path alone. An inline module and a `#[path]` \
+                      attribute break this link. The `tests` module of a file is the only exception, \
+                      because it is part of the demonstrations of the file. A module that a macro \
+                      declares is not checked.",
+        profiles: {
+            Rust: {
+                fix: "Move the body of the module into its own file, such as `name.rs` next to the file \
+                      that declares it, and declare the module with `mod name;`.",
+            },
+        },
+    },
+    MisplacedTestModule {
+        code: "PM023",
+        name: "misplaced-test-module",
+        summary: "A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end \
+                  of the file.",
+        explanation: "The `tests` module of a file contains its demonstrations, and the poster reads it \
+                      as the test module of the file. The module must have a body in the same file, the \
+                      attribute `#[cfg(test)]` and the last position in the file, so that the \
+                      demonstrations follow the code that they show.",
+        profiles: {
+            Rust: {
+                fix: "Write `#[cfg(test)] mod tests { ... }` as the last item of the file.",
+            },
+        },
+    },
+    GlobReexport {
+        code: "PM024",
+        name: "glob-reexport",
+        summary: "A Rust file re-exports the names of a module with a glob, as in `pub use path::*`.",
+        explanation: "A re-export with a glob adds names to the interface that the file does not list. \
+                      The poster and the checks for imports then cannot show which names the file \
+                      exports. A `use` item with a glob and with private visibility does not violate the \
+                      rule.",
+        profiles: {
+            Rust: {
+                fix: "Name each item in the `pub use` item, as in `pub use path::{first, second}`.",
+            },
+        },
+    },
+    DisplacedInherentImpl {
+        code: "PM025",
+        name: "displaced-inherent-impl",
+        summary: "An inherent `impl` block is in another module than the type that it extends.",
+        explanation: "The methods of a type are part of its definition, and a reader looks for them \
+                      next to the type. Only an `impl` block for a type that the project defines is \
+                      checked. The check resolves the name of the type through the `use` items of the \
+                      file, and a path with several segments is not resolved.",
+        profiles: {
+            Rust: {
+                fix: "Move the `impl` block into the module that defines the type.",
+            },
+        },
+    },
+    DisplacedTraitImpl {
+        code: "PM026",
+        name: "displaced-trait-impl",
+        summary: "A trait `impl` block is not directly in the package of its trait or of its type.",
+        explanation: "A trait implementation is in the module that defines the trait, in the module that \
+                      defines the type, or in the file of the package that contains one of these. \
+                      Otherwise a reader cannot find it from either name. The check applies only when \
+                      the project defines the trait or the type. The check resolves names through the \
+                      `use` items of the file, and a path with several segments is not resolved.",
+        profiles: {
+            Rust: {
+                fix: "Move the `impl` block into one of the modules above.",
+            },
+        },
+    },
+    GlobTestImport {
+        code: "PM027",
+        name: "glob-test-import",
+        summary: "The `tests` module of a Rust file, or a module in it, imports names with a glob, as in \
+                  `use super::*`.",
+        explanation: "A glob import does not show which names of the module under test the \
+                      demonstrations use, and each chapter repeats it. A `use` item that names the \
+                      module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
+                      imports in other modules do not violate the rule.",
+        profiles: {
+            Rust: {
+                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of \
+                      each name, as in `tokens::tokenize`. You can also import each name that the tests \
+                      use.",
+            },
+        },
     },
 }
 
@@ -313,6 +692,15 @@ impl Rule {
     }
 }
 
+/// The language of a project and the level of one rule in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProjectRuleSetting {
+    /// The language of the project.
+    pub language: Language,
+    /// The level of the rule in the project.
+    pub level: RuleLevel,
+}
+
 /// Writes a rule level as a word.
 fn write_level<W: Write>(output: &mut W, level: RuleLevel) -> fmt::Result {
     output.write_str(match level {
@@ -322,12 +710,26 @@ fn write_level<W: Write>(output: &mut W, level: RuleLevel) -> fmt::Result {
     })
 }
 
-/// Writes the explanation for one rule as markdown, with the default level and the level
-/// in the project.
+/// Writes the names of `languages`, separated by commas.
+fn write_language_names<W: Write>(output: &mut W, languages: &[Language]) -> fmt::Result {
+    for (position, language) in languages.iter().enumerate() {
+        if position > 0 {
+            output.write_str(", ")?;
+        }
+        output.write_str(language.name())?;
+    }
+    Ok(())
+}
+
+/// Writes the explanation for one rule as markdown, with the default level.
+///
+/// In a project, the explanation also contains the level in the project and only the text
+/// for the project language. Otherwise, and for a rule that does not apply to the project
+/// language, it contains the text for each language that the rule applies to.
 pub fn write_rule_explanation<W: Write>(
     output: &mut W,
     rule: Rule,
-    project_level: Option<RuleLevel>,
+    project: Option<ProjectRuleSetting>,
 ) -> fmt::Result {
     let text = describe_rule(rule);
     write!(
@@ -338,21 +740,42 @@ pub fn write_rule_explanation<W: Write>(
         text.summary
     )?;
     write_level(output, rule.default_level())?;
-    if let Some(level) = project_level {
-        output.write_str(". Level in this project: ")?;
-        write_level(output, level)?;
+    let project_profile = project.and_then(|project| text.profile(project.language));
+    if let Some(project) = project {
+        match project_profile {
+            Some(_) => {
+                output.write_str(". Level in this project: ")?;
+                write_level(output, project.level)?;
+            }
+            None => write!(
+                output,
+                ". The rule does not apply to {} projects",
+                project.language.name()
+            )?,
+        }
     }
-    write!(
-        output,
-        ".\n\n## Explanation\n\n{}\n\n## Fix\n\n{}\n",
-        text.explanation, text.fix
-    )
+    write!(output, ".\n\n## Explanation\n\n{}\n", text.explanation)?;
+    if let Some(profile) = project_profile {
+        if let Some(details) = profile.details {
+            write!(output, "\n{details}\n")?;
+        }
+        return write!(output, "\n## Fix\n\n{}\n", profile.fix);
+    }
+    for profile in text.profiles {
+        write!(output, "\n## {}\n\n", profile.language.name())?;
+        if let Some(details) = profile.details {
+            write!(output, "{details}\n\n")?;
+        }
+        writeln!(output, "Fix: {}", profile.fix)?;
+    }
+    Ok(())
 }
 
 /// Writes a table with all rules as markdown.
 pub fn write_rule_list<W: Write>(output: &mut W) -> fmt::Result {
     output.write_str(
-        "| Code | Name | Rule violation | Default level |\n| --- | --- | --- | --- |\n",
+        "| Code | Name | Rule violation | Languages | Default level |\n\
+         | --- | --- | --- | --- | --- |\n",
     )?;
     for rule in Rule::ALL {
         let text = describe_rule(rule);
@@ -363,13 +786,15 @@ pub fn write_rule_list<W: Write>(output: &mut W) -> fmt::Result {
             text.name,
             text.summary
         )?;
+        write_language_names(output, rule.languages())?;
+        output.write_str(" | ")?;
         write_level(output, rule.default_level())?;
         output.write_str(" |\n")?;
     }
     Ok(())
 }
 
-/// The agent instructions before the rule list.
+/// The agent instructions before the language profiles.
 const AGENT_INSTRUCTIONS: &str = "\
 # presmod instructions for agents
 
@@ -378,27 +803,28 @@ and shows a poster for each module.
 
 ## Convention
 
-- Each source module has a module docstring that says what the module contains. The first \
-paragraph of the docstring is one sentence.
-- Each source module has a literal `__all__`, which is its public interface. Each name that \
-the module defines in `__all__` has a docstring.
+- Each source module has module docs that say what the module contains. The first \
+paragraph of the module docs is one sentence.
+- Each source module declares its public interface in a form that `presmod` can read \
+without running the code. Each name that the module defines in its interface has item docs.
 - A module imports modules only from its own package and from the packages that contain it. \
-It imports only the names in the `__all__` of a module.
-- Each source module with a defined name in `__all__` has a test file. The test file is in \
-the mirrored location under the test root, or next to the module.
-- Each test has a docstring that starts with one sentence. This sentence is the title of \
-the demonstration on the poster.
-- The order of the tests in the test file tells a storyline. Put the basic use first and \
-the edge cases later. A test class is a chapter.
-- A test file imports each name that it demonstrates from the module that defines it. It \
-defines each helper and fixture above the tests that use it.
+It imports only the names in the public interface of a module.
+- Each source module with a defined name in its interface has a test module.
+- Each test has docs that start with one sentence. This sentence is the title of the \
+demonstration on the poster.
+- The order of the tests in the test module tells a storyline. Put the basic use first and \
+the edge cases later. A group of tests is a chapter.
 
+";
+
+/// The agent instructions after the language profiles and before the rule list.
+const AGENT_WORKFLOW: &str = "\
 ## Workflow
 
 1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a \
-dotted module path or a file path. The poster contains the interface, the docstrings and the \
-tests, so you do not need to read the full source and test file.
-2. Change the code, the docstrings and the tests together.
+module path or a file path. The poster contains the interface, the docs and the tests, so \
+you do not need to read the full source and test module.
+2. Change the code, the docs and the tests together.
 3. Run `presmod check PATH ...` for the changed files, and fix each rule violation. Run \
 `presmod explain CODE` for the details of a rule.
 4. Run `presmod diff --print` and read the poster changes. Check that each changed function \
@@ -419,18 +845,88 @@ terminal.
 
 ";
 
+/// Returns the agent instructions for one language, as a markdown list.
+fn describe_language_profile(language: Language) -> &'static str {
+    match language {
+        Language::Python => {
+            "\
+- The module docs are the module docstring, and the item docs are the docstrings of the \
+classes, functions and attributes.
+- The public interface is the literal `__all__` of the module, in its order.
+- The test module is a test file in the mirrored location under the test root, or next to \
+the module. A test function is a demonstration, and a test class is a chapter.
+- A test file imports each name that it demonstrates from the module that defines it. It \
+defines each helper and fixture above the tests that use it.
+- The settings are in `[tool.presmod]` in `pyproject.toml`.
+"
+        }
+        Language::Rust => {
+            "\
+- The module docs are the `//!` comments at the top of the file, and the item docs are the \
+`///` comments above an item.
+- The public interface contains the items that are not private and the names that `pub use` \
+items bind, in the order of their declarations.
+- The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A \
+`#[test]` function is a demonstration, and a module in `tests` is a chapter.
+- Each module is in its own file. An `impl` block is in the module of its type, or for a \
+trait `impl`, in the package of the trait or of the type.
+- The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in \
+`Cargo.toml`.
+"
+        }
+    }
+}
+
 /// Writes the agent instructions as markdown, with one line for each rule.
-pub fn write_agent_instructions<W: Write>(output: &mut W) -> fmt::Result {
+///
+/// With a project language, the instructions contain its profile and the rules that apply
+/// to it, each with its fix. Without one, they contain every profile and every rule with
+/// its languages.
+pub fn write_agent_instructions<W: Write>(
+    output: &mut W,
+    project_language: Option<Language>,
+) -> fmt::Result {
     output.write_str(AGENT_INSTRUCTIONS)?;
+    match project_language {
+        Some(language) => write!(
+            output,
+            "## Language profile\n\nThis is a {} project.\n\n{}\n",
+            language.name(),
+            describe_language_profile(language)
+        )?,
+        None => {
+            output.write_str("## Language profiles\n\n")?;
+            for language in Language::ALL {
+                write!(
+                    output,
+                    "### {}\n\n{}\n",
+                    language.name(),
+                    describe_language_profile(language)
+                )?;
+            }
+        }
+    }
+    output.write_str(AGENT_WORKFLOW)?;
     for rule in Rule::ALL {
         let text = describe_rule(rule);
-        writeln!(
-            output,
-            "- `{}` {} Fix: {}",
-            rule.code(),
-            text.summary,
-            text.fix
-        )?;
+        match project_language {
+            Some(language) => {
+                if let Some(profile) = text.profile(language) {
+                    writeln!(
+                        output,
+                        "- `{}` {} Fix: {}",
+                        rule.code(),
+                        text.summary,
+                        profile.fix
+                    )?;
+                }
+            }
+            None => {
+                write!(output, "- `{}` {} Languages: ", rule.code(), text.summary)?;
+                write_language_names(output, rule.languages())?;
+                output.write_str(".\n")?;
+            }
+        }
     }
     write!(
         output,
@@ -440,63 +936,176 @@ pub fn write_agent_instructions<W: Write>(output: &mut W) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how rule explanations, the rule list and the agent instructions are written.
+    use super::{
+        ProjectRuleSetting, Rule, RuleLevel, RuleProfile, RuleText, Severity, describe_rule,
+        write_agent_instructions, write_rule_explanation, write_rule_list,
+    };
+    use crate::language::Language;
     use crate::testing::assert_write_errors_are_returned;
 
-    #[test]
-    fn write_errors_are_returned() {
-        assert_write_errors_are_returned(|output| {
-            write_rule_explanation(output, Rule::MissingTestFile, Some(RuleLevel::Off))
-        });
-        assert_write_errors_are_returned(write_rule_list);
-        assert_write_errors_are_returned(write_agent_instructions);
+    /// Returns the setting for a project in `language` with the rule turned off.
+    fn turned_off_in(language: Language) -> Option<ProjectRuleSetting> {
+        Some(ProjectRuleSetting {
+            language,
+            level: RuleLevel::Off,
+        })
     }
 
+    /// The rule writers return the write errors of the output.
     #[test]
-    fn an_explanation_contains_both_levels() {
+    fn write_errors_are_returned() {
+        for project in [None, turned_off_in(Language::Python)] {
+            for rule in [Rule::MissingModuleDocs, Rule::GeneratedTitle] {
+                assert_write_errors_are_returned(|output| {
+                    write_rule_explanation(output, rule, project)
+                });
+            }
+        }
+        assert_write_errors_are_returned(|output| {
+            write_rule_explanation(output, Rule::MissingAll, turned_off_in(Language::Rust))
+        });
+        assert_write_errors_are_returned(write_rule_list);
+        for language in [None, Some(Language::Rust)] {
+            assert_write_errors_are_returned(|output| write_agent_instructions(output, language));
+        }
+    }
+
+    /// In a project, a rule explanation shows both levels and the fix for the project language.
+    #[test]
+    fn an_explanation_in_a_project_has_its_level_and_fix() {
         let mut output = String::new();
-        write_rule_explanation(&mut output, Rule::MissingTestFile, Some(RuleLevel::Off)).unwrap();
+        write_rule_explanation(
+            &mut output,
+            Rule::MissingTestModule,
+            turned_off_in(Language::Rust),
+        )
+        .unwrap();
         assert!(
-            output.starts_with("# PM005 (missing-test-file)\n\nA source module has a defined name")
+            output
+                .starts_with("# PM005 (missing-test-module)\n\nA source module has a defined name")
         );
         assert!(
             output.contains("Default level: error. Level in this project: off.\n\n## Explanation")
         );
-        assert!(output.contains("## Fix\n\nCreate the test file"));
+        assert!(output.contains("The test module is the `tests` module"));
+        assert!(output.contains("## Fix\n\nAdd `#[cfg(test)] mod tests"));
+        assert!(!output.contains("test root"));
     }
 
+    /// Without a project, a rule explanation shows the default level and each language.
     #[test]
-    fn an_explanation_without_a_project_has_only_the_default_level() {
+    fn an_explanation_without_a_project_has_each_language() {
         let mut output = String::new();
         write_rule_explanation(&mut output, Rule::GeneratedTitle, None).unwrap();
         assert!(output.contains("Default level: warning.\n"));
+        assert!(output.contains("## Python\n\nFix: Start the docstring"));
+        assert!(output.contains("## Rust\n\nFix: Start the `///` comments"));
     }
 
+    /// A rule that does not apply to the project language says so and shows its languages.
+    #[test]
+    fn an_explanation_for_another_language_says_so() {
+        let mut output = String::new();
+        write_rule_explanation(&mut output, Rule::MissingAll, turned_off_in(Language::Rust))
+            .unwrap();
+        assert!(output.contains("The rule does not apply to Rust projects.\n"));
+        assert!(output.contains("## Python\n\nFix: Add `__all__"));
+    }
+
+    /// The rule list has one table row for each rule, after the two header lines.
     #[test]
     fn the_rule_list_has_a_row_for_each_rule() {
         let mut output = String::new();
         write_rule_list(&mut output).unwrap();
         assert_eq!(output.lines().count(), 2 + Rule::COUNT);
         assert!(output.contains("| `PM021` | `hidden-name-import` |"));
+        assert!(output.contains(" | Python, Rust | error |\n"));
     }
 
+    /// In a project, the agent instructions list the rules for its language, each with a fix.
     #[test]
-    fn the_agent_instructions_list_each_rule() {
+    fn the_agent_instructions_list_the_rules_for_the_language() {
         let mut output = String::new();
-        write_agent_instructions(&mut output).unwrap();
+        write_agent_instructions(&mut output, Some(Language::Rust)).unwrap();
+        assert!(output.contains("This is a Rust project."));
+        assert!(!output.contains("### Python"));
+        for rule in Rule::ALL {
+            let line = format!("- `{}` ", rule.code());
+            assert_eq!(output.contains(&line), rule.applies_to(Language::Rust));
+        }
+        assert!(output.contains("Fix: Add `///` comments"));
+    }
+
+    /// Without a project, the agent instructions contain every profile and every rule.
+    #[test]
+    fn the_agent_instructions_without_a_project_list_each_rule() {
+        let mut output = String::new();
+        write_agent_instructions(&mut output, None).unwrap();
+        for language in Language::ALL {
+            assert!(output.contains(&format!("### {}\n", language.name())));
+        }
         for rule in Rule::ALL {
             assert!(output.contains(&format!("- `{}` ", rule.code())));
         }
+        assert!(output.contains("Languages: Python, Rust.\n"));
     }
 
+    /// A rule lists the languages that it has a profile for, such as only Python for `__all__`.
+    #[test]
+    fn a_rule_applies_to_its_languages() {
+        assert_eq!(
+            Rule::MissingModuleDocs.languages(),
+            [Language::Python, Language::Rust]
+        );
+        assert!(Rule::MissingAll.applies_to(Language::Python));
+        assert!(!Rule::MissingAll.applies_to(Language::Rust));
+        assert_eq!(Rule::GlobReexport.languages(), [Language::Rust]);
+        for rule in Rule::ALL {
+            let profiles = describe_rule(rule).profiles.iter();
+            let languages: Vec<Language> = profiles.map(|profile| profile.language).collect();
+            assert_eq!(languages, rule.languages());
+        }
+    }
+
+    /// Each rule has a different name.
     #[test]
     fn rule_names_are_unique() {
-        let mut names: Vec<&str> = Rule::ALL
-            .iter()
-            .map(|rule| describe_rule(*rule).name)
-            .collect();
+        let texts: Vec<&RuleText> = Rule::ALL.iter().map(|rule| describe_rule(*rule)).collect();
+        let mut names: Vec<&str> = texts.iter().map(|text| text.name).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), Rule::COUNT);
+    }
+
+    /// A `RuleText` has a name, a summary, an explanation and a profile with a fix.
+    #[test]
+    fn a_rule_text_has_no_empty_part() {
+        let text: &RuleText = describe_rule(Rule::MissingTestModule);
+        assert_eq!(text.name, "missing-test-module");
+        assert!(!text.summary.is_empty());
+        assert!(!text.explanation.is_empty());
+        let profile: &RuleProfile = text.profile(Language::Python).unwrap();
+        assert!(profile.fix.starts_with("Create the test file"));
+        assert!(
+            describe_rule(Rule::MissingAll)
+                .profile(Language::Rust)
+                .is_none()
+        );
+    }
+
+    /// A `Severity` has a lower case name, and the default level of a rule contains one.
+    #[test]
+    fn a_severity_has_a_name_and_is_part_of_a_default_level() {
+        assert_eq!(Severity::Error.name(), "error");
+        assert_eq!(Severity::Warning.name(), "warning");
+        assert_eq!(
+            Rule::MissingTestModule.default_level(),
+            RuleLevel::Reported(Severity::Error)
+        );
+        assert_eq!(
+            Rule::GeneratedTitle.default_level(),
+            RuleLevel::Reported(Severity::Warning)
+        );
     }
 }

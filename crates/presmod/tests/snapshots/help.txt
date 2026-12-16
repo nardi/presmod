@@ -9,7 +9,7 @@ Commands:
   explain  Prints a rule as markdown, or a list of all rules without a code
 
 Arguments:
-  [TARGET]  The module for `presmod show`: a dotted module path, a source module, a test file or a package directory
+  [TARGET]  The module for `presmod show`: a module path, a source module, a test file or a package directory
 
 Options:
       --color <COLOR>          Controls the use of color in the output [default: auto] [possible values: auto, always, never]

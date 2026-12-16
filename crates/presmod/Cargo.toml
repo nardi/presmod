@@ -6,8 +6,19 @@ rust-version = "1.97"
 description = "Checks the presentable modules convention and renders module posters"
 license-file = "../../LICENSE.md"
 repository = "https://github.com/nardi/presmod"
-readme = "../../README.md"
-publish = false
+documentation = "https://nardi.github.io/presmod/"
+readme = "README.md"
+keywords = ["documentation", "linter", "python", "rust", "testing"]
+categories = ["command-line-utilities", "development-tools"]
+
+# `cargo binstall` downloads the binary from the archives in the GitHub release.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/presmod-{ target }{ archive-suffix }"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [dependencies]
 ruff_python_parser = "=0.0.22"
@@ -31,6 +42,9 @@ futures-util = "0.3.34"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "macros", "signal", "sync", "time"] }
 similar = "3.2.1"
+syn = { version = "3.0.10", features = ["full", "visit", "extra-traits"] }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+mimalloc = "0.1.52"
 
 [dev-dependencies]
 tempfile = "3.27.0"

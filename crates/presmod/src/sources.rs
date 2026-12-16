@@ -1,5 +1,5 @@
 //! Contains `SourceStore`, which contains the source text and the syntax tree for each
-//! parsed file, and `SourceFile`, the entry for one file.
+//! parsed file, and `SourceFile`, the entry for one file in Python or Rust.
 //!
 //! The poster types borrow string slices from the files in the store, so the store is
 //! created before the posters and is not changed while they exist.
@@ -8,42 +8,95 @@ use ruff_python_ast::{ModModule, PySourceType, Stmt};
 use ruff_python_parser::{Parsed, parse_unchecked_source};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-/// The source text and the syntax tree for one Python file.
+use crate::language::Language;
+use crate::rust_syntax::{RustSyntax, parse_rust_file};
+
+/// The syntax tree for one file, which depends on the language of the file.
+pub enum SyntaxTree {
+    /// The syntax tree and the tokens for a Python file.
+    Python(Parsed<ModModule>),
+    /// The syntax tree and the documentation for a Rust file.
+    Rust(RustSyntax),
+}
+
+/// The source text and the syntax tree for one Python or Rust file.
 pub struct SourceFile {
     /// The path relative to the project root, with `/` as the separator.
     pub path: String,
     /// The source text.
     pub text: String,
-    /// The syntax tree and the tokens.
-    pub parsed: Parsed<ModModule>,
+    /// The syntax tree.
+    pub syntax: SyntaxTree,
     /// The byte offset at which each line starts.
     line_starts: Vec<u32>,
 }
 
 impl SourceFile {
-    /// Parses `text` as the content of the file at `path`.
+    /// Parses `text` as the content of the file at `path`, with the parser for `language`.
     ///
-    /// The parser recovers from syntax errors, so a file with an error still has a
-    /// syntax tree for the statements that it can parse.
-    pub fn parse(path: String, text: String) -> SourceFile {
-        let parsed = parse_unchecked_source(&text, PySourceType::Python);
+    /// The Python parser recovers from syntax errors, so a Python file with an error
+    /// still has a syntax tree for the statements that it can parse. The Rust parser
+    /// does not recover, so a Rust file with an error has an empty syntax tree. An error
+    /// in the body of a Rust function outside test code is not found, because
+    /// `parse_rust_file` removes these bodies.
+    pub fn parse(language: Language, path: String, text: String) -> SourceFile {
         let line_starts = std::iter::once(0)
             .chain(
                 text.match_indices('\n')
                     .map(|(position, _)| u32::try_from(position + 1).unwrap_or(u32::MAX)),
             )
             .collect();
+        let syntax = match language {
+            Language::Python => {
+                SyntaxTree::Python(parse_unchecked_source(&text, PySourceType::Python))
+            }
+            Language::Rust => SyntaxTree::Rust(parse_rust_file(&text)),
+        };
         SourceFile {
             path,
             text,
-            parsed,
+            syntax,
             line_starts,
         }
     }
 
-    /// Returns the module-level statements.
+    /// Returns the language of the file.
+    pub fn language(&self) -> Language {
+        match self.syntax {
+            SyntaxTree::Python(_) => Language::Python,
+            SyntaxTree::Rust(_) => Language::Rust,
+        }
+    }
+
+    /// Returns whether the parser reported a syntax error.
+    pub fn has_syntax_errors(&self) -> bool {
+        match &self.syntax {
+            SyntaxTree::Python(parsed) => parsed.has_syntax_errors(),
+            SyntaxTree::Rust(syntax) => syntax.has_errors,
+        }
+    }
+
+    /// Returns the module-level statements, which are empty for a Rust file.
     pub fn statements(&self) -> &[Stmt] {
-        &self.parsed.syntax().body
+        match &self.syntax {
+            SyntaxTree::Python(parsed) => &parsed.syntax().body,
+            SyntaxTree::Rust(_) => &[],
+        }
+    }
+
+    /// Returns the syntax tree of a Rust file, or `None` for a Python file.
+    pub fn rust(&self) -> Option<&RustSyntax> {
+        match &self.syntax {
+            SyntaxTree::Python(_) => None,
+            SyntaxTree::Rust(syntax) => Some(syntax),
+        }
+    }
+
+    /// Returns the byte offset of a position that `proc_macro2` reports.
+    ///
+    /// The line is counted from 1. The column counts characters from 0.
+    pub fn offset_at(&self, line: usize, column: usize) -> TextSize {
+        offset_in_lines(&self.text, &self.line_starts, line, column)
     }
 
     /// Returns the line number, counted from 1, that contains the byte at `offset`.
@@ -79,21 +132,45 @@ impl SourceFile {
     }
 }
 
+/// Returns the byte offset of the character at `column` in `line`, clamped to the line.
+pub fn offset_in_lines(text: &str, line_starts: &[u32], line: usize, column: usize) -> TextSize {
+    let Some(start) = line_starts.get(line.saturating_sub(1)).copied() else {
+        return TextSize::new(u32::try_from(text.len()).unwrap_or(u32::MAX));
+    };
+    let rest = &text[start as usize..];
+    let line_text = rest.split('\n').next().unwrap_or_default();
+    let offset = line_text
+        .char_indices()
+        .nth(column)
+        .map_or(line_text.len(), |(position, _)| position);
+    TextSize::new(start + u32::try_from(offset).unwrap_or(0))
+}
+
 /// An index into the files in a `SourceStore`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FileId(pub u32);
 
-/// The parsed files for one command.
-#[derive(Default)]
+/// The parsed files for one command, which are all in the language of the project.
 pub struct SourceStore {
+    /// The language of the files.
+    language: Language,
     /// The files in the order in which they were added.
     files: Vec<SourceFile>,
 }
 
 impl SourceStore {
+    /// Creates an empty store for files in `language`.
+    pub fn new(language: Language) -> SourceStore {
+        SourceStore {
+            language,
+            files: Vec::new(),
+        }
+    }
+
     /// Parses a file and adds it to the store.
     pub fn add(&mut self, path: String, text: String) -> FileId {
-        self.files.push(SourceFile::parse(path, text));
+        self.files
+            .push(SourceFile::parse(self.language, path, text));
         FileId(u32::try_from(self.files.len() - 1).unwrap_or(u32::MAX))
     }
 
@@ -125,11 +202,20 @@ impl TextLength for String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how source files count lines and how the source store finds files.
+    use super::{FileId, SourceFile, SourceStore, SyntaxTree, offset_in_lines};
+    use crate::language::Language;
+    use ruff_text_size::TextRange;
+    use ruff_text_size::TextSize;
 
+    /// Line numbers start at one, and the line helpers return the start and end offsets of a line.
     #[test]
     fn lines_are_counted_from_one() {
-        let file = SourceFile::parse("a.py".to_owned(), "x = 1\ny = 2\n".to_owned());
+        let file = SourceFile::parse(
+            Language::Python,
+            "a.py".to_owned(),
+            "x = 1\ny = 2\n".to_owned(),
+        );
         assert_eq!(file.statements().len(), 2);
         assert_eq!(file.line_number(TextSize::new(0)), 1);
         assert_eq!(file.line_number(TextSize::new(6)), 2);
@@ -143,19 +229,53 @@ mod tests {
         );
     }
 
+    /// The `SyntaxTree` of a file depends on the extension of its path.
+    #[test]
+    fn the_syntax_tree_depends_on_the_file_extension() {
+        let python = SourceFile::parse(Language::Python, "a.py".to_owned(), "x = 1\n".to_owned());
+        assert!(matches!(python.syntax, SyntaxTree::Python(_)));
+        assert!(python.rust().is_none());
+        let rust = SourceFile::parse(Language::Rust, "a.rs".to_owned(), "fn f() {}\n".to_owned());
+        assert!(matches!(rust.syntax, SyntaxTree::Rust(_)));
+        assert!(rust.rust().is_some());
+    }
+
+    /// The last line ends at the end of the text when the text has no final newline.
     #[test]
     fn the_last_line_ends_at_the_end_of_the_text() {
-        let file = SourceFile::parse("a.py".to_owned(), "x = 1".to_owned());
+        let file = SourceFile::parse(Language::Python, "a.py".to_owned(), "x = 1".to_owned());
         assert_eq!(file.line_end(TextSize::new(2)), TextSize::new(5));
     }
 
+    /// A Rust file reports its syntax errors and has no module-level statements.
+    #[test]
+    fn rust_files_have_no_statements() {
+        let broken = SourceFile::parse(Language::Rust, "a.rs".to_owned(), "fn f( {\n".to_owned());
+        assert!(broken.has_syntax_errors());
+        assert!(broken.statements().is_empty());
+        let valid = SourceFile::parse(Language::Rust, "b.rs".to_owned(), "fn f() {}\n".to_owned());
+        assert!(!valid.has_syntax_errors());
+    }
+
+    /// An offset in a line past the end of the text is the length of the text.
+    #[test]
+    fn a_line_past_the_end_is_the_end_of_the_text() {
+        let text = "x = 1\ny = 2\n";
+        let line_starts = [0, 6];
+        assert_eq!(offset_in_lines(text, &line_starts, 9, 0), TextSize::new(12));
+    }
+
+    /// The source store finds a file by its path and reports files with syntax errors.
     #[test]
     fn the_store_finds_files_by_path() {
-        let mut store = SourceStore::default();
+        let mut store = SourceStore::new(Language::Python);
         let first = store.add("a.py".to_owned(), "def f(:\n".to_owned());
         let second = store.add("b.py".to_owned(), "x = 1\n".to_owned());
         assert_eq!(store.find("b.py"), Some(second));
+        // A `FileId` is the position of the file in the store, counted from 0.
+        assert_eq!(first, FileId(0));
+        assert_eq!(second, FileId(1));
         assert_eq!(store.find("c.py"), None);
-        assert!(store.get(first).parsed.has_syntax_errors());
+        assert!(store.get(first).has_syntax_errors());
     }
 }

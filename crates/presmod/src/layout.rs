@@ -5,17 +5,14 @@
 //! The layout depends only on file paths, so this module reads no file content. It walks
 //! the project directory once and skips the files that git ignores and the hidden files.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::settings::Settings;
+use crate::language::Language;
 
-/// The name of the directory that contains the package in a `src` layout.
-const SOURCE_DIRECTORY: &str = "src";
-
-/// A Python file in the project, with the metadata that the cache compares.
+/// A source file in the project, with the metadata that the cache compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
     /// The path relative to the project root, with `/` as the separator.
@@ -48,6 +45,9 @@ pub enum TestLayout {
     Sibling,
     /// The test files are below a test root, relative to the project root.
     Mirrored { test_root: String },
+    /// The tests are in a module inside each source file, so each source file is also its
+    /// own test file. This is the layout of Rust projects.
+    Inline,
 }
 
 /// The test file for a source module.
@@ -62,6 +62,8 @@ pub enum TestFileLookup {
 /// The source modules and test files in a project.
 #[derive(Debug)]
 pub struct ProjectLayout {
+    /// The language of the project.
+    pub language: Language,
     /// The name of the top-level package.
     pub package: String,
     /// The directory of the top-level package, relative to the project root.
@@ -116,30 +118,8 @@ impl fmt::Display for LayoutError {
     }
 }
 
-/// Returns the test file name for a source module file name.
-///
-/// The name is `test_` followed by the module name without leading underscores. For a
-/// name with two leading and two trailing underscores, such as `__init__.py`, the
-/// trailing underscores are removed as well.
-pub fn create_test_file_name(file_name: &str) -> String {
-    let stem = file_name.strip_suffix(".py").unwrap_or(file_name);
-    let name = match stem
-        .strip_prefix("__")
-        .and_then(|rest| rest.strip_suffix("__"))
-    {
-        Some(inner) if !inner.is_empty() => inner,
-        _ => stem.trim_start_matches('_'),
-    };
-    format!("test_{name}.py")
-}
-
-/// Returns whether a file name is a pytest test file name.
-fn is_test_file_name(file_name: &str) -> bool {
-    file_name.starts_with("test_") && file_name.ends_with(".py")
-}
-
 /// Returns the directory and the file name in a relative path.
-fn split_path(path: &str) -> (&str, &str) {
+pub(crate) fn split_path(path: &str) -> (&str, &str) {
     match path.rfind('/') {
         Some(position) => (&path[..position], &path[position + 1..]),
         None => ("", path),
@@ -147,7 +127,7 @@ fn split_path(path: &str) -> (&str, &str) {
 }
 
 /// Returns `path` relative to `directory`, if the path is in the directory.
-fn strip_directory<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
+pub(crate) fn strip_directory<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
     if directory.is_empty() {
         return Some(path);
     }
@@ -155,7 +135,7 @@ fn strip_directory<'a>(path: &'a str, directory: &str) -> Option<&'a str> {
 }
 
 /// Joins a directory and a relative path with `/`.
-fn join_path(directory: &str, path: &str) -> String {
+pub(crate) fn join_path(directory: &str, path: &str) -> String {
     match (directory.is_empty(), path.is_empty()) {
         (true, _) => path.to_owned(),
         (_, true) => directory.to_owned(),
@@ -169,11 +149,11 @@ fn path_to_string(path: &Path) -> String {
     parts.join("/")
 }
 
-/// Returns the Python files in the project, sorted by path.
+/// Returns the source files of `language` in the project, sorted by path.
 ///
-/// The walk skips hidden files and directories and the files that a `.gitignore` file
+/// The walk skips hidden files and directories and the files that a gitignore file
 /// ignores, also outside a git repository.
-pub fn walk_project_files(project_root: &Path) -> Vec<ProjectFile> {
+pub fn walk_project_files(project_root: &Path, language: Language) -> Vec<ProjectFile> {
     let walker = ignore::WalkBuilder::new(project_root)
         .require_git(false)
         .sort_by_file_path(Ord::cmp)
@@ -181,7 +161,10 @@ pub fn walk_project_files(project_root: &Path) -> Vec<ProjectFile> {
     let mut files = Vec::new();
     for entry in walker.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "py") {
+        if path
+            .extension()
+            .is_none_or(|extension| extension != language.source_extension())
+        {
             continue;
         }
         let Some(metadata) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else {
@@ -203,131 +186,36 @@ pub fn walk_project_files(project_root: &Path) -> Vec<ProjectFile> {
     files
 }
 
-/// Returns the normalized project name, as a package name.
-fn normalize_package_name(name: &str) -> String {
-    name.replace(['-', '.'], "_").to_lowercase()
-}
-
-/// Returns the directory of the top-level package, relative to the project root.
-fn find_package_root(
-    settings: &Settings,
-    files: &[ProjectFile],
-) -> Result<(String, String), LayoutError> {
-    let has_file = |path: &str| {
-        files
-            .binary_search_by(|file| file.path.as_str().cmp(path))
-            .is_ok()
-    };
-    let find_directory = |package: &str| {
-        let with_source = format!("{SOURCE_DIRECTORY}/{package}");
-        if has_file(&format!("{with_source}/__init__.py")) {
-            Some(with_source)
-        } else if has_file(&format!("{package}/__init__.py")) {
-            Some(package.to_owned())
-        } else {
-            None
-        }
-    };
-    if let Some(package) = &settings.package {
-        return find_directory(package)
-            .map(|directory| (package.clone(), directory))
-            .ok_or_else(|| LayoutError::ConfiguredPackageNotFound {
-                package: package.clone(),
-            });
-    }
-    if let Some(name) = &settings.project_name {
-        let package = normalize_package_name(name);
-        if let Some(directory) = find_directory(&package) {
-            return Ok((package, directory));
-        }
-    }
-    // Without a match for the project name, a single package in `src`, or else in the
-    // project root, is the top-level package.
-    for parent in [SOURCE_DIRECTORY, ""] {
-        let mut packages = files.iter().filter_map(|file| {
-            let relative = strip_directory(&file.path, parent)?;
-            let (directory, name) = split_path(relative);
-            (name == "__init__.py" && !directory.is_empty() && !directory.contains('/'))
-                .then_some(directory)
-        });
-        if let (Some(package), None) = (packages.next(), packages.next()) {
-            return Ok((package.to_owned(), join_path(parent, package)));
-        }
-    }
-    Err(LayoutError::PackageNotFound)
-}
-
 impl ProjectLayout {
-    /// Finds the package, the source modules and the test files in the project files.
-    pub fn discover(
-        settings: &Settings,
-        files: Vec<ProjectFile>,
-    ) -> Result<ProjectLayout, LayoutError> {
-        let (package, package_root) = find_package_root(settings, &files)?;
-        let package_directories: Vec<&str> = files
-            .iter()
-            .filter_map(|file| {
-                let relative = strip_directory(&file.path, &package_root)?;
-                let (directory, name) = split_path(relative);
-                (name == "__init__.py").then_some(directory)
-            })
-            .collect();
-        let mut source_modules = Vec::new();
-        let mut sibling_tests = Vec::new();
-        let mut other_tests = Vec::new();
-        for file in &files {
-            let Some(relative) = strip_directory(&file.path, &package_root) else {
-                if is_test_file_name(split_path(&file.path).1) {
-                    other_tests.push(file.clone());
-                }
-                continue;
-            };
-            let (directory, name) = split_path(relative);
-            // A directory without `__init__.py` is not a package, so its files are not modules.
-            if package_directories.binary_search(&directory).is_err() {
-                continue;
-            }
-            if is_test_file_name(name) {
-                sibling_tests.push(file.clone());
-            } else if name != "conftest.py" {
-                source_modules.push(create_source_module(
-                    &package,
-                    directory,
-                    name,
-                    file.clone(),
-                ));
-            }
-        }
+    /// Creates a layout from source modules that are sorted by path.
+    ///
+    /// The lookup of the test files follows `test_layout`. For the inline layout, the key
+    /// of a module is the path of its file. Otherwise, the key is the package directory
+    /// and the test file name.
+    pub fn new(
+        language: Language,
+        package: String,
+        package_root: String,
+        test_layout: TestLayout,
+        source_modules: Vec<SourceModuleFile>,
+        test_files: Vec<ProjectFile>,
+    ) -> ProjectLayout {
         let mut modules_by_test_name: HashMap<(String, String), Vec<usize>> = HashMap::new();
         let mut module_indexes = HashMap::new();
         for (index, module) in source_modules.iter().enumerate() {
             module_indexes.insert(module.module_path.clone(), index);
-            modules_by_test_name
-                .entry((
+            let key = if test_layout == TestLayout::Inline {
+                (module.file.path.clone(), String::new())
+            } else {
+                (
                     module.package_directory.clone(),
                     module.test_file_name.clone(),
-                ))
-                .or_default()
-                .push(index);
+                )
+            };
+            modules_by_test_name.entry(key).or_default().push(index);
         }
-        let test_root = match &settings.test_root {
-            Some(root) => Some(root.clone()),
-            None => detect_test_root(&other_tests, &modules_by_test_name),
-        };
-        let mut test_files = sibling_tests;
-        let test_layout = match test_root {
-            Some(test_root) => {
-                test_files.extend(
-                    other_tests
-                        .into_iter()
-                        .filter(|file| strip_directory(&file.path, &test_root).is_some()),
-                );
-                TestLayout::Mirrored { test_root }
-            }
-            None => TestLayout::Sibling,
-        };
-        test_files.sort_by(|first, second| first.path.cmp(&second.path));
-        Ok(ProjectLayout {
+        ProjectLayout {
+            language,
             package,
             package_root,
             test_layout,
@@ -335,7 +223,29 @@ impl ProjectLayout {
             test_files,
             module_indexes,
             modules_by_test_name,
-        })
+        }
+    }
+
+    /// Creates the layout for the inline test layout from source modules that are sorted
+    /// by path. The test files are the files of the source modules.
+    pub fn from_inline_modules(
+        language: Language,
+        package: String,
+        package_root: String,
+        source_modules: Vec<SourceModuleFile>,
+    ) -> ProjectLayout {
+        let test_files = source_modules
+            .iter()
+            .map(|module| module.file.clone())
+            .collect();
+        Self::new(
+            language,
+            package,
+            package_root,
+            TestLayout::Inline,
+            source_modules,
+            test_files,
+        )
     }
 
     /// Returns the index of the source module with the dotted path `module_path`.
@@ -361,6 +271,9 @@ impl ProjectLayout {
     ///
     /// The sibling test file takes precedence over the mirrored test file.
     pub fn find_test_file(&self, module: usize) -> TestFileLookup {
+        if self.test_layout == TestLayout::Inline {
+            return TestFileLookup::Found(module);
+        }
         let source = &self.source_modules[module];
         let sibling = join_path(
             &join_path(&self.package_root, &source.package_directory),
@@ -370,7 +283,8 @@ impl ProjectLayout {
             return TestFileLookup::Found(index);
         }
         match &self.test_layout {
-            TestLayout::Sibling => TestFileLookup::Missing {
+            // The inline layout returns before the sibling path is created.
+            TestLayout::Sibling | TestLayout::Inline => TestFileLookup::Missing {
                 expected_path: sibling,
             },
             TestLayout::Mirrored { test_root } => {
@@ -394,9 +308,15 @@ impl ProjectLayout {
     /// more modules when several source modules map to the same test file name.
     pub fn find_source_module(&self, test_file: usize) -> &[usize] {
         let path = &self.test_files[test_file].path;
+        if self.test_layout == TestLayout::Inline {
+            return self
+                .modules_by_test_name
+                .get(&(path.clone(), String::new()))
+                .map_or(&[], Vec::as_slice);
+        }
         let test_root = match &self.test_layout {
             TestLayout::Mirrored { test_root } => test_root,
-            TestLayout::Sibling => &self.package_root,
+            TestLayout::Sibling | TestLayout::Inline => &self.package_root,
         };
         let relative = strip_directory(path, &self.package_root)
             .or_else(|| strip_directory(path, test_root))
@@ -410,6 +330,9 @@ impl ProjectLayout {
     /// Returns the other source modules that map to the same test file name as `module`.
     pub fn find_modules_with_test_name(&self, module: usize) -> &[usize] {
         let source = &self.source_modules[module];
+        if self.test_layout == TestLayout::Inline {
+            return &self.modules_by_test_name[&(source.file.path.clone(), String::new())];
+        }
         &self.modules_by_test_name[&(
             source.package_directory.clone(),
             source.test_file_name.clone(),
@@ -418,8 +341,8 @@ impl ProjectLayout {
 
     /// Returns the source module for a command line target.
     ///
-    /// The target is a dotted module path, a path to a source module or test file, or a
-    /// path to a package directory. A path is relative to `current_directory`. Without a
+    /// The target is a module path in the syntax of the language, a path to a source
+    /// module or test file, or a path to a package directory. A path is relative to `current_directory`. Without a
     /// target, the result is the top-level package.
     pub fn resolve_target(
         &self,
@@ -433,7 +356,8 @@ impl ProjectLayout {
         let Some(target) = target else {
             return self.find_module(&self.package).ok_or_else(not_found);
         };
-        if let Some(index) = self.find_module(target) {
+        let module_path = self.language.parse_module_path(target, &self.package, None);
+        if let Some(index) = module_path.and_then(|path| self.find_module(&path)) {
             return Ok(index);
         }
         let relative = relative_project_path(project_root, &current_directory.join(target))
@@ -491,355 +415,202 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Creates the record for a source module from its location in the package.
-fn create_source_module(
-    package: &str,
-    directory: &str,
-    name: &str,
-    file: ProjectFile,
-) -> SourceModuleFile {
-    let stem = name.strip_suffix(".py").unwrap_or(name);
-    let mut module_path = package.to_owned();
-    for part in directory.split('/').filter(|part| !part.is_empty()) {
-        module_path.push('.');
-        module_path.push_str(part);
-    }
-    let is_package = stem == "__init__";
-    if !is_package {
-        module_path.push('.');
-        module_path.push_str(stem);
-    }
-    SourceModuleFile {
-        file,
-        module_path,
-        package_directory: directory.to_owned(),
-        test_file_name: create_test_file_name(name),
-        is_package,
-    }
-}
-
-/// Returns the test root for which the most test files map to a source module.
-///
-/// The candidates are the directories that contain the test files outside the package.
-/// For equal counts, the shorter path wins. The result is `None` when no test file maps
-/// to a source module.
-fn detect_test_root(
-    test_files: &[ProjectFile],
-    modules_by_test_name: &HashMap<(String, String), Vec<usize>>,
-) -> Option<String> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for file in test_files {
-        let (directory, name) = split_path(&file.path);
-        // Each ancestor directory is a candidate. The part below it must mirror the package.
-        let mut candidate = directory;
-        loop {
-            let below = strip_directory(directory, candidate).unwrap_or_default();
-            let key = (below.to_owned(), name.to_owned());
-            let count = counts.entry(candidate).or_default();
-            if modules_by_test_name.contains_key(&key) {
-                *count += 1;
-            }
-            if candidate.is_empty() {
-                break;
-            }
-            candidate = split_path(candidate).0;
-        }
-    }
-    let mut best: Option<(&str, usize)> = None;
-    for (candidate, count) in counts {
-        let better = match best {
-            None => count > 0,
-            Some((best_candidate, best_count)) => {
-                count > best_count
-                    || (count == best_count && candidate.len() < best_candidate.len())
-            }
-        };
-        if better {
-            best = Some((candidate, count));
-        }
-    }
-    best.map(|(candidate, _)| candidate.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::settings::parse_settings;
+    //! Shows how paths are split and joined, and how the inline layout maps modules.
+    use super::{
+        LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, TestFileLookup, TestLayout,
+        join_path, relative_project_path, split_path, strip_directory, walk_project_files,
+    };
+    use crate::language::Language;
+    use crate::project_testing::write_project_directory;
+    use std::path::Path;
 
-    fn files(paths: &[&str]) -> Vec<ProjectFile> {
-        let mut files: Vec<ProjectFile> = paths
-            .iter()
-            .map(|path| ProjectFile {
-                path: (*path).to_owned(),
-                size: 0,
-                modified: 0,
-            })
-            .collect();
-        files.sort_by(|first, second| first.path.cmp(&second.path));
-        files
-    }
-
-    fn layout(pyproject: &str, paths: &[&str]) -> Result<ProjectLayout, LayoutError> {
-        let settings = parse_settings(PathBuf::from("/project"), pyproject).unwrap();
-        ProjectLayout::discover(&settings, files(paths))
-    }
-
+    /// The path helpers handle the empty directory and the absence of a separator.
     #[test]
-    fn test_file_names_drop_leading_underscores() {
-        assert_eq!(create_test_file_name("tokens.py"), "test_tokens.py");
-        assert_eq!(create_test_file_name("_tokens.py"), "test_tokens.py");
-        assert_eq!(create_test_file_name("__init__.py"), "test_init.py");
-        assert_eq!(create_test_file_name("__main__.py"), "test_main.py");
-        assert_eq!(create_test_file_name("____.py"), "test_.py");
+    fn paths_are_split_stripped_and_joined() {
+        assert_eq!(split_path("a/b/c.rs"), ("a/b", "c.rs"));
+        assert_eq!(split_path("c.rs"), ("", "c.rs"));
+        assert_eq!(strip_directory("a/b.rs", "a"), Some("b.rs"));
+        assert_eq!(strip_directory("a/b.rs", ""), Some("a/b.rs"));
+        assert_eq!(strip_directory("ab/c.rs", "a"), None);
+        assert_eq!(join_path("", "b"), "b");
+        assert_eq!(join_path("a", ""), "a");
+        assert_eq!(join_path("a", "b"), "a/b");
     }
 
+    /// Each source module of the inline layout is the test file of itself.
     #[test]
-    fn the_mirrored_layout_maps_each_test_file() {
-        let layout = layout(
-            "[project]\nname = \"demo-project\"\n",
-            &[
-                "src/demo/__init__.py",
-                "src/demo/tokens.py",
-                "src/demo/syntax/__init__.py",
-                "src/demo/syntax/_parse.py",
-                "src/demo/data/script.py",
-                "src/demo/conftest.py",
-                "tests/conftest.py",
-                "tests/unit/test_tokens.py",
-                "tests/unit/test_init.py",
-                "tests/unit/syntax/test_parse.py",
-                "tests/unit/syntax/test_missing.py",
-                "tests/integration/test_end_to_end.py",
-            ],
+    fn inline_modules_are_their_own_test_files() {
+        let file = ProjectFile {
+            path: "src/lib.rs".to_owned(),
+            size: 0,
+            modified: 0,
+        };
+        let layout = ProjectLayout::from_inline_modules(
+            Language::Rust,
+            "demo".to_owned(),
+            "src".to_owned(),
+            vec![SourceModuleFile {
+                file,
+                module_path: "demo".to_owned(),
+                package_directory: String::new(),
+                test_file_name: String::new(),
+                is_package: true,
+            }],
+        );
+        assert_eq!(layout.language, Language::Rust);
+        assert_eq!(layout.find_test_file(0), TestFileLookup::Found(0));
+        assert_eq!(layout.find_source_module(0), &[0]);
+        assert_eq!(layout.find_modules_with_test_name(0), &[0]);
+    }
+
+    /// A relative path ignores `.` and `..` parts and works for a deleted file.
+    #[test]
+    fn relative_paths_ignore_dots_and_deleted_files() {
+        assert_eq!(
+            relative_project_path(Path::new("/a/b"), Path::new("/a/b/./c/../d")).as_deref(),
+            Some("d")
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let deleted_file = directory.path().join("src/demo/deleted.py");
+        assert_eq!(
+            relative_project_path(directory.path(), &deleted_file).as_deref(),
+            Some("src/demo/deleted.py")
+        );
+    }
+
+    /// Creates a project file with the given path and no content.
+    fn create_project_file(path: &str) -> ProjectFile {
+        ProjectFile {
+            path: path.to_owned(),
+            size: 0,
+            modified: 0,
+        }
+    }
+
+    /// Creates a layout with the module `demo.tokens` and the given test layout and test files.
+    fn create_layout(test_layout: TestLayout, test_files: &[&str]) -> ProjectLayout {
+        let module = SourceModuleFile {
+            file: create_project_file("src/demo/tokens.py"),
+            module_path: "demo.tokens".to_owned(),
+            package_directory: String::new(),
+            test_file_name: "test_tokens.py".to_owned(),
+            is_package: false,
+        };
+        ProjectLayout::new(
+            Language::Python,
+            "demo".to_owned(),
+            "src/demo".to_owned(),
+            test_layout,
+            vec![module],
+            test_files
+                .iter()
+                .map(|path| create_project_file(path))
+                .collect(),
         )
-        .unwrap();
-        assert_eq!(layout.package_root, "src/demo");
+    }
+
+    /// A `TestLayout` sets the path where the layout expects the test file of a module.
+    #[test]
+    fn test_layouts_set_the_expected_test_file_paths() {
+        let sibling = create_layout(TestLayout::Sibling, &[]);
+        assert_eq!(sibling.language, Language::Python);
         assert_eq!(
-            layout.test_layout,
-            TestLayout::Mirrored {
-                test_root: "tests/unit".to_owned()
-            }
-        );
-        let paths: Vec<&str> = layout
-            .source_modules
-            .iter()
-            .map(|module| module.module_path.as_str())
-            .collect();
-        assert_eq!(
-            paths,
-            ["demo", "demo.syntax", "demo.syntax._parse", "demo.tokens"]
-        );
-        assert_eq!(layout.test_files.len(), 4);
-        let parse = layout.find_module("demo.syntax._parse").unwrap();
-        let test_file = layout
-            .find_test_file_path("tests/unit/syntax/test_parse.py")
-            .unwrap();
-        assert_eq!(
-            layout.find_test_file(parse),
-            TestFileLookup::Found(test_file)
-        );
-        assert_eq!(layout.find_source_module(test_file), [parse]);
-        let missing = layout
-            .find_test_file_path("tests/unit/syntax/test_missing.py")
-            .unwrap();
-        assert!(layout.find_source_module(missing).is_empty());
-        let syntax = layout.find_module("demo.syntax").unwrap();
-        assert_eq!(
-            layout.find_test_file(syntax),
+            sibling.find_test_file(0),
             TestFileLookup::Missing {
-                expected_path: "tests/unit/syntax/test_init.py".to_owned()
+                expected_path: "src/demo/test_tokens.py".to_owned()
             }
         );
-    }
-
-    #[test]
-    fn the_sibling_layout_needs_no_test_root() {
-        let layout = layout(
-            "[project]\nname = \"Demo\"\n",
-            &[
-                "demo/__init__.py",
-                "demo/_tokens.py",
-                "demo/tokens.py",
-                "demo/test_tokens.py",
-                "demo/test_other.py",
-                "tests/test_unrelated.py",
-            ],
-        )
-        .unwrap();
-        assert_eq!(layout.package, "demo");
-        assert_eq!(layout.test_layout, TestLayout::Sibling);
-        let tokens = layout.find_module("demo.tokens").unwrap();
-        assert_eq!(layout.find_modules_with_test_name(tokens).len(), 2);
-        let test_file = layout.find_test_file_path("demo/test_tokens.py").unwrap();
+        let mirrored_layout = TestLayout::Mirrored {
+            test_root: "tests".to_owned(),
+        };
+        let mirrored = create_layout(mirrored_layout.clone(), &[]);
         assert_eq!(
-            layout.find_test_file(tokens),
-            TestFileLookup::Found(test_file)
-        );
-        assert_eq!(layout.find_source_module(test_file).len(), 2);
-        let init = layout.find_module("demo").unwrap();
-        assert_eq!(
-            layout.find_test_file(init),
+            mirrored.find_test_file(0),
             TestFileLookup::Missing {
-                expected_path: "demo/test_init.py".to_owned()
+                expected_path: "tests/test_tokens.py".to_owned()
             }
         );
-        assert_eq!(layout.test_files.len(), 2);
+        let with_test_file = create_layout(mirrored_layout, &["tests/test_tokens.py"]);
+        assert_eq!(with_test_file.find_test_file(0), TestFileLookup::Found(0));
+        assert_eq!(with_test_file.find_source_module(0), &[0]);
     }
 
+    /// A `LayoutError` has a message that names the missing package, target or source module.
     #[test]
-    fn a_single_package_is_found_without_a_name() {
-        let layout = layout("", &["src/only/__init__.py", "src/only/a.py"]).unwrap();
-        assert_eq!(layout.package, "only");
-        let layout = super::tests::layout("", &["only/__init__.py", "other/__init__.py"]);
-        assert_eq!(layout.unwrap_err(), LayoutError::PackageNotFound);
-        let layout = super::tests::layout("", &["root/__init__.py"]).unwrap();
-        assert_eq!(layout.package_root, "root");
-    }
-
-    #[test]
-    fn a_configured_package_must_exist() {
-        let error =
-            layout("[tool.presmod]\npackage = \"x\"\n", &["src/y/__init__.py"]).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "The package `x` has no `__init__.py` file in `src/x` or `x`."
-        );
+    fn layout_errors_have_messages_with_the_names() {
         assert!(
             LayoutError::PackageNotFound
                 .to_string()
                 .starts_with("No package was found.")
         );
-    }
-
-    #[test]
-    fn a_configured_test_root_replaces_the_detection() {
-        let layout = layout(
-            "[tool.presmod]\npackage = \"demo\"\ntest-root = \"checks\"\n",
-            &[
-                "demo/__init__.py",
-                "demo/a.py",
-                "checks/test_a.py",
-                "tests/test_a.py",
-            ],
-        )
-        .unwrap();
-        assert_eq!(layout.test_files.len(), 1);
-        assert_eq!(layout.test_files[0].path, "checks/test_a.py");
-    }
-
-    #[test]
-    fn the_shorter_test_root_wins_a_tie() {
-        let layout = layout(
-            "[tool.presmod]\npackage = \"demo\"\n",
-            &[
-                "demo/__init__.py",
-                "demo/a.py",
-                "tests/test_a.py",
-                "tests/x/test_a.py",
-            ],
-        )
-        .unwrap();
+        let configured = LayoutError::ConfiguredPackageNotFound {
+            package: "demo".to_owned(),
+        };
         assert_eq!(
-            layout.test_layout,
-            TestLayout::Mirrored {
-                test_root: "tests".to_owned()
-            }
+            configured.to_string(),
+            "The package `demo` has no `__init__.py` file in `src/demo` or `demo`."
         );
-        let layout = super::tests::layout(
-            "[tool.presmod]\npackage = \"demo\"\n",
-            &["demo/__init__.py", "demo/a.py", "test_a.py"],
-        )
-        .unwrap();
+        let orphan = LayoutError::OrphanTestFile {
+            path: "tests/test_orphan.py".to_owned(),
+        };
         assert_eq!(
-            layout.test_layout,
-            TestLayout::Mirrored {
-                test_root: String::new()
-            }
+            orphan.to_string(),
+            "The test file `tests/test_orphan.py` has no source module, so it has no poster."
         );
     }
 
+    /// A target without a module returns a `LayoutError`, which names the target or the orphan test file.
     #[test]
-    fn targets_resolve_to_modules() {
+    fn unknown_targets_and_orphan_test_files_are_layout_errors() {
+        let layout = create_layout(
+            TestLayout::Mirrored {
+                test_root: "tests".to_owned(),
+            },
+            &["tests/test_orphan.py", "tests/test_tokens.py"],
+        );
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        for path in [
-            "src/demo/__init__.py",
-            "src/demo/a.py",
-            "src/demo/test_a.py",
-            "src/demo/test_orphan.py",
-            "src/demo/sub/__init__.py",
-        ] {
-            let full = root.join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, "").unwrap();
-        }
-        // A directory with a Python file name is not a module.
-        std::fs::create_dir(root.join("src/demo/folder.py")).unwrap();
-        std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
-        let settings = crate::settings::load_settings(root).unwrap();
-        let layout = ProjectLayout::discover(&settings, walk_project_files(root)).unwrap();
-        assert!(layout.find_module("demo.folder").is_none());
-        let name = |index: usize| layout.source_modules[index].module_path.clone();
+        let resolve =
+            |target: &str| layout.resolve_target(Some(target), directory.path(), directory.path());
+        assert_eq!(resolve("demo.tokens"), Ok(0));
+        assert_eq!(resolve("tests/test_tokens.py"), Ok(0));
         assert_eq!(
-            name(layout.resolve_target(None, root, root).unwrap()),
-            "demo"
+            resolve("missing"),
+            Err(LayoutError::TargetNotFound {
+                target: "missing".to_owned()
+            })
         );
         assert_eq!(
-            name(layout.resolve_target(Some("demo.a"), root, root).unwrap()),
-            "demo.a"
+            resolve("tests/test_orphan.py"),
+            Err(LayoutError::OrphanTestFile {
+                path: "tests/test_orphan.py".to_owned()
+            })
         );
-        let source = root.join("src/demo");
+    }
+
+    /// The walk returns the source files of the language sorted by path, and skips hidden and ignored files.
+    #[test]
+    fn the_walk_skips_hidden_and_ignored_files() {
+        let directory = write_project_directory(&[
+            (".gitignore", "ignored/\n"),
+            ("src/demo/b.py", "b = 2\n"),
+            ("src/demo/a.py", "a = 1\n"),
+            ("src/demo/sub/c.py", "c = 3\n"),
+            ("src/demo/main.rs", "fn main() {}\n"),
+            (".hidden/d.py", "d = 4\n"),
+            ("ignored/e.py", "e = 5\n"),
+        ]);
+        let python_files = walk_project_files(directory.path(), Language::Python);
+        let paths: Vec<&str> = python_files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(
-            name(layout.resolve_target(Some("a.py"), root, &source).unwrap()),
-            "demo.a"
+            paths,
+            ["src/demo/a.py", "src/demo/b.py", "src/demo/sub/c.py"]
         );
-        assert_eq!(
-            name(
-                layout
-                    .resolve_target(Some("test_a.py"), root, &source)
-                    .unwrap()
-            ),
-            "demo.a"
-        );
-        assert_eq!(
-            name(layout.resolve_target(Some("sub"), root, &source).unwrap()),
-            "demo.sub"
-        );
-        assert_eq!(
-            name(
-                layout
-                    .resolve_target(Some("./sub/../a.py"), root, &source)
-                    .unwrap()
-            ),
-            "demo.a"
-        );
-        let error = layout
-            .resolve_target(Some("missing.py"), root, root)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "`missing.py` is not a module path, a source module, a test file or a package directory."
-        );
-        let error = layout
-            .resolve_target(Some("test_orphan.py"), root, &source)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "The test file `src/demo/test_orphan.py` has no source module, so it has no poster."
-        );
-        assert!(
-            layout
-                .resolve_target(Some("/elsewhere"), root, root)
-                .is_err()
-        );
-        assert_eq!(
-            relative_project_path(Path::new("/a/b"), Path::new("/a/b/./c/../d")).as_deref(),
-            Some("d")
-        );
-        let deleted_file = root.join("src/demo/deleted.py");
-        assert_eq!(
-            relative_project_path(root, &deleted_file).as_deref(),
-            Some("src/demo/deleted.py")
-        );
+        assert_eq!(python_files[0].size, 6);
+        assert!(python_files[0].modified > 0);
+        let rust_files = walk_project_files(directory.path(), Language::Rust);
+        assert_eq!(rust_files.len(), 1);
+        assert_eq!(rust_files[0].path, "src/demo/main.rs");
     }
 }

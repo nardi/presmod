@@ -1,5 +1,5 @@
-//! Contains `create_demonstrations_section`, which divides a test file into code blocks,
-//! chapters and demonstrations, and `find_demonstrated_names`, which finds the
+//! Contains `create_python_demonstrations_section`, which divides a test file into code blocks,
+//! chapters and demonstrations, and `find_python_demonstrated_names`, which finds the
 //! definitions that each demonstration refers to.
 //!
 //! The demonstrations section shows the whole test file in source order. A test item
@@ -12,18 +12,20 @@ use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextLen, TextSize};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
-use crate::definition_order::report_late_definitions;
+use crate::code_blocks::read_code_block;
 use crate::docstrings::{read_body_docstring, string_statement};
 use crate::imports::{ImportBinding, ImportSummary};
-use crate::index::{ModuleId, NameTarget, ProjectIndex, is_test_class_name, is_test_function_name};
-use crate::posters::{
+use crate::index::{ModuleId, NameTarget, ProjectIndex};
+use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
-    DemonstrationsSection, IndentedCode, Numbering, PosterTestFile, TestFileItem,
+    DemonstrationsSection, IndentedCode, NameUse, Numbering, PosterTestFile, TestFileItem,
 };
+use crate::python::definition_order::report_late_definitions;
+use crate::python::summary::{is_test_class_name, is_test_function_name};
 use crate::rules::Rule;
 use crate::sources::SourceFile;
 use crate::titles::{GeneratedTitleReason, Title, select_title};
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// A statement in a test file or a test class, by its role on the poster.
 enum TestStatement<'a> {
@@ -48,11 +50,6 @@ fn classify_statement(statement: &Stmt) -> TestStatement<'_> {
     }
 }
 
-/// Returns the number of whitespace characters at the start of a line.
-fn measure_line_indentation(line: &str) -> usize {
-    line.len() - line.trim_start().len()
-}
-
 /// Divides one test file into code blocks, chapters and demonstrations.
 struct TestFileReader<'a, 's> {
     /// The parsed test file.
@@ -61,34 +58,15 @@ struct TestFileReader<'a, 's> {
     file: ViolationFile,
     /// The sink for the rule violations.
     sink: &'s mut ViolationSink<'a>,
+    /// The statements that are part of a code block.
+    setup_statements: Vec<&'a Stmt>,
 }
 
 impl<'a> TestFileReader<'a, '_> {
     /// Returns the code between two offsets, without the blank lines at the start and the
     /// whitespace at the end, or `None` if it contains only whitespace.
     fn read_code(&self, start: TextSize, end: TextSize) -> Option<IndentedCode<'a>> {
-        if start >= end {
-            return None;
-        }
-        let text = &self.source.text[start.to_usize()..end.to_usize()];
-        let content = text.trim();
-        if content.is_empty() {
-            return None;
-        }
-        // The code starts at the start of its first line that is not blank.
-        let leading = &text[..text.len() - text.trim_start().len()];
-        let first_line_start = leading.rfind('\n').map_or(0, |index| index + 1);
-        let text = text[first_line_start..].trim_end();
-        let indentation = text
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(measure_line_indentation)
-            .min()
-            .unwrap_or(0);
-        Some(IndentedCode {
-            text,
-            indentation: u16::try_from(indentation).unwrap_or(u16::MAX),
-        })
+        read_code_block(self.source, start, end)
     }
 
     /// Returns the start of the first line that belongs to a test item: its first
@@ -123,7 +101,7 @@ impl<'a> TestFileReader<'a, '_> {
         let (title, description) = select_title(read_body_docstring(self.source, body));
         if let Title::Generated { reason } = title {
             let rule = match reason {
-                GeneratedTitleReason::MissingDocstring => Rule::MissingTestDocstring,
+                GeneratedTitleReason::MissingDocstring => Rule::MissingTestDocs,
                 GeneratedTitleReason::NotOneSentence => Rule::GeneratedTitle,
             };
             self.sink.report(
@@ -186,6 +164,7 @@ impl<'a> TestFileReader<'a, '_> {
             description,
             body,
             statements,
+            identifiers: Vec::new(),
         }
     }
 
@@ -219,13 +198,13 @@ impl<'a> TestFileReader<'a, '_> {
                 TestStatement::Class(nested) => {
                     let nested_line = self.source.line_number(nested.name.range().start());
                     self.sink.report(
-                        Rule::NestedTestClass,
+                        Rule::NestedChapter,
                         self.file,
                         ViolationLocation::Line(nested_line),
                         Some(nested.name.as_str().into()),
                     );
                 }
-                TestStatement::Code => {}
+                TestStatement::Code => self.setup_statements.push(statement),
             }
         }
         items.extend(
@@ -246,7 +225,7 @@ impl<'a> TestFileReader<'a, '_> {
 
 /// Creates the demonstrations section for a test file and reports `PM008` to `PM011` and
 /// `PM019`.
-pub fn create_demonstrations_section<'a>(
+pub fn create_python_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,
 ) -> DemonstrationsSection<'a> {
@@ -255,14 +234,19 @@ pub fn create_demonstrations_section<'a>(
         test_file: test_file.index,
     };
     report_late_definitions(source, file, sink);
-    let mut reader = TestFileReader { source, file, sink };
+    let mut reader = TestFileReader {
+        source,
+        file,
+        sink,
+        setup_statements: Vec::new(),
+    };
     let statements = source.statements();
     let introduction = read_body_docstring(source, statements);
     let statements = match introduction {
         Some(_) => &statements[1..],
         None => {
             reader.sink.report(
-                Rule::MissingTestFileDocstring,
+                Rule::MissingTestModuleDocs,
                 file,
                 ViolationLocation::File,
                 None,
@@ -307,7 +291,7 @@ pub fn create_demonstrations_section<'a>(
                 items.push(TestFileItem::Chapter(reader.create_class_chapter(class)));
                 position = reader.find_item_end(statement);
             }
-            TestStatement::Code => {}
+            TestStatement::Code => reader.setup_statements.push(statement),
         }
     }
     items.extend(open_chapter.take().map(TestFileItem::Chapter));
@@ -329,6 +313,8 @@ pub fn create_demonstrations_section<'a>(
         introduction,
         numbering,
         items,
+        setup_statements: reader.setup_statements,
+        setup_identifiers: Vec::new(),
     }
 }
 
@@ -417,20 +403,21 @@ impl<'b> Visitor<'b> for ReferenceCollector<'_, '_> {
     }
 }
 
-/// Returns the demonstrations that refer to each definition in `module`, as indexes in
-/// the demonstration order.
+/// Returns where the demonstrations section uses each definition in `module`.
 ///
 /// A demonstration refers to a definition when its body contains a name or attribute
 /// expression that resolves to it through an import from the module itself. An import
-/// through a package that re-exports the definition does not count.
-pub fn find_demonstrated_names<'i>(
+/// through a package that re-exports the definition does not count. The same holds for
+/// the statements in the code blocks between the demonstrations, which are the helpers
+/// and the fixtures of the test file. The imports in a code block are not a use.
+pub fn find_python_demonstrated_names<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
     test_file: usize,
     section: &DemonstrationsSection<'_>,
-) -> HashMap<&'i str, Vec<u16>> {
+) -> HashMap<&'i str, NameUse> {
     let imports = &index.test_summaries[test_file].imports;
-    let mut demonstrated: HashMap<&'i str, Vec<u16>> = HashMap::new();
+    let mut demonstrated: HashMap<&'i str, NameUse> = HashMap::new();
     let mut names = Vec::new();
     for (position, demonstration) in section.demonstrations().enumerate() {
         names.clear();
@@ -443,16 +430,53 @@ pub fn find_demonstrated_names<'i>(
         collector.visit_body(demonstration.statements);
         let position = u16::try_from(position).unwrap_or(u16::MAX);
         for name in &names {
-            demonstrated.entry(name).or_default().push(position);
+            demonstrated
+                .entry(name)
+                .or_default()
+                .demonstrations
+                .push(position);
         }
+    }
+    let DemonstrationsSection::TestFile {
+        setup_statements, ..
+    } = section
+    else {
+        return demonstrated;
+    };
+    names.clear();
+    let mut collector = ReferenceCollector {
+        index,
+        imports,
+        module,
+        names: &mut names,
+    };
+    for statement in setup_statements {
+        collector.visit_stmt(statement);
+    }
+    for name in &names {
+        demonstrated.entry(name).or_default().in_setup_code = true;
     }
     demonstrated
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::project::testing::{DEMO_FILES, render_markdown_poster};
-    use crate::rules::Rule;
+    //! Shows how test files become demonstrations in the rendered poster.
+    use super::{create_python_demonstrations_section, find_python_demonstrated_names};
+    use crate::poster_model::{NameUse, Numbering, PosterTestFile};
+    use crate::project::Project;
+    use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
+    use crate::rules::{Rule, RuleLevel, Severity};
+    use crate::settings::RuleLevels;
+    use crate::violations::ViolationSink;
+
+    /// Returns the project `DEMO_FILES` with `test_file` as the test file of `demo.tokens`.
+    fn load_with_test_file(test_file: &str) -> Project {
+        let mut files = DEMO_FILES.to_vec();
+        files.retain(|(path, _)| *path != "tests/test_tokens.py");
+        files.push(("tests/test_tokens.py", test_file));
+        load_memory_project(&files)
+    }
 
     /// Returns the markdown poster for `demo.tokens` with `test_file` as its test file.
     fn render_with_test_file(test_file: &str) -> (String, Vec<(Rule, Option<String>)>) {
@@ -462,6 +486,7 @@ mod tests {
         render_markdown_poster(&files, "demo.tokens")
     }
 
+    /// A test body on the `def` line and a test with only a docstring are both shown.
     #[test]
     fn a_body_on_the_def_line_and_an_empty_body_are_shown() {
         let (markdown, _) = render_with_test_file(
@@ -475,6 +500,7 @@ mod tests {
         );
     }
 
+    /// A test class without a docstring becomes a chapter with its test methods as sections.
     #[test]
     fn test_classes_without_a_docstring_are_chapters() {
         let (markdown, _) = render_with_test_file(
@@ -488,12 +514,14 @@ mod tests {
         );
     }
 
+    /// A test file without tests adds no demonstrations section.
     #[test]
     fn a_test_file_without_tests_has_no_demonstrations() {
         let (markdown, _) = render_with_test_file("\"\"\"Doc.\"\"\"\n\nvalue = 1\n");
         assert!(!markdown.contains("## Demonstrations"), "{markdown}");
     }
 
+    /// Comments directly above a test are not shown, while a comment on an import line is kept.
     #[test]
     fn comments_directly_above_a_test_are_not_shown() {
         let (markdown, _) = render_with_test_file(
@@ -510,6 +538,31 @@ mod tests {
         assert!(!markdown.contains("About the test"), "{markdown}");
     }
 
+    /// A name that a helper in the test file uses counts as demonstrated, but an import does not.
+    #[test]
+    fn a_helper_in_the_test_file_demonstrates_a_name() {
+        let undemonstrated = |test_file: &str| {
+            let (_, violations) = render_with_test_file(test_file);
+            violations
+                .into_iter()
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .count()
+        };
+        assert_eq!(
+            undemonstrated(
+                "\"\"\"Doc.\"\"\"\n\nfrom demo.tokens import tokenize\n\n\ndef split(text):\n    return tokenize(text)\n\n\nclass TestWords:\n    \"\"\"Words.\"\"\"\n\n    def helper(self):\n        return split(\"a\")\n\n    def test_a(self):\n        \"\"\"A.\"\"\"\n        assert split(\"a\")\n"
+            ),
+            0
+        );
+        assert_eq!(
+            undemonstrated(
+                "\"\"\"Doc.\"\"\"\n\nfrom demo.tokens import tokenize\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert True\n"
+            ),
+            1
+        );
+    }
+
+    /// A name counts as demonstrated only when the test imports it from the module itself.
     #[test]
     fn only_imports_from_the_module_itself_are_demonstrations() {
         let undemonstrated = |test_file: &str| {
@@ -536,6 +589,66 @@ mod tests {
                 "\"\"\"Doc.\"\"\"\n\nfrom demo import tokens\nfrom demo.tokens import *\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert tokens.tokenize(\"a\")\n\n\ndef test_b():\n    \"\"\"B.\"\"\"\n    assert tokenize(\"a\")\n"
             ),
             0
+        );
+    }
+
+    /// A test function that calls an imported function demonstrates it, and an unused one stays undemonstrated.
+    #[test]
+    fn a_test_function_demonstrates_the_function_that_it_calls() {
+        let project = load_with_test_file(
+            "\"\"\"Doc.\"\"\"\n\nfrom demo.tokens import tokenize\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert tokenize(\"a\")\n",
+        );
+        let module = project.index.find_module("demo.tokens").unwrap();
+        let test_file = project.index.test_file(module).unwrap();
+        let levels = RuleLevels([RuleLevel::Reported(Severity::Warning); Rule::COUNT]);
+        let mut sink = ViolationSink::new(levels, levels);
+        let section = create_python_demonstrations_section(
+            PosterTestFile {
+                index: test_file,
+                source: project.test_source(test_file).unwrap(),
+            },
+            &mut sink,
+        );
+        assert!(sink.violations.is_empty(), "{:?}", sink.violations);
+        assert_eq!(section.numbering(), Numbering::SingleChapter);
+        assert_eq!(section.demonstrations().count(), 1);
+        let demonstrated =
+            find_python_demonstrated_names(&project.index, module, test_file, &section);
+        assert_eq!(
+            demonstrated["tokenize"],
+            NameUse {
+                demonstrations: vec![0],
+                in_setup_code: false
+            }
+        );
+        assert_eq!(demonstrated.len(), 1);
+    }
+
+    /// A function that a helper in the test file calls is used in the setup code and in no demonstration.
+    #[test]
+    fn a_function_that_a_helper_calls_is_used_in_the_setup_code() {
+        let project = load_with_test_file(
+            "\"\"\"Doc.\"\"\"\n\nfrom demo.tokens import tokenize\n\n\ndef split(text):\n    return tokenize(text)\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n    assert True\n",
+        );
+        let module = project.index.find_module("demo.tokens").unwrap();
+        let test_file = project.index.test_file(module).unwrap();
+        let levels = RuleLevels([RuleLevel::Reported(Severity::Warning); Rule::COUNT]);
+        let mut sink = ViolationSink::new(levels, levels);
+        let section = create_python_demonstrations_section(
+            PosterTestFile {
+                index: test_file,
+                source: project.test_source(test_file).unwrap(),
+            },
+            &mut sink,
+        );
+        let demonstrated =
+            find_python_demonstrated_names(&project.index, module, test_file, &section);
+        assert_eq!(
+            demonstrated["tokenize"],
+            NameUse {
+                demonstrations: Vec::new(),
+                in_setup_code: true
+            }
         );
     }
 }

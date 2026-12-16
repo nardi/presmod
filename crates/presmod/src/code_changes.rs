@@ -13,8 +13,9 @@ use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::Ranged;
 
 use crate::coverage::CoverageReport;
-use crate::diff::{Change, DemonstrationChange, DiffLine, create_line_diff};
+use crate::diff_model::{Change, DemonstrationChange};
 use crate::docstrings::string_statement;
+use crate::line_diff::{DiffLine, create_line_diff};
 use crate::sources::SourceFile;
 
 /// The location that a code change belongs to.
@@ -254,4 +255,169 @@ fn relate_demonstrations(
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows how the line changes in a source module are assigned to locations.
+
+    use super::{
+        CodeChange, CodeLocation, DemonstrationSources, DemonstrationState, RelatedDemonstration,
+        SourceRevision, create_code_changes,
+    };
+    use crate::diff_model::Change;
+    use crate::diff_model::DemonstrationChange;
+    use crate::diff_model::DemonstrationContent;
+    use crate::language::Language;
+    use crate::sources::SourceFile;
+    use std::collections::HashMap;
+    use std::collections::HashSet;
+
+    /// Returns the code changes between two texts for a module that exports `exported`.
+    fn find_changes(old: &str, new: &str, exported: &[&str]) -> Vec<CodeChange> {
+        let old_source = SourceFile::parse(Language::Python, "old.py".to_owned(), old.to_owned());
+        let new_source = SourceFile::parse(Language::Python, "new.py".to_owned(), new.to_owned());
+        let names: HashSet<&str> = exported.iter().copied().collect();
+        let references = HashMap::new();
+        create_code_changes(
+            &SourceRevision {
+                source: &old_source,
+                exported_names: &names,
+            },
+            &SourceRevision {
+                source: &new_source,
+                exported_names: &names,
+            },
+            &DemonstrationSources {
+                references: &references,
+                demonstrations: &[],
+                coverage: None,
+            },
+        )
+    }
+
+    /// A changed line in a function is counted for the function and not for the module level.
+    #[test]
+    fn a_changed_line_belongs_to_its_definition() {
+        let changes = find_changes(
+            "import os\n\n\ndef run():\n    return 1\n",
+            "import os\n\n\ndef run():\n    return 2\n",
+            &[],
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            changes[0].location,
+            CodeLocation::Definition {
+                name: "run".to_owned()
+            }
+        );
+        assert_eq!(
+            (changes[0].inserted_lines, changes[0].deleted_lines),
+            (1, 1)
+        );
+    }
+
+    /// A changed import is counted at the module level, and blank lines are not counted.
+    #[test]
+    fn imports_and_blank_lines_belong_to_the_module_level() {
+        let changes = find_changes("import os\n", "import os\nimport re\n\n\n", &[]);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].location, CodeLocation::ModuleLevel);
+        assert_eq!(
+            (changes[0].inserted_lines, changes[0].deleted_lines),
+            (1, 0)
+        );
+    }
+
+    /// An assignment is a definition only when `__all__` contains its name.
+    #[test]
+    fn an_assignment_is_a_definition_only_when_exported() {
+        let exported = find_changes("LIMIT = 1\n", "LIMIT = 2\n", &["LIMIT"]);
+        assert_eq!(
+            exported[0].location,
+            CodeLocation::Definition {
+                name: "LIMIT".to_owned()
+            }
+        );
+        let private = find_changes("LIMIT = 1\n", "LIMIT = 2\n", &[]);
+        assert_eq!(private[0].location, CodeLocation::ModuleLevel);
+    }
+
+    /// Returns a demonstration content that has the name and the number.
+    fn create_demonstration(name: &str, number: &str) -> DemonstrationContent {
+        DemonstrationContent {
+            name: name.to_owned(),
+            number: number.to_owned(),
+            title: format!("Title of {name}."),
+            description: String::new(),
+            docstring: String::new(),
+            body: String::new(),
+        }
+    }
+
+    /// A changed definition relates to the demonstrations that refer to it, with their states.
+    #[test]
+    fn related_demonstrations_have_the_state_of_their_change() {
+        let renamed = DemonstrationChange {
+            renamed_from: Some("test_old".to_owned()),
+            change: Change::Unchanged(create_demonstration("test_new", "1.2")),
+        };
+        let demonstrations = [
+            DemonstrationChange {
+                renamed_from: None,
+                change: Change::Unchanged(create_demonstration("test_same", "1.1")),
+            },
+            renamed,
+            DemonstrationChange {
+                renamed_from: None,
+                change: Change::Added(create_demonstration("test_added", "1.3")),
+            },
+            DemonstrationChange {
+                renamed_from: None,
+                change: Change::Removed(create_demonstration("test_removed", "1.4")),
+            },
+        ];
+        let references = HashMap::from([("run".to_owned(), vec![0, 1, 2])]);
+        let old_source = SourceFile::parse(
+            Language::Python,
+            "old.py".to_owned(),
+            "def run():\n    return 1\n".to_owned(),
+        );
+        let new_source = SourceFile::parse(
+            Language::Python,
+            "new.py".to_owned(),
+            "def run():\n    return 2\n".to_owned(),
+        );
+        let names = HashSet::new();
+        let changes = create_code_changes(
+            &SourceRevision {
+                source: &old_source,
+                exported_names: &names,
+            },
+            &SourceRevision {
+                source: &new_source,
+                exported_names: &names,
+            },
+            &DemonstrationSources {
+                references: &references,
+                demonstrations: &demonstrations,
+                coverage: None,
+            },
+        );
+        let expected = vec![
+            RelatedDemonstration {
+                number: "1.1".to_owned(),
+                state: DemonstrationState::Unchanged,
+            },
+            RelatedDemonstration {
+                number: "1.2".to_owned(),
+                state: DemonstrationState::Changed,
+            },
+            RelatedDemonstration {
+                number: "1.3".to_owned(),
+                state: DemonstrationState::Added,
+            },
+        ];
+        assert_eq!(changes[0].demonstrations, expected);
+    }
 }

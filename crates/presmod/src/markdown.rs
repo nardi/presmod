@@ -13,21 +13,19 @@ use std::ops::Range;
 
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::checks::{ViolationFile, ViolationLocation, ViolationSink};
 use crate::docstrings::{
     Docstring, StringKind, write_cleaned_docstring, write_collapsed_whitespace,
 };
 use crate::index::{ModuleId, ProjectIndex, StorylinePosition};
-use crate::posters::{
+use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind, Demonstration,
     DemonstrationsSection, EntryOrigin, IndentedCode, InterfaceEntry, InterfaceSection, Numbering,
     Poster, PosterKind, Signature, SignatureParameter, TestFileItem,
 };
-use crate::references::{
-    ReferenceNamespace, ReferenceResolution, ReferenceResolver, is_dotted_path,
-};
+use crate::references::{ReferenceNamespace, ReferenceResolution, ReferenceResolver};
 use crate::rules::Rule;
 use crate::titles::{TitleSource, write_title};
+use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// The largest line length for a signature on one line, as in the Ruff formatter.
 const SIGNATURE_LINE_LENGTH: usize = 88;
@@ -107,12 +105,14 @@ fn create_destination(
 
 /// Returns whether a broken link with this label is reported as `PM013`.
 ///
-/// A shortcut link, as in `[text]`, is reported only when its label contains a dot,
-/// because square brackets in prose are often not meant as a link.
-fn is_reported_label(link: &BrokenLink<'_>) -> bool {
+/// A shortcut link, as in `[text]`, is reported only when its label is a path with a
+/// separator, because square brackets in prose are often not meant as a link.
+fn is_reported_label(resolver: &ReferenceResolver<'_>, link: &BrokenLink<'_>) -> bool {
     let label = strip_code_span(&link.reference);
     match link.link_type {
-        LinkType::Shortcut => label.contains('.') && is_dotted_path(label),
+        LinkType::Shortcut => {
+            (label.contains('.') || label.contains("::")) && resolver.is_path(label)
+        }
         _ => true,
     }
 }
@@ -180,7 +180,7 @@ pub fn write_markdown_text<'a, W: Write>(
             match create_destination(resolver, resolution) {
                 Some(destination) => Some((CowStr::from(destination), CowStr::from(""))),
                 None => {
-                    if is_reported_label(&link) {
+                    if is_reported_label(resolver, &link) {
                         unresolved_labels.push(UnresolvedLabel {
                             position: link.span.start,
                             label: strip_code_span(&link.reference).to_owned(),
@@ -417,7 +417,12 @@ pub fn write_docstring_markdown<'a, W: Write>(
 }
 
 /// Writes a code block with a fence that is longer than each backtick run in the code.
-pub fn write_code_block<W: Write>(output: &mut W, code: IndentedCode<'_>) -> fmt::Result {
+/// The tag is the language name after the fence.
+pub fn write_code_block<W: Write>(
+    output: &mut W,
+    code: IndentedCode<'_>,
+    tag: &str,
+) -> fmt::Result {
     let longest_run = code
         .text
         .lines()
@@ -425,7 +430,7 @@ pub fn write_code_block<W: Write>(output: &mut W, code: IndentedCode<'_>) -> fmt
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest_run.max(2) + 1);
-    writeln!(output, "{fence}python")?;
+    writeln!(output, "{fence}{tag}")?;
     write_dedented_code(output, code)?;
     writeln!(output, "{fence}")
 }
@@ -486,6 +491,10 @@ pub fn write_declaration<W: Write>(
             output.write_char('\n')
         }
         DefinitionKind::Attribute { annotation: None } => Ok(()),
+        DefinitionKind::Source { text, .. } => {
+            output.write_str(text)?;
+            output.write_char('\n')
+        }
         DefinitionKind::TypeAlias {
             type_parameters,
             value,
@@ -729,15 +738,19 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
         writeln!(
             self.output,
             "`{}`\\\n`{}`\n",
-            self.index.module_path(module),
+            self.index
+                .format_module_path(self.index.module_path(module)),
             self.index.module_file(module)
         )?;
         match &self.poster.overview {
             Some(overview) => self.write_module_docstring(overview, 1),
-            None if self.poster.shows_note(Rule::MissingModuleDocstring) => write_note(
+            None if self.poster.shows_note(Rule::MissingModuleDocs) => write_note(
                 self.output,
-                Rule::MissingModuleDocstring,
-                format_args!("This module has no docstring, so the poster has no overview."),
+                Rule::MissingModuleDocs,
+                format_args!(
+                    "This module has no {}, so the poster has no overview.",
+                    self.poster.source.language().module_docs_term()
+                ),
             ),
             None => Ok(()),
         }
@@ -795,7 +808,9 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 let path = self.index.module_path(*module);
                 writeln!(
                     self.output,
-                    "Re-exported from [`{path}.{definition_name}`]({path}.md#{definition_name}).\n"
+                    "Re-exported from [`{}`]({path}.md#{definition_name}).\n",
+                    self.index
+                        .format_module_path(&format!("{path}.{definition_name}"))
                 )?;
                 let summary = self
                     .index
@@ -808,7 +823,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
             }
             EntryOrigin::ModuleReexport { module } => {
                 let path = self.index.module_path(*module);
-                writeln!(self.output, "Re-exported from [`{path}`]({path}.md).\n")?;
+                writeln!(
+                    self.output,
+                    "Re-exported from [`{}`]({path}.md).\n",
+                    self.index.format_module_path(path)
+                )?;
                 if let Some(summary) = self
                     .index
                     .module(*module)
@@ -825,10 +844,10 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 None => writeln!(self.output, "Import path: `{module}`\n"),
             },
             EntryOrigin::Unresolved => {
-                if self.poster.shows_note(Rule::UnresolvedAllName) {
+                if self.poster.shows_note(Rule::UnresolvedInterfaceName) {
                     write_note(
                         self.output,
-                        Rule::UnresolvedAllName,
+                        Rule::UnresolvedInterfaceName,
                         format_args!("This module does not define or import `{}`.", entry.name),
                     )?;
                 }
@@ -879,7 +898,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
             &mut self.text_scratch,
         );
         if !declaration.is_empty() {
-            write!(self.output, "```python\n{declaration}```\n\n")?;
+            write!(
+                self.output,
+                "```{}\n{declaration}```\n\n",
+                self.poster.source.language().code_fence_tag()
+            )?;
         }
         if let Some(docstring) = &definition.docstring {
             self.write_module_docstring(docstring, 3)?;
@@ -889,8 +912,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
             for (package, reexported_name) in &definition.reexporting_packages {
                 writeln!(
                     self.output,
-                    "- `{}.{reexported_name}`",
-                    self.index.module_path(*package)
+                    "- `{}`",
+                    self.index.format_module_path(&format!(
+                        "{}.{reexported_name}",
+                        self.index.module_path(*package)
+                    ))
                 )?;
             }
             self.output.write_char('\n')?;
@@ -1005,15 +1031,19 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
     fn write_demonstrations(&mut self) -> fmt::Result {
         match &self.poster.demonstrations {
             DemonstrationsSection::NotNeeded | DemonstrationsSection::NoTests => Ok(()),
-            DemonstrationsSection::MissingTestFile { expected_path } => {
-                if self.poster.shows_note(Rule::MissingTestFile) {
+            DemonstrationsSection::MissingTestModule { expected_path } => {
+                if self.poster.shows_note(Rule::MissingTestModule) {
                     self.output
                         .write_str("## Demonstrations {#demonstrations}\n\n")?;
+                    let test_module = self.poster.source.language().test_module_term();
+                    let path_sentence = expected_path
+                        .map(|path| format!(" The expected path is `{path}`."))
+                        .unwrap_or_default();
                     write_note(
                         self.output,
-                        Rule::MissingTestFile,
+                        Rule::MissingTestModule,
                         format_args!(
-                            "This module has no test file, so the poster has no demonstrations. The expected path is `{expected_path}`."
+                            "This module has no {test_module}, so the poster has no demonstrations.{path_sentence}"
                         ),
                     )?;
                 }
@@ -1030,7 +1060,8 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                         self.output,
                         "> [!NOTE]\n> **{}** The modules `{}`",
                         Rule::SharedTestFile.code(),
-                        self.index.module_path(self.poster.module)
+                        self.index
+                            .format_module_path(self.index.module_path(self.poster.module))
                     )?;
                     for (position, other) in others.iter().enumerate() {
                         let separator = if position + 1 == others.len() {
@@ -1055,6 +1086,7 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 introduction,
                 numbering,
                 items,
+                ..
             } => {
                 self.output
                     .write_str("## Demonstrations {#demonstrations}\n\n")?;
@@ -1065,7 +1097,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 for item in items {
                     match item {
                         TestFileItem::Code(code) => {
-                            write_code_block(self.output, *code)?;
+                            write_code_block(
+                                self.output,
+                                *code,
+                                self.poster.source.language().code_fence_tag(),
+                            )?;
                             self.output.write_char('\n')?;
                         }
                         TestFileItem::Chapter(chapter) => {
@@ -1115,7 +1151,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
         for item in &chapter.items {
             match item {
                 ChapterItem::Code(code) => {
-                    write_code_block(self.output, *code)?;
+                    write_code_block(
+                        self.output,
+                        *code,
+                        self.poster.source.language().code_fence_tag(),
+                    )?;
                     self.output.write_char('\n')?;
                 }
                 ChapterItem::Demonstration(demonstration) => {
@@ -1139,7 +1179,11 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                         self.write_test_docstring(description, level)?;
                     }
                     if let Some(body) = demonstration.body {
-                        write_code_block(self.output, body)?;
+                        write_code_block(
+                            self.output,
+                            body,
+                            self.poster.source.language().code_fence_tag(),
+                        )?;
                         self.output.write_char('\n')?;
                     }
                 }
@@ -1201,8 +1245,32 @@ pub fn write_poster_markdown<'a, W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use crate::project::testing::{DEMO_FILES, render_markdown_poster};
+    //! Shows how the Markdown poster renders docstrings, notes, and demonstrations.
+    use super::{
+        DemonstrationNumber, DocstringPlacement, markdown_options, write_code_block,
+        write_declaration, write_dedented_code, write_docstring_markdown, write_markdown_text,
+        write_poster_markdown,
+    };
+    use crate::docstrings::Docstring;
+    use crate::docstrings::StringKind;
+    use crate::poster_model::DefinitionKind;
+    use crate::poster_model::IndentedCode;
+    use crate::poster_model::Numbering;
+    use crate::poster_model::Signature;
+    use crate::poster_model::SignatureParameter;
+    use crate::posters::{PosterInputs, create_poster};
+    use crate::project::Project;
+    use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
+    use crate::references::ReferenceNamespace;
+    use crate::references::ReferenceResolver;
     use crate::rules::Rule;
+    use crate::settings::RuleLevels;
+    use crate::violations::ViolationFile;
+    use crate::violations::ViolationSink;
+    use pulldown_cmark::Event;
+    use pulldown_cmark::Options;
+    use pulldown_cmark::Parser;
+    use pulldown_cmark::Tag;
 
     /// Returns the markdown poster for `module_path` in the demo project, with `extra`
     /// added or replacing the files with its paths.
@@ -1216,6 +1284,26 @@ mod tests {
         render_markdown_poster(&files, module_path)
     }
 
+    /// The notes on a Rust poster name the `//!` comments and the `tests` module, and give
+    /// no expected path, because the test module is part of the source file.
+    #[test]
+    fn rust_notes_use_the_terms_of_the_language() {
+        let files: &[(&str, &str)] = &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "/// Counts.\npub fn count() {}\n"),
+        ];
+        let (markdown, _) = render_markdown_poster(files, "demo");
+        assert!(
+            markdown.contains("**PM001** This module has no `//!` comments, so the poster"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("has no `tests` module, so the poster has no demonstrations.\n"),
+            "{markdown}"
+        );
+    }
+
+    /// Docstring headings move below the poster headings, and bracketed names become links.
     #[test]
     fn docstring_edits_move_headings_and_add_links() {
         let (markdown, violations) = render_with(
@@ -1234,7 +1322,7 @@ mod tests {
         assert_eq!(
             violations,
             [
-                (Rule::MissingEntryDocstring, Some("tokenize".to_owned())),
+                (Rule::MissingEntryDocs, Some("tokenize".to_owned())),
                 (Rule::UnresolvedReference, Some("demo.missing".to_owned()))
             ]
         );
@@ -1255,6 +1343,7 @@ mod tests {
         ("src/demo/__tokens.py", "\"\"\"Doc.\"\"\"\n"),
     ];
 
+    /// The poster adds a note with the rule code for each problem it finds in a module.
     #[test]
     fn notes_explain_missing_sections() {
         let (bare, _) = render_with(NOTE_FILES, "demo.bare");
@@ -1290,6 +1379,7 @@ mod tests {
         );
     }
 
+    /// Notes for rules that are set to off are not rendered.
     #[test]
     fn notes_are_hidden_for_rules_that_are_off() {
         let mut files = NOTE_FILES.to_vec();
@@ -1309,6 +1399,7 @@ mod tests {
         }
     }
 
+    /// A re-exported name links to its original definition and copies its summary.
     #[test]
     fn reexports_copy_the_summary() {
         let (markdown, _) = render_with(
@@ -1329,6 +1420,7 @@ mod tests {
         );
     }
 
+    /// Declarations are rendered as Python code blocks.
     #[test]
     fn declarations_are_code_blocks() {
         let (markdown, _) = render_with(
@@ -1348,6 +1440,7 @@ mod tests {
         );
     }
 
+    /// Links to a demonstration class use its chapter number, and its tests are numbered below it.
     #[test]
     fn links_to_whole_chapters_use_the_chapter_numbers() {
         let (markdown, _) = render_with(
@@ -1368,6 +1461,7 @@ mod tests {
         );
     }
 
+    /// A package poster has a contents list of its modules.
     #[test]
     fn package_posters_have_contents() {
         let (markdown, _) = render_with(&[], "demo");
@@ -1375,5 +1469,317 @@ mod tests {
             markdown.contains("## Contents\n\n- [`tokens`]"),
             "{markdown}"
         );
+    }
+
+    /// Creates a sink that reports each rule at its default level.
+    fn create_default_sink() -> ViolationSink<'static> {
+        let levels = RuleLevels(Rule::ALL.map(Rule::default_level));
+        ViolationSink::new(levels, levels)
+    }
+
+    /// Creates the resolver for the docstrings of the module `demo.tokens` in `project`.
+    fn create_tokens_resolver(project: &Project) -> ReferenceResolver<'_> {
+        let module = project.index.find_module("demo.tokens").unwrap();
+        ReferenceResolver {
+            index: &project.index,
+            poster_module: module,
+            namespace: ReferenceNamespace::SourceModule { module },
+        }
+    }
+
+    /// Creates a signature without type parameters and without a return annotation.
+    fn create_signature<'a>(
+        name: &'a str,
+        parameters: Vec<SignatureParameter<'a>>,
+    ) -> Signature<'a> {
+        Signature {
+            is_async: false,
+            name,
+            type_parameters: None,
+            parameters,
+            return_annotation: None,
+        }
+    }
+
+    /// Returns the declaration that `write_declaration` writes for a definition.
+    fn write_declaration_text(name: &str, kind: &DefinitionKind<'_>) -> String {
+        let mut output = String::new();
+        write_declaration(&mut output, name, kind, &mut String::new()).unwrap();
+        output
+    }
+
+    /// The markdown options enable tables, strikethrough and math, which plain markdown does not have.
+    #[test]
+    fn markdown_options_enable_tables_strikethrough_and_math() {
+        let text = "| a |\n| - |\n| b |\n\n~~old~~ $x$\n";
+        let has_event = |options: Options, predicate: fn(&Event<'_>) -> bool| {
+            Parser::new_ext(text, options).any(|event| predicate(&event))
+        };
+        let is_table = |event: &Event<'_>| matches!(event, Event::Start(Tag::Table(_)));
+        let is_strikethrough =
+            |event: &Event<'_>| matches!(event, Event::Start(Tag::Strikethrough));
+        let is_math = |event: &Event<'_>| matches!(event, Event::InlineMath(_));
+        assert!(has_event(markdown_options(), is_table));
+        assert!(has_event(markdown_options(), is_strikethrough));
+        assert!(has_event(markdown_options(), is_math));
+        assert!(!has_event(Options::empty(), is_table));
+        assert!(!has_event(Options::empty(), is_strikethrough));
+        assert!(!has_event(Options::empty(), is_math));
+    }
+
+    /// A `DocstringPlacement` sets the heading level and the links, and it sets whether `write_markdown_text` reports violations.
+    #[test]
+    fn placements_set_the_headings_the_links_and_the_reports() {
+        let project = load_memory_project(DEMO_FILES);
+        let resolver = create_tokens_resolver(&project);
+        let text = "# Details\n\nCall `tokenize` or `demo.missing`.";
+        let mut placement = DocstringPlacement {
+            resolver: &resolver,
+            heading_level: 2,
+            file: ViolationFile::SourceModule {
+                module: resolver.poster_module,
+            },
+            reports_violations: true,
+        };
+        let mut sink = create_default_sink();
+        let mut output = String::new();
+        write_markdown_text(
+            &mut output,
+            text,
+            1,
+            StringKind::Regular,
+            &placement,
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "### Details\n\nCall [`tokenize`](#tokenize) or `demo.missing`."
+        );
+        let subjects: Vec<_> = sink
+            .violations
+            .iter()
+            .map(|violation| (violation.rule, violation.subject.as_deref()))
+            .collect();
+        assert_eq!(
+            subjects,
+            [(Rule::UnresolvedReference, Some("demo.missing"))]
+        );
+        placement.reports_violations = false;
+        let mut quiet_sink = create_default_sink();
+        write_markdown_text(
+            &mut String::new(),
+            text,
+            1,
+            StringKind::Regular,
+            &placement,
+            &mut quiet_sink,
+        )
+        .unwrap();
+        assert!(quiet_sink.violations.is_empty());
+    }
+
+    /// `write_docstring_markdown` removes the indentation of the docstring before it changes the text.
+    #[test]
+    fn docstrings_are_cleaned_before_they_are_changed() {
+        let project = load_memory_project(DEMO_FILES);
+        let resolver = create_tokens_resolver(&project);
+        let placement = DocstringPlacement {
+            resolver: &resolver,
+            heading_level: 1,
+            file: ViolationFile::SourceModule {
+                module: resolver.poster_module,
+            },
+            reports_violations: true,
+        };
+        let docstring = Docstring {
+            text: "Summary.\n\n    # Details\n\n    Call `tokenize`.",
+            indentation: 4,
+            line: 3,
+            kind: StringKind::Regular,
+        };
+        let mut sink = create_default_sink();
+        let mut scratch = String::new();
+        let mut output = String::new();
+        write_docstring_markdown(&mut output, &docstring, &placement, &mut sink, &mut scratch)
+            .unwrap();
+        assert_eq!(
+            output,
+            "Summary.\n\n## Details\n\nCall [`tokenize`](#tokenize)."
+        );
+        assert_eq!(scratch, "Summary.\n\n# Details\n\nCall `tokenize`.");
+        assert!(sink.violations.is_empty());
+    }
+
+    /// A code block has a fence that is longer than each run of backticks at the start of a line in the code.
+    #[test]
+    fn code_blocks_have_a_fence_longer_than_the_code_backticks() {
+        let plain = IndentedCode {
+            text: "    x = 1\n",
+            indentation: 4,
+        };
+        let mut output = String::new();
+        write_code_block(&mut output, plain, "python").unwrap();
+        assert_eq!(output, "```python\nx = 1\n```\n");
+        let fenced = IndentedCode {
+            text: "    ````\n    text\n",
+            indentation: 4,
+        };
+        output.clear();
+        write_code_block(&mut output, fenced, "").unwrap();
+        assert_eq!(output, "`````\n````\ntext\n`````\n");
+    }
+
+    /// Dedented code has no indentation up to the given width and no whitespace at the end of a line.
+    #[test]
+    fn dedented_code_has_no_indentation_and_no_trailing_whitespace() {
+        let code = IndentedCode {
+            text: "    first  \n      second\n  third\n",
+            indentation: 4,
+        };
+        let mut output = String::new();
+        write_dedented_code(&mut output, code).unwrap();
+        assert_eq!(output, "first\n  second\nthird\n");
+    }
+
+    /// A declaration for a class, a type alias or a Rust item is one collapsed line, and an attribute without an annotation has no declaration.
+    #[test]
+    fn declarations_for_other_definitions_are_collapsed_lines() {
+        let class = DefinitionKind::Class {
+            name: "Pair",
+            type_parameters: Some("[T]"),
+            bases: Some("Base,\n    Other"),
+        };
+        assert_eq!(
+            write_declaration_text("Pair", &class),
+            "class Pair[T](Base, Other)\n"
+        );
+        let bare_class = DefinitionKind::Class {
+            name: "Bare",
+            type_parameters: None,
+            bases: None,
+        };
+        assert_eq!(write_declaration_text("Bare", &bare_class), "class Bare\n");
+        let annotated = DefinitionKind::Attribute {
+            annotation: Some("int"),
+        };
+        assert_eq!(write_declaration_text("limit", &annotated), "limit: int\n");
+        let unannotated = DefinitionKind::Attribute { annotation: None };
+        assert_eq!(write_declaration_text("limit", &unannotated), "");
+        let alias = DefinitionKind::TypeAlias {
+            type_parameters: Some("[T]"),
+            value: "tuple[T,\n    T]",
+        };
+        assert_eq!(
+            write_declaration_text("Pair", &alias),
+            "type Pair[T] = tuple[T, T]\n"
+        );
+        let source = DefinitionKind::Source {
+            label: "fn",
+            text: "pub fn answer() -> u32",
+        };
+        assert_eq!(
+            write_declaration_text("answer", &source),
+            "pub fn answer() -> u32\n"
+        );
+    }
+
+    /// A function declaration is one line when it fits, and it has one parameter on each line when it is longer.
+    #[test]
+    fn function_declarations_wrap_long_signatures_and_list_overloads() {
+        let short = Signature {
+            is_async: true,
+            name: "fetch",
+            type_parameters: Some("[T]"),
+            parameters: vec![
+                SignatureParameter::Parameter("url:  str"),
+                SignatureParameter::PositionalOnlyMarker,
+                SignatureParameter::KeywordOnlyMarker,
+                SignatureParameter::Parameter("retries: int = 3"),
+                SignatureParameter::VariadicKeyword("**options"),
+            ],
+            return_annotation: Some("bytes"),
+        };
+        let function = DefinitionKind::Function {
+            signature: short,
+            overloads: Vec::new(),
+        };
+        assert_eq!(
+            write_declaration_text("fetch", &function),
+            "async def fetch[T](url: str, /, *, retries: int = 3, **options) -> bytes\n"
+        );
+        let long = Signature {
+            return_annotation: Some("int"),
+            ..create_signature(
+                "combine",
+                vec![
+                    SignatureParameter::Parameter("first_argument: int"),
+                    SignatureParameter::Parameter("second_argument: int"),
+                    SignatureParameter::VariadicPositional("*rest"),
+                    SignatureParameter::Parameter("fourth_argument: int"),
+                ],
+            )
+        };
+        let function = DefinitionKind::Function {
+            signature: long,
+            overloads: Vec::new(),
+        };
+        assert_eq!(
+            write_declaration_text("combine", &function),
+            "def combine(\n    first_argument: int,\n    second_argument: int,\n    *rest,\n    fourth_argument: int,\n) -> int\n"
+        );
+        let overloaded = DefinitionKind::Function {
+            signature: create_signature("parse", vec![SignatureParameter::Parameter("value")]),
+            overloads: vec![
+                create_signature("parse", vec![SignatureParameter::Parameter("text: str")]),
+                create_signature("parse", Vec::new()),
+            ],
+        };
+        assert_eq!(
+            write_declaration_text("parse", &overloaded),
+            "@overload\ndef parse(text: str)\n@overload\ndef parse()\n"
+        );
+    }
+
+    /// A demonstration number has the chapter number only when the poster has several chapters.
+    #[test]
+    fn demonstration_numbers_follow_the_numbering() {
+        let create_text = |numbering, demonstration| {
+            DemonstrationNumber {
+                chapter: 2,
+                demonstration,
+                numbering,
+            }
+            .to_string()
+        };
+        assert_eq!(create_text(Numbering::SingleChapter, Some(3)), "3");
+        assert_eq!(create_text(Numbering::MultipleChapters, Some(3)), "2.3");
+        assert_eq!(create_text(Numbering::MultipleChapters, None), "2");
+        assert_eq!(create_text(Numbering::SingleChapter, None), "2");
+    }
+
+    /// `write_poster_markdown` writes the module heading first and ends the markdown with one line break.
+    #[test]
+    fn poster_markdown_ends_with_one_line_break() {
+        let project = load_memory_project(DEMO_FILES);
+        let module = project.index.find_module("demo.tokens").unwrap();
+        let test_source = project
+            .index
+            .test_file(module)
+            .and_then(|test_file| project.test_source(test_file));
+        let inputs = PosterInputs {
+            index: &project.index,
+            module,
+            source: project.module_source(module).unwrap(),
+            test_source,
+            coverage: None,
+        };
+        let mut sink = create_default_sink();
+        let poster = create_poster(&inputs, &mut sink);
+        let mut markdown = String::new();
+        write_poster_markdown(&mut markdown, &project.index, &poster, &mut sink).unwrap();
+        assert!(markdown.starts_with("# `tokens`\n"), "{markdown}");
+        assert!(markdown.ends_with("\n"), "{markdown}");
+        assert!(!markdown.ends_with("\n\n"), "{markdown}");
     }
 }

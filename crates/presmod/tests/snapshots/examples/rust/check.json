@@ -1,0 +1,9 @@
+[
+  {
+    "code": "PM009",
+    "severity": "warning",
+    "path": "src/tokens.rs",
+    "line": 54,
+    "message": "The test `token` has no `///` comments."
+  }
+]

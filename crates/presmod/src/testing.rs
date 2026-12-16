@@ -84,9 +84,13 @@ pub fn assert_write_errors_are_returned<E>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how the failing writer and the write error helper report errors.
+    use super::{FailingWriter, assert_write_errors_are_returned};
+    use std::fmt;
     use std::fmt::Write;
+    use std::io;
 
+    /// The helper calls the closure again with the next write failing, until the closure succeeds.
     #[test]
     fn each_write_fails_in_turn() {
         let mut calls = 0;
@@ -98,6 +102,7 @@ mod tests {
         assert_eq!(calls, 3);
     }
 
+    /// The helper panics when the closure ignores a write error.
     #[test]
     #[should_panic(expected = "A write error was ignored.")]
     fn an_ignored_error_panics() {
@@ -107,6 +112,7 @@ mod tests {
         });
     }
 
+    /// The `FailingWriter` returns errors from the write after the given number of successful writes.
     #[test]
     fn io_writes_fail_in_turn() {
         let mut writer = FailingWriter::new(1);

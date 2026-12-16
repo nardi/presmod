@@ -3,7 +3,7 @@
 //!
 //! The server loads the project again for each request, with the cache, so that a page
 //! always shows the files on disk. A file watcher sends a server-sent event to each open
-//! page when a Python file or `pyproject.toml` changes, and the page then reloads. The
+//! page when a source file or the project file changes, and the page then reloads. The
 //! diff pages for a range that ends in a commit do not depend on the files on disk, so
 //! the server then starts no watcher.
 
@@ -28,15 +28,16 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::cache::RenderedKind;
-use crate::commands::{
-    CommandError, LoadOptions, load_diff, load_project, render_poster, resolve_module,
-};
+use crate::command_error::CommandError;
+use crate::commands::{load_diff, resolve_module};
 use crate::diff::RevisionOptions;
 use crate::diff_pages::{find_first_page_path, write_diff_page};
 use crate::git::RevisionRange;
 use crate::html::{PageTheme, write_error_page_html};
+use crate::language::Language;
+use crate::poster_output::render_poster;
 use crate::project::ProjectError;
-use crate::settings::PROJECT_FILE_NAME;
+use crate::project_loading::{LoadOptions, load_project};
 use crate::terminal::StatusWriter;
 
 /// The time without file events after which the watcher reports a change, so that the
@@ -67,7 +68,7 @@ pub struct DiffSource {
     /// The files and directories whose modules the pages contain, relative to the
     /// current directory.
     pub paths: Vec<PathBuf>,
-    /// The path to a coverage.py JSON report for the new revision.
+    /// The path to a coverage report for the new revision.
     pub coverage_path: Option<PathBuf>,
 }
 
@@ -148,7 +149,7 @@ fn create_error_response(error: &CommandError) -> Response {
 
 /// Runs `task` in a blocking task and returns its response, or the error response for
 /// its error.
-async fn respond_from_blocking_task(
+pub(crate) async fn respond_from_blocking_task(
     task: impl FnOnce() -> Result<Response, CommandError> + Send + 'static,
 ) -> Response {
     match tokio::task::spawn_blocking(task).await {
@@ -223,24 +224,30 @@ async fn stream_changes(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-/// Returns whether a file event changes a poster: a change to a Python file or to
-/// `pyproject.toml` outside the cache directory.
-fn is_project_change(event: &notify::Event, cache_directory: &Path) -> bool {
+/// Returns whether a file event changes a poster: a change to a source file or to the
+/// project file of `language`, outside the cache directory.
+pub(crate) fn is_project_change(
+    event: &notify::Event,
+    language: Language,
+    cache_directory: &Path,
+) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
     }
     event.paths.iter().any(|path| {
-        let is_input = path.extension().is_some_and(|extension| extension == "py")
+        let is_input = path
+            .extension()
+            .is_some_and(|extension| extension == language.source_extension())
             || path
                 .file_name()
-                .is_some_and(|name| name == PROJECT_FILE_NAME);
+                .is_some_and(|name| name == language.project_file_name());
         is_input && !path.starts_with(cache_directory)
     })
 }
 
 /// Sends one message on `change_sender` for each group of file events that arrive
 /// within `CHANGE_DELAY` of each other.
-async fn forward_changes(
+pub(crate) async fn forward_changes(
     mut event_receiver: mpsc::UnboundedReceiver<()>,
     change_sender: broadcast::Sender<()>,
 ) {
@@ -253,13 +260,14 @@ async fn forward_changes(
 
 /// Starts a file watcher for the project directory, which sends a message on
 /// `event_sender` for each file event that changes a poster.
-fn start_watcher(
+pub(crate) fn start_watcher(
     project_root: &Path,
+    language: Language,
     cache_directory: PathBuf,
     event_sender: mpsc::UnboundedSender<()>,
 ) -> notify::Result<notify::RecommendedWatcher> {
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        if result.is_ok_and(|event| is_project_change(&event, &cache_directory)) {
+        if result.is_ok_and(|event| is_project_change(&event, language, &cache_directory)) {
             // The receiver is closed only when the server stops.
             let _ = event_sender.send(());
         }
@@ -269,7 +277,7 @@ fn start_watcher(
 }
 
 /// Returns the watcher from `result`, or writes a warning for its error.
-fn keep_watcher<T, S: RawStream + AsLockedWrite>(
+pub(crate) fn keep_watcher<T, S: RawStream + AsLockedWrite>(
     result: notify::Result<T>,
     status: &mut StatusWriter<S>,
 ) -> Option<T> {
@@ -349,6 +357,7 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
     };
     let project_root = project_settings.project_root;
     let cache_directory = project_settings.cache_dir;
+    let language = project_settings.language;
     let pages_name = if diff.is_some() {
         "diff pages"
     } else {
@@ -372,7 +381,7 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
         let _ = status.write_status("Serving", message);
         let (change_sender, _) = broadcast::channel(16);
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        let watcher = watches.then(|| start_watcher(&project_root, cache_directory, event_sender));
+        let watcher = watches.then(|| start_watcher(&project_root, language, cache_directory, event_sender));
         let _watcher = watcher.and_then(|result| keep_watcher(result, status));
         tokio::spawn(forward_changes(event_receiver, change_sender.clone()));
         let router = create_router(ServerState {
@@ -394,13 +403,33 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::git::testing::{create_repository, run_git, write_files};
-    use crate::project::testing::{DEMO_FILES, write_project_directory};
+    //! Shows how the server routes requests, watches project files and reports errors.
+    use super::{
+        BrowserOpener, DiffSource, PageQuery, ServeOptions, ServedPages, ServerState,
+        create_router, forward_changes, is_project_change, keep_watcher,
+        respond_from_blocking_task, serve_pages, start_watcher,
+    };
+    use crate::command_error::CommandError;
+    use crate::git::RevisionRange;
+    use crate::git_testing::{create_repository, run_git, write_files};
+    use crate::language::Language;
+    use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::terminal::StatusWriter;
     use anstream::{AutoStream, ColorChoice};
     use axum::body::{Body, to_bytes};
+    use axum::extract::Query;
     use axum::http::Request;
+    use axum::http::StatusCode;
     use futures_util::StreamExt;
+    use notify::EventKind;
+    use std::io;
+    use std::net::Ipv4Addr;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use tokio::sync::broadcast;
+    use tokio::sync::mpsc;
     use tower::ServiceExt;
 
     fn create_state(directory: &Path) -> ServerState {
@@ -434,6 +463,7 @@ mod tests {
         (status, String::from_utf8(body.to_vec()).unwrap(), location)
     }
 
+    /// The routes return the pages, redirect a source file to its module page, and return 404 for unknown targets.
     #[tokio::test]
     async fn routes_return_pages_redirects_and_errors() {
         let directory = write_project_directory(DEMO_FILES);
@@ -453,6 +483,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// A directory without a project file returns a server error for the pages and the file routes.
     #[tokio::test]
     async fn a_directory_without_a_project_returns_a_server_error() {
         let directory = tempfile::tempdir().unwrap();
@@ -464,12 +495,14 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    /// A blocking task that panics makes `respond_from_blocking_task` return a server error.
     #[tokio::test]
     async fn a_task_that_panics_returns_a_server_error() {
         let response = respond_from_blocking_task(|| panic!("The task fails.")).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
+    /// The event stream sends a data event for each change and ends when the change channel closes.
     #[tokio::test]
     async fn the_event_stream_sends_changes_until_the_channel_closes() {
         let directory = tempfile::tempdir().unwrap();
@@ -486,34 +519,56 @@ mod tests {
         assert!(stream.next().await.is_none());
     }
 
+    /// `is_project_change` returns true for modified source files and the project file of the language, but not for other or cached files.
     #[test]
-    fn project_changes_are_python_files_and_the_project_file() {
+    fn project_changes_are_source_files_and_the_project_file() {
         let cache_directory = Path::new("/project/.presmod_cache");
         let event = |kind: EventKind, path: &str| notify::Event::new(kind).add_path(path.into());
         let modify = EventKind::Modify(notify::event::ModifyKind::Any);
         let access = EventKind::Access(notify::event::AccessKind::Any);
         assert!(is_project_change(
             &event(modify, "/project/a.py"),
+            Language::Python,
             cache_directory
         ));
         assert!(is_project_change(
             &event(modify, "/project/pyproject.toml"),
+            Language::Python,
             cache_directory
         ));
         assert!(!is_project_change(
             &event(modify, "/project/a.txt"),
+            Language::Python,
             cache_directory
         ));
         assert!(!is_project_change(
             &event(access, "/project/a.py"),
+            Language::Python,
             cache_directory
         ));
         assert!(!is_project_change(
             &event(modify, "/project/.presmod_cache/a.py"),
+            Language::Python,
+            cache_directory
+        ));
+        assert!(is_project_change(
+            &event(modify, "/project/src/a.rs"),
+            Language::Rust,
+            cache_directory
+        ));
+        assert!(is_project_change(
+            &event(modify, "/project/Cargo.toml"),
+            Language::Rust,
+            cache_directory
+        ));
+        assert!(!is_project_change(
+            &event(modify, "/project/src/a.py"),
+            Language::Rust,
             cache_directory
         ));
     }
 
+    /// Two file events that arrive together make `forward_changes` send one change message.
     #[tokio::test]
     async fn file_events_close_together_send_one_change() {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
@@ -529,21 +584,28 @@ mod tests {
         ));
     }
 
+    /// The watcher sends a message when a source file is written in the project directory.
     #[test]
     fn the_watcher_sends_a_message_for_a_changed_module() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let _watcher = start_watcher(root, root.join("cache"), sender).unwrap();
+        let _watcher = start_watcher(root, Language::Python, root.join("cache"), sender).unwrap();
         std::fs::write(root.join("a.py"), "").unwrap();
         assert_eq!(receiver.blocking_recv(), Some(()));
     }
 
+    /// `keep_watcher` returns None and writes a warning for a watcher that cannot start.
     #[test]
     fn a_watcher_that_cannot_start_causes_a_warning() {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
-        let result = start_watcher(&missing, missing.join("cache"), mpsc::unbounded_channel().0);
+        let result = start_watcher(
+            &missing,
+            Language::Python,
+            missing.join("cache"),
+            mpsc::unbounded_channel().0,
+        );
         let mut status = status_writer();
         assert!(keep_watcher(result, &mut status).is_none());
         let warning = String::from_utf8(status.stream.into_inner()).unwrap();
@@ -609,6 +671,7 @@ mod tests {
         directory
     }
 
+    /// The diff pages mark each changed module, and show a removed module under the nearest package that remains.
     #[tokio::test]
     async fn diff_routes_return_the_diff_pages() {
         let directory = create_diff_directory();
@@ -638,6 +701,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// The diff server writes the top-level package address or the address of the module page for the given path.
     #[test]
     fn the_diff_server_writes_the_package_address() {
         let directory = create_diff_directory();
@@ -678,6 +742,7 @@ mod tests {
         }
     }
 
+    /// The server writes the first page address, reports when no browser opens, and stops at shutdown.
     #[test]
     fn the_server_writes_its_address_and_stops_at_shutdown() {
         let directory = write_project_directory(DEMO_FILES);
@@ -688,6 +753,7 @@ mod tests {
         assert!(status.contains("Cannot open the browser: No browser is available."));
     }
 
+    /// The server returns an error for a bad target, a port in use, or a directory without a project.
     #[test]
     fn the_server_stops_with_an_error_for_a_bad_target_or_port() {
         let directory = write_project_directory(DEMO_FILES);
@@ -700,5 +766,49 @@ mod tests {
         let empty_directory = tempfile::tempdir().unwrap();
         let (result, _, _) = serve(empty_directory.path(), None, None);
         assert!(matches!(result, Err(CommandError::Settings(_))));
+    }
+
+    /// A `PageQuery` has the theme from the `theme` parameter of the address, or no theme without it.
+    #[test]
+    fn a_page_query_has_the_theme_parameter() {
+        let query = Query::<PageQuery>::try_from_uri(&"/demo.tokens?theme=dark".parse().unwrap());
+        assert_eq!(query.unwrap().0.theme.as_deref(), Some("dark"));
+        let query = Query::<PageQuery>::try_from_uri(&"/demo.tokens".parse().unwrap());
+        assert_eq!(query.unwrap().0.theme, None);
+        let query = Query::<PageQuery>::try_from_uri(&"/demo.tokens?other=1".parse().unwrap());
+        assert_eq!(query.unwrap().0.theme, None);
+    }
+
+    /// The server calls a `BrowserOpener` with the address of the first page.
+    #[test]
+    fn the_browser_opener_receives_the_first_page_address() {
+        /// The addresses that `record_address` received.
+        static OPENED_ADDRESSES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        fn record_address(address: String) -> io::Result<()> {
+            OPENED_ADDRESSES.lock().unwrap().push(address);
+            Ok(())
+        }
+
+        let directory = write_project_directory(DEMO_FILES);
+        let mut output = Vec::new();
+        let options = ServeOptions {
+            current_directory: directory.path().to_path_buf(),
+            uses_cache: false,
+            pages: ServedPages::Posters {
+                target: Some("demo.tokens".to_owned()),
+            },
+            port: None,
+            browser_opener: Some(record_address as BrowserOpener),
+        };
+        let result = serve_pages(
+            &mut output,
+            &mut status_writer(),
+            options,
+            std::future::ready(()),
+        );
+        assert!(result.is_ok());
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(*OPENED_ADDRESSES.lock().unwrap(), [output.trim_end()]);
     }
 }

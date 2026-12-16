@@ -1,6 +1,13 @@
 [workspace]
 members = ["crates/presmod"]
+# The example projects are separate crates, which a user can build in their directory.
+exclude = ["examples/rust"]
 resolver = "3"
+
+# The table selects Rust as the language of the project for `presmod`, because
+# `pyproject.toml` exists for the Python packaging.
+[workspace.metadata.presmod]
+package = "presmod"
 
 # The release binaries use link-time optimization and contain no symbols. This makes the
 # binary about 30% smaller, and a clean build takes about three times as long.

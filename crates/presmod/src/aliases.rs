@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The comment that marks a launcher script that `--add-alias` created.
-const LAUNCHER_MARKER: &str = "Alias for presmod, created by `presmod --add-alias`.";
+pub(crate) const LAUNCHER_MARKER: &str = "Alias for presmod, created by `presmod --add-alias`.";
 
 /// The file name of the `presmod` command.
 #[cfg(not(windows))]
@@ -208,17 +208,43 @@ pub fn remove_alias(name: &str, path_variable: &OsStr) -> Result<PathBuf, AliasE
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    //! Shows how `add_alias` and `remove_alias` create and remove launcher scripts.
+    use super::{AliasError, LAUNCHER_MARKER, add_alias, remove_alias};
     use std::ffi::OsString;
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+
+    /// Returns the file name of an executable command on the current platform.
+    fn create_command_file_name(name: &str) -> String {
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    /// Returns the file name of the launcher for an alias on the current platform.
+    #[cfg(not(windows))]
+    fn create_launcher_file_name(name: &str) -> String {
+        name.to_owned()
+    }
+
+    /// Returns the file name of the launcher for an alias on the current platform.
+    #[cfg(windows)]
+    fn create_launcher_file_name(name: &str) -> String {
+        format!("{name}.cmd")
+    }
 
     /// Creates a directory with a `presmod` file and returns the directory and its `PATH`.
     fn create_installation() -> (tempfile::TempDir, OsString) {
         let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join(COMMAND_FILE_NAME), "").unwrap();
+        fs::write(
+            directory.path().join(create_command_file_name("presmod")),
+            "",
+        )
+        .unwrap();
         let path_variable = std::env::join_paths([directory.path()]).unwrap();
         (directory, path_variable)
     }
 
+    /// The alias is a launcher script next to `presmod`, and removing the alias deletes it.
     #[test]
     fn an_alias_is_a_launcher_next_to_presmod() {
         let (directory, path_variable) = create_installation();
@@ -234,13 +260,14 @@ mod tests {
         assert!(!launcher.exists());
     }
 
+    /// The launcher passes its arguments to `presmod`, and it deletes itself when `presmod` is gone.
     #[cfg(unix)]
     #[test]
     fn the_launcher_runs_presmod_and_removes_itself_without_it() {
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
         let (directory, path_variable) = create_installation();
-        let command = directory.path().join(COMMAND_FILE_NAME);
+        let command = directory.path().join(create_command_file_name("presmod"));
         fs::write(&command, "#!/bin/sh\necho \"ran with $1\"\n").unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
         let launcher = add_alias("pm", &path_variable).unwrap();
@@ -255,6 +282,7 @@ mod tests {
         assert!(!launcher.exists());
     }
 
+    /// Adding or removing an alias fails with `NotInstalled` when `presmod` is not on the `PATH`.
     #[test]
     fn an_alias_needs_presmod_on_the_path() {
         let directory = tempfile::tempdir().unwrap();
@@ -269,11 +297,12 @@ mod tests {
         ));
     }
 
+    /// Adding an alias fails with `NameTaken` when another command with that name is on the `PATH`.
     #[test]
     fn an_alias_does_not_replace_another_command() {
         let (directory, path_variable) = create_installation();
         let other = tempfile::tempdir().unwrap();
-        let other_command = other.path().join(&list_command_file_names("pm")[0]);
+        let other_command = other.path().join(create_command_file_name("pm"));
         fs::write(&other_command, "").unwrap();
         let path_variable = std::env::join_paths(
             std::env::split_paths(&path_variable).chain([other.path().to_path_buf()]),
@@ -287,6 +316,7 @@ mod tests {
         drop(directory);
     }
 
+    /// Adding an alias fails with an `Io` error when a directory has the launcher path.
     #[test]
     fn a_launcher_that_cannot_be_written_is_an_error() {
         let (directory, path_variable) = create_installation();
@@ -299,6 +329,7 @@ mod tests {
         );
     }
 
+    /// Removing an alias fails with `NotAnAlias` and keeps a file that is not a launcher.
     #[test]
     fn only_a_launcher_is_removed() {
         let (directory, path_variable) = create_installation();
@@ -311,6 +342,7 @@ mod tests {
         assert!(file.exists());
     }
 
+    /// Alias names that are empty, `presmod`, or not plain file names fail with `InvalidName`.
     #[test]
     fn alias_names_are_plain_file_names() {
         let (_directory, path_variable) = create_installation();
@@ -322,6 +354,7 @@ mod tests {
         }
     }
 
+    /// Each `AliasError` variant formats a message that names the affected alias, path or command.
     #[test]
     fn errors_have_messages() {
         let messages = [
