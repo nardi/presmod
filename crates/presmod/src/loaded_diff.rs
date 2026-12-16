@@ -43,11 +43,13 @@ mod tests {
     //! Shows how a loaded diff creates the document for the output formats.
     use std::path::PathBuf;
 
-    use super::*;
+    use super::LoadedDiff;
     use crate::commands::load_diff;
     use crate::diff::RevisionOptions;
+    use crate::git::RevisionRange;
     use crate::git_testing::create_repository;
     use crate::project_testing::DEMO_FILES;
+    use std::collections::HashMap;
 
     /// The document refers to the two loaded revisions and the range.
     #[test]

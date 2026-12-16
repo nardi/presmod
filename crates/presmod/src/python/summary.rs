@@ -99,8 +99,10 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
 #[cfg(test)]
 mod tests {
     //! Shows which names count as tests and what the summary of a Python file contains.
-    use super::*;
+    use super::{is_test_class_name, is_test_function_name, summarize_python_file};
     use crate::language::Language;
+    use crate::sources::SourceFile;
+    use crate::summaries::FileRole;
 
     /// Pytest collects functions that start with `test` and classes that start with `Test`.
     #[test]

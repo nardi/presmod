@@ -333,7 +333,7 @@ fn collect_local_name_kinds(code: &str, tokens: &[Token]) -> NameKinds {
 /// `names` contains the kinds for the names that the code uses without a definition or
 /// an import. The code does not need to be valid Python. The lexer continues after an
 /// error, so a signature without a body is also highlighted.
-fn write_highlighted_python<W: Write>(
+pub(crate) fn write_highlighted_python<W: Write>(
     output: &mut W,
     code: &str,
     names: &NameKinds,
@@ -571,7 +571,11 @@ fn measure_rust_number(text: &str) -> (usize, bool) {
 /// to be valid Rust, so a signature without a body is also highlighted. The highlighter
 /// reads tokens only. It does not parse the code, so it classifies a name by the token
 /// before and after it.
-fn write_highlighted_rust<W: Write>(output: &mut W, code: &str, names: &NameKinds) -> fmt::Result {
+pub(crate) fn write_highlighted_rust<W: Write>(
+    output: &mut W,
+    code: &str,
+    names: &NameKinds,
+) -> fmt::Result {
     let mut position = 0;
     // The last keyword or name that sets the class of the next name.
     let mut previous_word = "";
@@ -657,7 +661,10 @@ fn write_highlighted_rust<W: Write>(output: &mut W, code: &str, names: &NameKind
 #[cfg(test)]
 mod tests {
     //! Shows how the Python highlighter writes escaped HTML with classed spans.
-    use super::*;
+    use super::{
+        NameKind, NameKinds, write_escaped_html, write_highlighted_code, write_highlighted_python,
+        write_highlighted_rust,
+    };
     use crate::testing::assert_write_errors_are_returned;
 
     fn highlight(code: &str) -> String {

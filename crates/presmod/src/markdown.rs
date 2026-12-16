@@ -1246,12 +1246,31 @@ pub fn write_poster_markdown<'a, W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how the Markdown poster renders docstrings, notes, and demonstrations.
-    use super::*;
+    use super::{
+        DemonstrationNumber, DocstringPlacement, markdown_options, write_code_block,
+        write_declaration, write_dedented_code, write_docstring_markdown, write_markdown_text,
+        write_poster_markdown,
+    };
+    use crate::docstrings::Docstring;
+    use crate::docstrings::StringKind;
+    use crate::poster_model::DefinitionKind;
+    use crate::poster_model::IndentedCode;
+    use crate::poster_model::Numbering;
+    use crate::poster_model::Signature;
+    use crate::poster_model::SignatureParameter;
     use crate::posters::{PosterInputs, create_poster};
     use crate::project::Project;
     use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
+    use crate::references::ReferenceNamespace;
+    use crate::references::ReferenceResolver;
     use crate::rules::Rule;
     use crate::settings::RuleLevels;
+    use crate::violations::ViolationFile;
+    use crate::violations::ViolationSink;
+    use pulldown_cmark::Event;
+    use pulldown_cmark::Options;
+    use pulldown_cmark::Parser;
+    use pulldown_cmark::Tag;
 
     /// Returns the markdown poster for `module_path` in the demo project, with `extra`
     /// added or replacing the files with its paths.

@@ -116,12 +116,20 @@ pub fn report_module_placement<'a>(
 #[cfg(test)]
 mod tests {
     //! Shows that each function selects the frontend for the language of the file.
-    use super::*;
+    use super::{
+        create_demonstrations_section, create_interface_section, discover_layout,
+        find_demonstrated_names, has_inline_tests, read_module_docstring, report_module_placement,
+        summarize_file,
+    };
+    use crate::language::Language;
+    use crate::layout::ProjectFile;
     use crate::layout::TestLayout;
-    use crate::poster_model::{NameUse, PosterTestFile};
+    use crate::poster_model::{InterfaceSection, NameUse, PosterTestFile};
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
+    use crate::summaries::FileRole;
+    use crate::violations::ViolationSink;
 
     /// Returns a Rust project with a documented module and a test module.
     fn rust_files() -> [(&'static str, &'static str); 2] {

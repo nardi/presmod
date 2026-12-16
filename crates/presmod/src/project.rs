@@ -274,9 +274,18 @@ mod tests {
     //! Shows how files are read and how summaries come from the cache.
     use std::path::PathBuf;
 
-    use super::*;
-    use crate::project_testing::*;
+    use super::{DiskReader, FileReader, Project, ProjectError, SummaryKey};
+    use crate::cache::Cache;
+    use crate::index::ModuleId;
+    use crate::language::Language;
+    use crate::layout::LayoutError;
+    use crate::layout::ProjectFile;
+    use crate::project_testing::{
+        DEMO_FILES, MemoryReader, load_memory_project, write_project_directory,
+    };
     use crate::settings::parse_settings;
+    use std::fs;
+    use std::io;
 
     /// A project in memory has all of its files parsed.
     #[test]

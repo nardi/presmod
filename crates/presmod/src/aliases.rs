@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The comment that marks a launcher script that `--add-alias` created.
-const LAUNCHER_MARKER: &str = "Alias for presmod, created by `presmod --add-alias`.";
+pub(crate) const LAUNCHER_MARKER: &str = "Alias for presmod, created by `presmod --add-alias`.";
 
 /// The file name of the `presmod` command.
 #[cfg(not(windows))]
@@ -209,13 +209,37 @@ pub fn remove_alias(name: &str, path_variable: &OsStr) -> Result<PathBuf, AliasE
 #[cfg(test)]
 mod tests {
     //! Shows how `add_alias` and `remove_alias` create and remove launcher scripts.
-    use super::*;
+    use super::{AliasError, LAUNCHER_MARKER, add_alias, remove_alias};
     use std::ffi::OsString;
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+
+    /// Returns the file name of an executable command on the current platform.
+    fn create_command_file_name(name: &str) -> String {
+        format!("{name}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    /// Returns the file name of the launcher for an alias on the current platform.
+    #[cfg(not(windows))]
+    fn create_launcher_file_name(name: &str) -> String {
+        name.to_owned()
+    }
+
+    /// Returns the file name of the launcher for an alias on the current platform.
+    #[cfg(windows)]
+    fn create_launcher_file_name(name: &str) -> String {
+        format!("{name}.cmd")
+    }
 
     /// Creates a directory with a `presmod` file and returns the directory and its `PATH`.
     fn create_installation() -> (tempfile::TempDir, OsString) {
         let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join(COMMAND_FILE_NAME), "").unwrap();
+        fs::write(
+            directory.path().join(create_command_file_name("presmod")),
+            "",
+        )
+        .unwrap();
         let path_variable = std::env::join_paths([directory.path()]).unwrap();
         (directory, path_variable)
     }
@@ -243,7 +267,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
         let (directory, path_variable) = create_installation();
-        let command = directory.path().join(COMMAND_FILE_NAME);
+        let command = directory.path().join(create_command_file_name("presmod"));
         fs::write(&command, "#!/bin/sh\necho \"ran with $1\"\n").unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
         let launcher = add_alias("pm", &path_variable).unwrap();
@@ -278,7 +302,7 @@ mod tests {
     fn an_alias_does_not_replace_another_command() {
         let (directory, path_variable) = create_installation();
         let other = tempfile::tempdir().unwrap();
-        let other_command = other.path().join(&list_command_file_names("pm")[0]);
+        let other_command = other.path().join(create_command_file_name("pm"));
         fs::write(&other_command, "").unwrap();
         let path_variable = std::env::join_paths(
             std::env::split_paths(&path_variable).chain([other.path().to_path_buf()]),

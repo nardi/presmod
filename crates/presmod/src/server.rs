@@ -149,7 +149,7 @@ fn create_error_response(error: &CommandError) -> Response {
 
 /// Runs `task` in a blocking task and returns its response, or the error response for
 /// its error.
-async fn respond_from_blocking_task(
+pub(crate) async fn respond_from_blocking_task(
     task: impl FnOnce() -> Result<Response, CommandError> + Send + 'static,
 ) -> Response {
     match tokio::task::spawn_blocking(task).await {
@@ -226,7 +226,11 @@ async fn stream_changes(
 
 /// Returns whether a file event changes a poster: a change to a source file or to the
 /// project file of `language`, outside the cache directory.
-fn is_project_change(event: &notify::Event, language: Language, cache_directory: &Path) -> bool {
+pub(crate) fn is_project_change(
+    event: &notify::Event,
+    language: Language,
+    cache_directory: &Path,
+) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
     }
@@ -243,7 +247,7 @@ fn is_project_change(event: &notify::Event, language: Language, cache_directory:
 
 /// Sends one message on `change_sender` for each group of file events that arrive
 /// within `CHANGE_DELAY` of each other.
-async fn forward_changes(
+pub(crate) async fn forward_changes(
     mut event_receiver: mpsc::UnboundedReceiver<()>,
     change_sender: broadcast::Sender<()>,
 ) {
@@ -256,7 +260,7 @@ async fn forward_changes(
 
 /// Starts a file watcher for the project directory, which sends a message on
 /// `event_sender` for each file event that changes a poster.
-fn start_watcher(
+pub(crate) fn start_watcher(
     project_root: &Path,
     language: Language,
     cache_directory: PathBuf,
@@ -273,7 +277,7 @@ fn start_watcher(
 }
 
 /// Returns the watcher from `result`, or writes a warning for its error.
-fn keep_watcher<T, S: RawStream + AsLockedWrite>(
+pub(crate) fn keep_watcher<T, S: RawStream + AsLockedWrite>(
     result: notify::Result<T>,
     status: &mut StatusWriter<S>,
 ) -> Option<T> {
@@ -400,13 +404,32 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
 #[cfg(test)]
 mod tests {
     //! Shows how the server routes requests, watches project files and reports errors.
-    use super::*;
+    use super::{
+        BrowserOpener, DiffSource, PageQuery, ServeOptions, ServedPages, ServerState,
+        create_router, forward_changes, is_project_change, keep_watcher,
+        respond_from_blocking_task, serve_pages, start_watcher,
+    };
+    use crate::command_error::CommandError;
+    use crate::git::RevisionRange;
     use crate::git_testing::{create_repository, run_git, write_files};
+    use crate::language::Language;
     use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::terminal::StatusWriter;
     use anstream::{AutoStream, ColorChoice};
     use axum::body::{Body, to_bytes};
+    use axum::extract::Query;
     use axum::http::Request;
+    use axum::http::StatusCode;
     use futures_util::StreamExt;
+    use notify::EventKind;
+    use std::io;
+    use std::net::Ipv4Addr;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use tokio::sync::broadcast;
+    use tokio::sync::mpsc;
     use tower::ServiceExt;
 
     fn create_state(directory: &Path) -> ServerState {

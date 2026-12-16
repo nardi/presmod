@@ -242,11 +242,13 @@ fn detect_test_root(
 #[cfg(test)]
 mod tests {
     //! Shows how the package, the test layout, and the modules are found in project files.
-    use super::*;
+    use super::{create_test_file_name, discover_python_layout};
     use std::path::PathBuf;
 
     use crate::language::Language;
-    use crate::layout::{TestFileLookup, walk_project_files};
+    use crate::layout::{
+        LayoutError, ProjectFile, ProjectLayout, TestFileLookup, TestLayout, walk_project_files,
+    };
     use crate::settings::parse_settings;
 
     fn files(paths: &[&str]) -> Vec<ProjectFile> {

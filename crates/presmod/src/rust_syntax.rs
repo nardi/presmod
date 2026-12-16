@@ -429,7 +429,13 @@ pub fn parse_rust_file(text: &str) -> RustSyntax {
 #[cfg(test)]
 mod tests {
     //! Shows how Rust documentation comments are grouped and how syntax errors are handled.
-    use super::*;
+    use super::{
+        RustDocument, RustSyntax, find_item_bounds, find_start_line, is_inner_attribute,
+        parse_rust_file,
+    };
+    use proc_macro2::Span;
+    use syn::Item;
+    use syn::spanned::Spanned;
 
     /// Parses `text` and returns the syntax.
     fn parse(text: &str) -> RustSyntax {

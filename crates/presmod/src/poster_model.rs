@@ -430,7 +430,18 @@ pub fn find_external_import<'a>(
 #[cfg(test)]
 mod tests {
     //! Shows the parts of the posters for Python and Rust modules and the origin of an imported name.
-    use super::*;
+    use super::{
+        Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind,
+        Demonstration, DemonstrationAnchor, DemonstrationsSection, EntryOrigin, IndentedCode,
+        InterfaceEntry, InterfaceSection, NameUse, Numbering, Poster, PosterKind, PosterTestFile,
+        Signature, SignatureParameter, TestFileItem, find_external_import,
+    };
+    use crate::imports::ImportBinding;
+    use crate::imports::ImportSummary;
+    use crate::rules::Rule;
+    use crate::rules::RuleLevel;
+    use crate::settings::RuleLevels;
+    use crate::titles::Title;
     use std::collections::HashMap;
 
     use crate::coverage::CoverageReport;
