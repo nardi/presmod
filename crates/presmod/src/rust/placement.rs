@@ -1,5 +1,5 @@
 //! Contains `report_placement_violations`, which checks where the items of a Rust file
-//! stand.
+//! stand and which imports its `tests` module contains.
 //!
 //! The checks apply only to Rust, because they need the module system of the language.
 //! They read the syntax tree of one file and the names that the index resolves, so they
@@ -57,7 +57,7 @@ fn is_module_or_package_of(index: &ProjectIndex, module: ModuleId, target: Modul
     module == target || index.module_path(module) == index.containing_package(target)
 }
 
-/// Reports `PM022` to `PM026` for the top-level items of a Rust file.
+/// Reports `PM022` to `PM027` for the items of a Rust file.
 pub fn report_placement_violations<'a>(
     index: &ProjectIndex,
     module: ModuleId,
@@ -105,6 +105,9 @@ fn report_module_violations<'a>(
         if !is_valid {
             sink.report(Rule::MisplacedTestModule, file, line, None);
         }
+        if let Some((_, content)) = &item.content {
+            report_glob_imports(content, file, sink);
+        }
         return;
     }
     let has_path_attribute = item
@@ -113,6 +116,27 @@ fn report_module_violations<'a>(
         .any(|attribute| attribute.path().is_ident("path"));
     if item.content.is_some() || has_path_attribute {
         sink.report(Rule::InlineModule, file, line, Some(Cow::Owned(name)));
+    }
+}
+
+/// Reports `PM027` for each private `use` item with a glob in `items`, and in the modules
+/// that `items` declare with a body.
+fn report_glob_imports<'a>(items: &[Item], file: ViolationFile, sink: &mut ViolationSink<'a>) {
+    for item in items {
+        match item {
+            Item::Use(item_use) if has_glob(&item_use.tree) => {
+                let line = ViolationLocation::Line(
+                    u32::try_from(find_item_bounds(item).0.line).unwrap_or(u32::MAX),
+                );
+                sink.report(Rule::GlobTestImport, file, line, None);
+            }
+            Item::Mod(item_module) => {
+                if let Some((_, content)) = &item_module.content {
+                    report_glob_imports(content, file, sink);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -204,6 +228,7 @@ mod tests {
                         | Rule::GlobReexport
                         | Rule::DisplacedInherentImpl
                         | Rule::DisplacedTraitImpl
+                        | Rule::GlobTestImport
                 )
             })
             .map(|violation| {
@@ -284,6 +309,24 @@ mod tests {
         assert_eq!(
             find_violations(&files),
             [(Rule::GlobReexport, "src/lib.rs".into(), String::new())]
+        );
+    }
+
+    /// A glob import in the tests violates `PM027`.
+    ///
+    /// A glob import outside the tests and an import with names do not violate the rule.
+    #[test]
+    fn a_glob_import_in_the_tests_is_reported() {
+        let files = crate_files(
+            "//! Demo.\n\nuse std::fmt::*;\n\npub fn run() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::fmt::{self, Write as _};\n\n    mod chapter {\n        use super::{self as outer, *};\n        use crate::run;\n    }\n}\n",
+            &[],
+        );
+        assert_eq!(
+            find_violations(&files),
+            [
+                (Rule::GlobTestImport, "src/lib.rs".into(), String::new()),
+                (Rule::GlobTestImport, "src/lib.rs".into(), String::new()),
+            ]
         );
     }
 

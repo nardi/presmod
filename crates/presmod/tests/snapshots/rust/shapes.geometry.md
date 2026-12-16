@@ -36,20 +36,16 @@ Demonstrated in: [all](#demonstrations)
 
 Shows how to create a square and measure its area.
 
-```rust
-use super::*;
-```
-
 ### A square has an area {#area}
 
 ```rust
-use super::*;
+use crate::geometry;
 ```
 
 #### 1. The area of a square with side 3 is 9 {#area.computes_the_area}
 
 ```rust
-let square: Square = create_square(3.0);
+let square: geometry::Square = geometry::create_square(3.0);
 assert_eq!(square.area(), 9.0);
 assert_eq!(square.side, 3.0);
 ```

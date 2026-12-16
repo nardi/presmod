@@ -20,20 +20,19 @@ pub fn tokenize(text: &str) -> Vec<Token> {
 mod tests {
     //! How `tokenize` turns source text into tokens.
 
-    use super::*;
-
     const SAMPLE_TEXT: &str = "a bc";
 
     /// Plain input without surprises.
     mod basics {
-        use super::*;
+        use super::SAMPLE_TEXT;
+        use crate::tokens;
 
         /// Words become tokens.
         ///
         /// Whitespace separates tokens and does not appear in the output.
         #[test]
         fn words() {
-            let texts: Vec<String> = tokenize(SAMPLE_TEXT)
+            let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
                 .into_iter()
                 .map(|token| token.text)
                 .collect();
@@ -43,17 +42,17 @@ mod tests {
 
     /// Inputs that tend to break tokenizers.
     mod edge_cases {
-        use super::*;
+        use crate::tokens;
 
         /// Empty input returns no tokens.
         #[test]
         fn empty() {
-            assert_eq!(tokenize(""), []);
+            assert_eq!(tokens::tokenize(""), []);
         }
 
         #[test]
         fn token() {
-            let token = Token {
+            let token = tokens::Token {
                 text: "a".to_string(),
             };
             assert_eq!(token.text, "a");

@@ -414,6 +414,7 @@ pub fn write_violation_message<W: Write>(
             output,
             "The `impl {subject}` block is not in the package of the trait or of the type."
         ),
+        Rule::GlobTestImport => output.write_str("The `tests` module imports names with a glob."),
     }
 }
 
@@ -532,6 +533,10 @@ mod tests {
         assert_eq!(
             write_subject_message(Rule::DisplacedTraitImpl, Some("Display")),
             "The `impl Display` block is not in the package of the trait or of the type."
+        );
+        assert_eq!(
+            write_subject_message(Rule::GlobTestImport, None),
+            "The `tests` module imports names with a glob."
         );
     }
 

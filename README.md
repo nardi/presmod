@@ -161,20 +161,19 @@ pub fn tokenize(text: &str) -> Vec<Token> {
 mod tests {
     //! How `tokenize` turns source text into tokens.
 
-    use super::*;
-
     const SAMPLE_TEXT: &str = "a bc";
 
     /// Plain input without surprises.
     mod basics {
-        use super::*;
+        use super::SAMPLE_TEXT;
+        use crate::tokens;
 
         /// Words become tokens.
         ///
         /// Whitespace separates tokens and does not appear in the output.
         #[test]
         fn words() {
-            let texts: Vec<String> = tokenize(SAMPLE_TEXT)
+            let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
                 .into_iter()
                 .map(|token| token.text)
                 .collect();
@@ -184,17 +183,17 @@ mod tests {
 
     /// Inputs that tend to break tokenizers.
     mod edge_cases {
-        use super::*;
+        use crate::tokens;
 
         /// Empty input returns no tokens.
         #[test]
         fn empty() {
-            assert_eq!(tokenize(""), []);
+            assert_eq!(tokens::tokenize(""), []);
         }
 
         #[test]
         fn token() {
-            let token = Token {
+            let token = tokens::Token {
                 text: "a".to_string(),
             };
             assert_eq!(token.text, "a");
@@ -219,7 +218,7 @@ src/demo/test_tokens.py:26: warning[PM009] The test `test_token` has no docstrin
 Found 0 errors and 1 warning.
 $ cd ../rust
 $ presmod check
-src/tokens.rs:55: warning[PM009] The test `token` has no `///` comments.
+src/tokens.rs:54: warning[PM009] The test `token` has no `///` comments.
      Checked 4 files in 0ms
 Found 0 errors and 1 warning.
 ```
@@ -373,18 +372,17 @@ Demonstrated in: [1](#basics), [2.1](#edge_cases.empty)
 
 ## Demonstrations {#demonstrations}
 
-How [`tokenize`](#tokenize) turns source text into tokens.
+How `tokenize` turns source text into tokens.
 
 ```rust
-use super::*;
-
 const SAMPLE_TEXT: &str = "a bc";
 ```
 
 ### 1. Plain input without surprises {#basics}
 
 ```rust
-use super::*;
+use super::SAMPLE_TEXT;
+use crate::tokens;
 ```
 
 #### 1.1. Words become tokens {#basics.words}
@@ -392,7 +390,7 @@ use super::*;
 Whitespace separates tokens and does not appear in the output.
 
 ```rust
-let texts: Vec<String> = tokenize(SAMPLE_TEXT)
+let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
     .into_iter()
     .map(|token| token.text)
     .collect();
@@ -402,19 +400,19 @@ assert_eq!(texts, ["a", "bc"]);
 ### 2. Inputs that tend to break tokenizers {#edge_cases}
 
 ```rust
-use super::*;
+use crate::tokens;
 ```
 
 #### 2.1. Empty input returns no tokens {#edge_cases.empty}
 
 ```rust
-assert_eq!(tokenize(""), []);
+assert_eq!(tokens::tokenize(""), []);
 ```
 
 #### 2.2. Token {#edge_cases.token}
 
 ```rust
-let token = Token {
+let token = tokens::Token {
     text: "a".to_string(),
 };
 assert_eq!(token.text, "a");
@@ -646,7 +644,8 @@ Demonstrated in: [1](#basics), [2.1](#edge_cases.empty)
 ### 1. Plain input without surprises {#basics}
 
 ```rust
-use super::*;
+use super::SAMPLE_TEXT;
+use crate::tokens;
 ```
 
 #### 1.1. Words become tokens {#basics.words}
@@ -654,8 +653,8 @@ use super::*;
 Whitespace separates tokens and does not appear in the output.
 
 > ```diff
-> -let texts: Vec<String> = tokenize(SAMPLE_TEXT)
-> +let texts: Vec<String> = tokenize(SAMPLE_TEXT, None)
+> -let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT)
+> +let texts: Vec<String> = tokens::tokenize(SAMPLE_TEXT, None)
 >      .into_iter()
 >      .map(|token| token.text)
 >      .collect();
@@ -665,7 +664,7 @@ Whitespace separates tokens and does not appear in the output.
 > #### <ins>1.2. A separator replaces the whitespace</ins> {#basics.separator}
 >
 > ```diff
-> +let texts: Vec<String> = tokenize("a,bc", Some(","))
+> +let texts: Vec<String> = tokens::tokenize("a,bc", Some(","))
 > +    .into_iter()
 > +    .map(|token| token.text)
 > +    .collect();
@@ -675,20 +674,20 @@ Whitespace separates tokens and does not appear in the output.
 ### 2. Inputs that tend to break tokenizers {#edge_cases}
 
 ```rust
-use super::*;
+use crate::tokens;
 ```
 
 #### 2.1. Empty input returns no tokens {#edge_cases.empty}
 
 > ```diff
-> -assert_eq!(tokenize(""), []);
-> +assert_eq!(tokenize("", None), []);
+> -assert_eq!(tokens::tokenize(""), []);
+> +assert_eq!(tokens::tokenize("", None), []);
 > ```
 
 #### 2.2. Token {#edge_cases.token}
 
 ```rust
-let token = Token {
+let token = tokens::Token {
     text: "a".to_string(),
 };
 assert_eq!(token.text, "a");
@@ -966,6 +965,7 @@ A project import is a top-level `use` item. For the storyline, the declaration o
 3. No `pub use` item re-exports with a glob. [`PM024`](#pm024)
 4. An inherent `impl` block is in the module that defines its type. [`PM025`](#pm025)
 5. A trait `impl` block is in the package of the trait or in the package of the type. [`PM026`](#pm026)
+6. The `tests` module and the chapters in it import no names with a glob, as in `use super::*`. A chapter imports the module under test, as in `use crate::tokens;`, or each name that it uses. [`PM027`](#pm027)
 
 The Rust profile has these limits:
 
@@ -1007,6 +1007,7 @@ The Rust profile has these limits:
 | <a id="pm024"></a>`PM024` | `glob-reexport` | A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. | Rust | error |
 | <a id="pm025"></a>`PM025` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
 | <a id="pm026"></a>`PM026` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |
+| <a id="pm027"></a>`PM027` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. | Rust | warning |
 
 ## Motivation
 

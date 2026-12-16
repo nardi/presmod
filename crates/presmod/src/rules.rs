@@ -28,7 +28,8 @@ impl Rule {
             | Rule::UncoveredName
             | Rule::MultiSentenceSummary
             | Rule::MissingEntryDocs
-            | Rule::LateTestDefinition => RuleLevel::Reported(Severity::Warning),
+            | Rule::LateTestDefinition
+            | Rule::GlobTestImport => RuleLevel::Reported(Severity::Warning),
             _ => RuleLevel::Reported(Severity::Error),
         }
     }
@@ -653,6 +654,23 @@ define_rules! {
         profiles: {
             Rust: {
                 fix: "Move the `impl` block into one of the modules above.",
+            },
+        },
+    },
+    GlobTestImport {
+        code: "PM027",
+        name: "glob-test-import",
+        summary: "The `tests` module of a Rust file, or a module in it, imports names with a glob, as in \
+                  `use super::*`.",
+        explanation: "A glob import does not show which names of the module under test the \
+                      demonstrations use, and each chapter repeats it. A `use` item that names the \
+                      module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
+                      imports in other modules do not violate the rule.",
+        profiles: {
+            Rust: {
+                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of \
+                      each name, as in `tokens::tokenize`. You can also import each name that the tests \
+                      use.",
             },
         },
     },
