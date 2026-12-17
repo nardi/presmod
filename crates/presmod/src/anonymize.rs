@@ -298,9 +298,20 @@ struct RustCollector<'a> {
 impl<'ast> Visit<'ast> for RustCollector<'_> {
     fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
         let range = self.span_range(ident.span());
-        let placeholder = self.anonymizer.placeholder(&ident.to_string());
-        self.replacements.push((range, placeholder));
+        // The `doc` identifier of a `//!` or `///` comment has a span that covers the
+        // whole comment line; the comment scanner handles those instead.
+        if !self.file.text[range].starts_with('/') {
+            let placeholder = self.anonymizer.placeholder(&ident.to_string());
+            self.replacements.push((range, placeholder));
+        }
         syn::visit::visit_ident(self, ident);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        // The default visitor does not descend into the token stream of a macro, so the
+        // identifiers and literals in `format!(...)` and friends are collected here.
+        self.visit_token_stream(&mac.tokens);
+        syn::visit::visit_macro(self, mac);
     }
 
     fn visit_lifetime(&mut self, lifetime: &'ast syn::Lifetime) {
@@ -356,6 +367,56 @@ impl RustCollector<'_> {
         let end = self.file.offset_at(end.line, end.column);
         TextRange::new(start, end)
     }
+
+    /// Walks the token stream of a macro invocation, replacing identifiers and
+    /// literals.
+    fn visit_token_stream(&mut self, tokens: &proc_macro2::TokenStream) {
+        for tree in tokens.clone() {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => {
+                    let range = self.span_range(ident.span());
+                    let placeholder = self.anonymizer.placeholder(&ident.to_string());
+                    self.replacements.push((range, placeholder));
+                }
+                proc_macro2::TokenTree::Literal(literal) => {
+                    let range = self.span_range(literal.span());
+                    if let Ok(lit) = syn::parse_str::<syn::Lit>(&literal.to_string()) {
+                        match lit {
+                            syn::Lit::Str(_) => {
+                                let text = &self.file.text[range];
+                                let inner_start = text.find('"').map_or(0, |index| index + 1);
+                                let inner_end = text.len().saturating_sub(1).max(inner_start);
+                                let mut scrambled = String::from(&text[..inner_start]);
+                                for c in text[inner_start..inner_end].chars() {
+                                    scrambled.push(if c.is_alphanumeric() {
+                                        self.anonymizer.rng.letter()
+                                    } else {
+                                        c
+                                    });
+                                }
+                                scrambled.push('"');
+                                self.replacements.push((range, scrambled));
+                            }
+                            syn::Lit::Char(_) => {
+                                self.replacements.push((range, "'a'".to_owned()));
+                            }
+                            syn::Lit::Int(_) => {
+                                self.replacements.push((range, "0".to_owned()));
+                            }
+                            syn::Lit::Float(_) => {
+                                self.replacements.push((range, "0.0".to_owned()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                proc_macro2::TokenTree::Group(group) => {
+                    self.visit_token_stream(&group.stream());
+                }
+                proc_macro2::TokenTree::Punct(_) => {}
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +470,20 @@ mod tests {
         assert!(result.contains("/*"));
         assert!(result.contains("pub fn"));
         assert_eq!(result.lines().count(), source.lines().count());
+    }
+
+    #[test]
+    fn rust_macros_and_doc_comments_are_anonymized() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "//! Secret module docs.\n/// Docs for main.\npub fn main() {\n    let token = \"abc123\";\n    println!(\"token: {}\", token);\n    let path = file.path;\n}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        assert!(!result.contains("Secret"), "{result}");
+        assert!(!result.contains("abc123"), "{result}");
+        assert!(!result.contains("token:"), "{result}");
+        assert!(!result.contains("file.path"), "{result}");
+        assert!(result.contains("//!"), "{result}");
+        assert!(result.contains("///"), "{result}");
+        assert!(result.contains('!'), "{result}");
     }
 
     #[test]
