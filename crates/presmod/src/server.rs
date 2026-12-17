@@ -579,6 +579,9 @@ mod tests {
             "--{boundary}\r\ncontent-disposition: form-data; name=\"message\"\r\n\r\nThe poster is wrong.\r\n\
              --{boundary}\r\ncontent-disposition: form-data; name=\"target\"\r\n\r\ndemo.tokens\r\n\
              --{boundary}\r\ncontent-disposition: form-data; name=\"anonymize\"\r\n\r\non\r\n\
+             --{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n\
+             content-type: text/plain\r\n\r\nattached text\r\n\
+             --{boundary}\r\ncontent-disposition: form-data; name=\"unknown\"\r\n\r\nignored\r\n\
              --{boundary}--\r\n"
         );
         let response = create_router(state.clone())
@@ -604,7 +607,52 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("README.md"));
         assert!(text.contains("manifest.json"));
+        assert!(
+            text.contains("note.txt"),
+            "the attachment is in the archive"
+        );
         assert!(!text.contains("Tokenizes"), "the archive is anonymized");
+    }
+
+    /// `POST /report` outside a project returns an error page.
+    #[tokio::test]
+    async fn post_report_outside_a_project_is_an_error() {
+        let directory = write_project_directory(&[]);
+        let state = create_state(directory.path());
+        let boundary = "----presmodtestboundary";
+        let body = format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"message\"\r\n\r\nHi\r\n--{boundary}--\r\n"
+        );
+        let response = create_router(state.clone())
+            .oneshot(
+                Request::post("/report")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// `POST /report` with a body that is not multipart form data returns an error page.
+    #[tokio::test]
+    async fn post_report_with_a_plain_body_is_an_error() {
+        let directory = write_project_directory(DEMO_FILES);
+        let state = create_state(directory.path());
+        let response = create_router(state.clone())
+            .oneshot(
+                Request::post("/report")
+                    .header("content-type", "text/plain")
+                    .body(Body::from("not multipart"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     /// The poster pages contain the report button.

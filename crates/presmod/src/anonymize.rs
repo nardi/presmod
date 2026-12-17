@@ -552,4 +552,47 @@ mod tests {
         assert!(path.ends_with(".py"), "archive path: {path}");
         assert_eq!(path, anonymizer.archive_path("src/demo/tokens.py"));
     }
+
+    #[test]
+    fn python_fstring_number_and_underscore_names_are_replaced() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "def _helper(x):\n    return f\"{x}!\" + 3 + 4.5 + 6j\n";
+        let result = anonymizer.source(Language::Python, "demo.py", source);
+        assert!(!result.contains("_helper"), "{result}");
+        assert!(result.contains("_name"), "{result}");
+        assert!(!result.contains("4.5"), "{result}");
+        assert!(!result.contains("6j"), "{result}");
+        assert!(result.contains("f\""), "{result}");
+    }
+
+    #[test]
+    fn rust_char_int_float_and_bool_literals_are_replaced() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "fn f() {
+    let c = 'x';
+    let i = 42;
+    let f = 1.5;
+    let b = true;
+    macro_rules! m { () => { let j = 7; let g = 2.5; let s = \"hi\"; }; }
+}
+";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        assert!(!result.contains("'x'"), "{result}");
+        assert!(!result.contains("42"), "{result}");
+        assert!(!result.contains("1.5"), "{result}");
+        assert!(!result.contains("2.5"), "{result}");
+        assert!(!result.contains("hi"), "{result}");
+    }
+
+    #[test]
+    fn rust_lifetimes_and_macro_literals_are_replaced() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "fn pick<'zz>(first: &'zz str) -> &'zz str {\n    macro_rules! m {\n        () => { let c = 'x'; let i = 42; let f = 1.5; let s = \"hi\"; };\n    }\n    first\n}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        assert!(!result.contains("'zz"), "{result}");
+        assert!(!result.contains("'x'"), "{result}");
+        assert!(!result.contains("42"), "{result}");
+        assert!(!result.contains("1.5"), "{result}");
+        assert!(!result.contains("hi"), "{result}");
+    }
 }

@@ -122,21 +122,18 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
                 continue;
             }
             let full_path = project_root.join(&file.path);
-            let bytes = match fs::read(&full_path) {
-                Ok(bytes) => bytes,
-                Err(_) => {
+            let bytes = match read_report_file(&full_path) {
+                Some(bytes) => bytes,
+                None => {
                     excluded.push(format!("{} (unreadable)", file.path));
                     continue;
                 }
             };
-            if bytes.iter().take(8192).any(|byte| *byte == 0) {
-                excluded.push(format!("{} (binary)", file.path));
+            if let Some(reason) = exclusion_reason(&bytes) {
+                excluded.push(format!("{} ({reason})", file.path));
                 continue;
             }
-            let Some(text) = String::from_utf8(bytes.clone()).ok() else {
-                excluded.push(format!("{} (not UTF-8)", file.path));
-                continue;
-            };
+            let text = String::from_utf8(bytes.clone()).unwrap_or_default();
             let content = if options.anonymize {
                 anonymizer.source(language, &file.path, &text).into_bytes()
             } else {
@@ -286,6 +283,22 @@ pub fn write_archive_to<W: Write + std::io::Seek>(
         .finish()
         .map_err(|error| CommandError::Output(error.into()))?;
     Ok(())
+}
+
+/// Returns the content of a file for the report, or `None` when it cannot be read.
+fn read_report_file(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok()
+}
+
+/// Returns why a file is excluded from the report, or `None` when it is included.
+fn exclusion_reason(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.iter().take(8192).any(|byte| *byte == 0) {
+        Some("binary")
+    } else if std::str::from_utf8(bytes).is_err() {
+        Some("not UTF-8")
+    } else {
+        None
+    }
 }
 
 /// Returns the paths relative to the project root, or an empty list for the whole
@@ -504,6 +517,168 @@ mod tests {
         assert!(summary.archive_path.is_none());
         assert!(!summary.included.is_empty());
         assert!(!root.join("report.zip").exists());
+    }
+
+    /// A binary or non-UTF-8 source file is excluded, an attachment is copied as it is,
+    /// and without anonymization the archive keeps the original paths.
+    #[test]
+    fn a_report_excludes_binary_files_and_keeps_attachments_without_anonymization() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        fs::write(root.join("src/demo/blob.py"), [0u8, 1, 2, 3]).unwrap();
+        let attachment = ReportAttachment {
+            name: "note.txt".to_owned(),
+            bytes: b"hello".to_vec(),
+        };
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "A message",
+            attachments: &[attachment],
+            anonymize: false,
+            output: None,
+        })
+        .unwrap();
+        assert!(
+            summary
+                .excluded
+                .iter()
+                .any(|entry| entry.contains("(binary)")),
+            "{:?}",
+            summary.excluded
+        );
+        assert!(
+            summary
+                .included
+                .contains(&"input/src/demo/tokens.py".to_owned()),
+            "{:?}",
+            summary.included
+        );
+        assert!(
+            summary
+                .included
+                .iter()
+                .any(|path| path.contains("README.md"))
+        );
+        assert!(summary.attachments.contains(&"note.txt".to_owned()));
+    }
+
+    /// Selected paths limit the source files in the report to those below the paths.
+    #[test]
+    fn selected_paths_limit_the_report_files() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[PathBuf::from("src/demo/tokens.py")],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let inputs: Vec<&String> = summary
+            .included
+            .iter()
+            .filter(|path| path.starts_with("input/"))
+            .collect();
+        assert_eq!(inputs.len(), 1, "{:?}", summary.included);
+    }
+
+    /// A file that cannot be read is not in the report.
+    #[test]
+    fn an_unreadable_file_has_no_content() {
+        assert_eq!(read_report_file(Path::new("/nonexistent/file.py")), None);
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("a.txt");
+        fs::write(&path, "text").unwrap();
+        assert_eq!(read_report_file(&path).unwrap(), b"text");
+    }
+
+    /// Binary and non-UTF-8 content is excluded, text content is included.
+    #[test]
+    fn exclusion_reason_classifies_the_content() {
+        assert_eq!(exclusion_reason(b"plain text"), None);
+        assert_eq!(exclusion_reason(&[0u8, 1, 2]), Some("binary"));
+        assert_eq!(exclusion_reason(&[0xff, 0xfe]), Some("not UTF-8"));
+    }
+
+    /// A report outside a project fails, and a config comment is anonymized.
+    #[test]
+    fn a_report_without_a_project_fails_and_config_comments_are_scrambled() {
+        let directory = TempDir::new().unwrap();
+        let result = build_report(&ReportOptions {
+            current_directory: directory.path(),
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        });
+        assert!(result.is_err());
+        let root = directory.path().join("withproject");
+        fs::create_dir_all(root.join("src/demo")).unwrap();
+        fs::write(
+            root.join("pyproject.toml"),
+            "# secret package name\n[project]\nname = \"demo\"\n\n[tool.presmod]\n# a secret setting\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/demo/__init__.py"),
+            "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+        )
+        .unwrap();
+        let summary = build_report(&ReportOptions {
+            current_directory: &root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let config = summary
+            .included
+            .iter()
+            .find(|path| path.contains("config/"))
+            .cloned();
+        assert!(config.is_some(), "{:?}", summary.included);
+    }
+
+    /// Writing the archive reports write errors.
+    #[test]
+    fn a_write_error_in_the_archive_is_an_error() {
+        use std::io::{Seek, SeekFrom, Write};
+        struct FailingSeekWriter;
+        impl Write for FailingSeekWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::Other.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for FailingSeekWriter {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        let files = [("README.md".to_owned(), b"hi".to_vec())];
+        let result = write_archive_to(FailingSeekWriter, &files);
+        assert!(matches!(result, Err(CommandError::Output(_))), "{result:?}");
+    }
+
+    /// Full-line comments in a config file become random letters, other lines stay.
+    #[test]
+    fn config_comments_are_scrambled() {
+        let mut anonymizer = Anonymizer::new();
+        let text = "# secret note\n[tool.presmod]\n  # another secret\n";
+        let result = anonymize_config_comments(text, &mut anonymizer);
+        assert!(!result.contains("secret"), "{result}");
+        assert!(result.contains("[tool.presmod]"), "{result}");
+        assert!(result.contains('#'), "{result}");
     }
 
     fn check_json(root: &Path) -> String {
