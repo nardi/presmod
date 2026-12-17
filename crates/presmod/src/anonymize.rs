@@ -96,6 +96,33 @@ impl Anonymizer {
         self.rng.letter()
     }
 
+    /// Replaces the original identifiers and file paths in `text`, such as the captured
+    /// rule violations, with their placeholders. Only whole identifiers are replaced,
+    /// so a name that is a prefix of a longer word is left alone.
+    pub fn scrub_text(&self, text: &str) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(index) = rest.find(|c: char| c.is_alphabetic() || c == '_') {
+            let (before, from) = rest.split_at(index);
+            result.push_str(before);
+            let end = from
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(from.len());
+            let (word, tail) = from.split_at(end);
+            if let Some(placeholder) = self.names.get(word) {
+                result.push_str(placeholder);
+            } else {
+                result.push_str(word);
+            }
+            rest = tail;
+        }
+        result.push_str(rest);
+        for (path, archive_path) in &self.paths {
+            result = result.replace(path, archive_path);
+        }
+        result
+    }
+
     /// Returns the archive path for the project-relative `path`, keeping the extension.
     pub fn archive_path(&mut self, path: &str) -> String {
         if let Some(archive_path) = self.paths.get(path) {
@@ -495,6 +522,27 @@ mod tests {
         let anonymized = SourceFile::parse(Language::Python, "demo.py".to_owned(), result);
         assert!(!anonymized.has_syntax_errors());
         assert_eq!(original.statements().len(), anonymized.statements().len());
+    }
+
+    #[test]
+    fn third_party_identifiers_are_renamed_too() {
+        let mut anonymizer = Anonymizer::new();
+        let result = anonymizer.source(
+            Language::Rust,
+            "lib.rs",
+            "use serde::Serialize;\nuse std::collections::HashMap;\n",
+        );
+        assert!(!result.contains("serde"), "{result}");
+        assert!(!result.contains("HashMap"), "{result}");
+        assert!(!result.contains("std"), "{result}");
+    }
+
+    #[test]
+    fn scrub_text_replaces_only_whole_identifiers() {
+        let mut anonymizer = Anonymizer::new();
+        anonymizer.source(Language::Python, "demo.py", "def run():\n    runner()\n");
+        let scrubbed = anonymizer.scrub_text("run and runner and src/demo.py");
+        assert_eq!(scrubbed, "name1 and name2 and src/demo.py");
     }
 
     #[test]

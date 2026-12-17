@@ -159,7 +159,12 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
             continue;
         }
         let text = fs::read_to_string(&path).map_err(CommandError::UnreadableInput)?;
-        let text = text.replace(
+        // Only the presmod settings are relevant to a problem report; the rest of the
+        // project file can contain private data, such as package names or dependencies.
+        let Some(settings) = presmod_settings_table(&text) else {
+            continue;
+        };
+        let text = settings.replace(
             options.current_directory.to_str().unwrap_or_default(),
             "<project>",
         );
@@ -168,11 +173,17 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
         } else {
             text
         };
-        configs.push((format!("config/{name}"), text.into_bytes()));
+        configs.push(("config/presmod.toml".to_owned(), text.into_bytes()));
     }
 
     let command = reproduce_command(options.paths);
-    let violations = capture_violations(options, &command)?;
+    let mut violations = capture_violations(options)?;
+    if options.anonymize {
+        for (_, bytes) in &mut violations {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            *bytes = anonymizer.scrub_text(&text).into_bytes();
+        }
+    }
 
     let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
     let mut attachment_names = Vec::new();
@@ -303,12 +314,21 @@ fn reproduce_command(paths: &[PathBuf]) -> String {
     command
 }
 
+/// Returns the `[tool.presmod]` table of a project file, or `None` when the file has no
+/// presmod settings.
+fn presmod_settings_table(text: &str) -> Option<String> {
+    let document: toml::Table = text.parse().ok()?;
+    let settings = document.get("tool")?.get("presmod")?.as_table()?;
+    let mut tool = toml::map::Map::new();
+    tool.insert("presmod".to_owned(), toml::Value::Table(settings.clone()));
+    let mut table = toml::map::Map::new();
+    table.insert("tool".to_owned(), toml::Value::Table(tool));
+    toml::to_string(&toml::Value::Table(table)).ok()
+}
+
 /// Runs `presmod check` on the selected paths and returns the violations as text and
 /// JSON, to store in the `output/` directory of the archive.
-fn capture_violations(
-    options: &ReportOptions,
-    _command: &str,
-) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
+fn capture_violations(options: &ReportOptions) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
     let mut files = Vec::new();
     for format in [ViolationFormat::Text, ViolationFormat::Json] {
         let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
@@ -386,7 +406,10 @@ mod tests {
     use tempfile::TempDir;
 
     const DEMO: &[(&str, &str)] = &[
-        ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        (
+            "pyproject.toml",
+            "[project]\nname = \"demo-secret-name\"\n\n[tool.presmod]\ntest-root = \"tests\"\n",
+        ),
         (
             "src/demo/__init__.py",
             "\"\"\"Demo package.\"\"\"\n\nfrom .tokens import tokenize\n\n__all__ = [\"tokenize\"]\n",
@@ -436,9 +459,32 @@ mod tests {
                 .contains(&"output/violations.json".to_owned())
         );
         assert!(!summary.included.iter().any(|path| path.contains("logo")));
-        let bytes = fs::read(&output).unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains("tokenize"), "the archive is anonymized");
+        let archive = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        names.sort();
+        let mut archive = archive;
+        let read = |archive: &mut zip::ZipArchive<_>, name: &str| {
+            let mut file = archive.by_name(name).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+            text
+        };
+        let config = read(&mut archive, "config/presmod.toml");
+        assert!(config.contains("[tool.presmod]"), "{config}");
+        assert!(!config.contains("[project]"), "{config}");
+        assert!(!config.contains("demo-secret-name"), "{config}");
+        let violations = read(&mut archive, "output/violations.json");
+        assert!(!violations.contains("tokenize"), "{violations}");
+        assert!(!violations.contains("src/demo/tokens.py"), "{violations}");
+        let input_name = names
+            .iter()
+            .find(|name| name.starts_with("input/"))
+            .unwrap()
+            .clone();
+        let input = read(&mut archive, &input_name);
+        assert!(!input.contains("tokenize"), "{input}");
+        assert!(names.iter().any(|name| name == "README.md"));
+        assert!(names.iter().any(|name| name == "manifest.json"));
     }
 
     #[test]
