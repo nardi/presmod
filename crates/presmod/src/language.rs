@@ -420,6 +420,10 @@ mod tests {
             Some(Language::Python)
         );
         assert_eq!(Language::from_code_fence_tag("rust"), Some(Language::Rust));
+        assert_eq!(
+            Language::from_code_fence_tag("cython"),
+            Some(Language::Python)
+        );
         assert_eq!(Language::from_code_fence_tag("diff"), None);
         for language in Language::ALL {
             assert_eq!(
