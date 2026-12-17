@@ -9,6 +9,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anstream::{AutoStream, ColorChoice};
 use serde::Serialize;
@@ -18,11 +19,11 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::anonymize::Anonymizer;
 use crate::command_error::CommandError;
-use crate::commands::{CheckOptions, ViolationFormat, run_check};
+use crate::commands::{CheckOptions, ViolationFormat, check_loaded_projects};
 use crate::language::Language;
 use crate::layout::relative_project_path;
-use crate::project_loading::{LoadOptions, load_projects};
-use crate::terminal::StatusWriter;
+use crate::project_loading::{LoadOptions, LoadedProject, load_projects};
+use crate::terminal::{Spinner, StatusWriter};
 
 /// A file that the user attaches to the report, such as a screenshot.
 pub struct ReportAttachment {
@@ -97,7 +98,7 @@ pub struct AssembledReport {
 
 /// Assembles the files of the report archive without writing it.
 pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, CommandError> {
-    let loaded_projects = load_projects(
+    let mut loaded_projects = load_projects(
         LoadOptions {
             current_directory: options.current_directory,
             uses_cache: false,
@@ -165,7 +166,7 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
     }
 
     let command = reproduce_command(options.paths);
-    let mut violations = capture_violations(options)?;
+    let mut violations = capture_violations(options, &mut loaded_projects);
     if options.anonymize {
         for (_, bytes) in &mut violations {
             let text = String::from_utf8_lossy(bytes).into_owned();
@@ -351,9 +352,12 @@ fn presmod_settings_table(text: &str) -> Option<String> {
     toml::to_string(&toml::Value::Table(table)).ok()
 }
 
-/// Runs `presmod check` on the selected paths and returns the violations as text and
-/// JSON, to store in the `output/` directory of the archive.
-fn capture_violations(options: &ReportOptions) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
+/// Runs `presmod check` on the selected paths of the loaded projects and returns the
+/// violations as text and JSON, to store in the `output/` directory of the archive.
+fn capture_violations(
+    options: &ReportOptions,
+    loaded_projects: &mut [LoadedProject],
+) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     for format in [ViolationFormat::Text, ViolationFormat::Json] {
         let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
@@ -361,29 +365,30 @@ fn capture_violations(options: &ReportOptions) -> Result<Vec<(String, Vec<u8>)>,
             stream: AutoStream::new(Vec::new(), ColorChoice::Never),
             is_quiet: true,
         };
-        run_check(
+        let check_options = CheckOptions {
+            paths: options.paths,
+            format,
+            coverage_paths: &[],
+            language: None,
+        };
+        check_loaded_projects(
             &mut output,
             &mut status,
-            LoadOptions {
-                current_directory: options.current_directory,
-                uses_cache: false,
-                override_file: None,
-            },
-            CheckOptions {
-                paths: options.paths,
-                format,
-                coverage_paths: &[],
-                language: None,
-            },
-            false,
-        )?;
+            loaded_projects,
+            &check_options,
+            options.current_directory,
+            Instant::now(),
+            Spinner::start("Checking the project", false),
+        )
+        // The project loaded and the paths were selected above, so the check cannot fail.
+        .expect("the project loaded above");
         let name = match format {
             ViolationFormat::Text => "output/violations.txt",
             ViolationFormat::Json => "output/violations.json",
         };
         files.push((name.to_owned(), output.into_inner()));
     }
-    Ok(files)
+    files
 }
 
 /// Replaces the full-line `#` comments of a configuration file with random letters.

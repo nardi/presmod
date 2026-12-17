@@ -239,11 +239,43 @@ where
 {
     let start = Instant::now();
     let current_directory = options.current_directory;
-    let coverage_report = read_coverage_reports(check_options.coverage_paths, current_directory)?;
     let spinner = Spinner::start("Checking the project", shows_spinner);
     let mut loaded_projects = load_projects(options, check_options.language)?;
-    let mut checked_projects = Vec::new();
+    let has_error = check_loaded_projects(
+        output,
+        status,
+        &mut loaded_projects,
+        &check_options,
+        current_directory,
+        start,
+        spinner,
+    )?;
     for loaded in &mut loaded_projects {
+        let _ = loaded.cache.save();
+    }
+    Ok(has_error)
+}
+
+/// Checks the projects that are already loaded, with the output, the status lines and the
+/// result of `run_check`. The caller starts the `spinner` and the timer `start` before it
+/// loads the projects, and saves the caches afterwards. A caller can call the function
+/// again with the same projects to write another format, without a second load.
+pub fn check_loaded_projects<O, S>(
+    output: &mut AutoStream<O>,
+    status: &mut StatusWriter<S>,
+    loaded_projects: &mut [LoadedProject],
+    check_options: &CheckOptions<'_>,
+    current_directory: &Path,
+    start: Instant,
+    spinner: Spinner,
+) -> Result<bool, CommandError>
+where
+    O: RawStream + AsLockedWrite,
+    S: RawStream + AsLockedWrite,
+{
+    let coverage_report = read_coverage_reports(check_options.coverage_paths, current_directory)?;
+    let mut checked_projects = Vec::new();
+    for loaded in loaded_projects.iter_mut() {
         let project_root = loaded.project.settings.project_root.clone();
         let selection = match &loaded.override_file {
             Some((path, _)) => CheckSelection::Paths(vec![path.clone()]),
@@ -344,7 +376,7 @@ where
     // A selected path that no checked file matches is reported with its package, so that a
     // silent pass stays visible in CI.
     let mut skipped_paths = find_skipped_paths(
-        &loaded_projects,
+        loaded_projects,
         &checked_projects,
         &checked_sets,
         &path_displays,
@@ -371,11 +403,6 @@ where
     );
     if check_options.format == ViolationFormat::Text {
         let _ = status.write_violation_summary(error_count, violation_count - error_count);
-    }
-    drop(groups);
-    drop(violations);
-    for loaded in &mut loaded_projects {
-        let _ = loaded.cache.save();
     }
     Ok(error_count > 0)
 }
@@ -617,7 +644,8 @@ mod tests {
     //! Shows how the commands load projects, print posters and explain rules.
     use super::{
         CheckOptions, DiffFormat, DiffOptions, DiffOutcome, PosterFormat, ViolationFormat,
-        load_diff, print_diff, print_poster, resolve_module, run_check, run_explain,
+        check_loaded_projects, load_diff, print_diff, print_poster, resolve_module, run_check,
+        run_explain,
     };
     use crate::cache::RenderedKind;
     use crate::command_error::CommandError;
@@ -627,14 +655,15 @@ mod tests {
     use crate::html::PageTheme;
     use crate::poster_output::render_poster;
     use crate::project_loading::LoadOptions;
-    use crate::project_loading::load_project;
+    use crate::project_loading::{load_project, load_projects};
     use crate::project_testing::{DEMO_FILES, write_project_directory};
-    use crate::terminal::StatusWriter;
+    use crate::terminal::{Spinner, StatusWriter};
     use anstream::AutoStream;
     use anstream::ColorChoice;
     use std::fs;
     use std::path::Path;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     /// Returns the options that load the project in `directory` with the cache.
     fn cached_options(directory: &Path) -> LoadOptions<'_> {
@@ -936,6 +965,39 @@ mod tests {
         let violations: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert!(violations.as_array().is_some_and(|list| !list.is_empty()));
         assert!(status.contains("Checked"), "{status}");
+    }
+
+    /// `check_loaded_projects` can check the same loaded projects twice, as in the two formats of a report.
+    #[test]
+    fn loaded_projects_can_be_checked_again() {
+        let directory = write_project_directory(DEMO_FILES);
+        let mut loaded_projects = load_projects(cached_options(directory.path()), None).unwrap();
+        let mut results = Vec::new();
+        for format in [ViolationFormat::Text, ViolationFormat::Json] {
+            let mut output = AutoStream::new(Vec::new(), ColorChoice::Never);
+            let mut status = StatusWriter {
+                stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+                is_quiet: true,
+            };
+            let check_options = CheckOptions {
+                paths: &[],
+                format,
+                coverage_paths: &[],
+                language: None,
+            };
+            let has_error = check_loaded_projects(
+                &mut output,
+                &mut status,
+                &mut loaded_projects,
+                &check_options,
+                directory.path(),
+                Instant::now(),
+                Spinner::start("Checking the project", false),
+            )
+            .unwrap();
+            results.push((has_error, output.into_inner().is_empty()));
+        }
+        assert_eq!(results, [(true, false), (true, false)]);
     }
 
     /// The paths in `CheckOptions` limit the check to the files at those paths, and a path outside the project is an error.
