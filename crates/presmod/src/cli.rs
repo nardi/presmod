@@ -25,6 +25,7 @@ use crate::diff::RevisionOptions;
 use crate::git::RevisionRange;
 use crate::language::Language;
 use crate::project_loading::LoadOptions;
+use crate::report::{ReportOptions, build_report};
 use crate::rules::write_agent_instructions;
 use crate::server::{BrowserOpener, DiffSource, ServeOptions, ServedPages, serve_pages};
 use crate::settings::find_project;
@@ -132,6 +133,37 @@ enum Command {
         /// The rule code, such as `PMT001`.
         code: Option<String>,
     },
+    /// Writes an archive with the files and output of a problem, to share with the
+    /// maintainers. The source files are anonymized unless `--no-anonymize` is set.
+    #[command(disable_help_flag = true)]
+    Report(ReportArguments),
+}
+
+/// The arguments for `presmod report`.
+#[derive(Args)]
+struct ReportArguments {
+    /// The files and directories to include. The default is the whole project.
+    #[arg(value_name = "PATH")]
+    paths: Vec<PathBuf>,
+    /// Writes the archive to PATH. The default is `presmod-report.zip`.
+    #[arg(long, value_name = "PATH")]
+    output: Option<PathBuf>,
+    /// The message to include as `README.md` in the archive.
+    #[arg(long, value_name = "TEXT")]
+    message: Option<String>,
+    /// Reads the message for `README.md` from the file at PATH.
+    #[arg(long, value_name = "PATH", conflicts_with = "message")]
+    message_file: Option<PathBuf>,
+    /// Attaches the file at PATH to the archive, such as a screenshot. The option
+    /// repeats.
+    #[arg(long = "attach", value_name = "PATH")]
+    attachments: Vec<PathBuf>,
+    /// Does not anonymize the source files in the archive.
+    #[arg(long)]
+    no_anonymize: bool,
+    /// Lists the contents of the archive without writing it.
+    #[arg(long, conflicts_with = "output")]
+    dry_run: bool,
 }
 
 /// The arguments for `presmod show`.
@@ -449,6 +481,7 @@ where
                     Command::Show(arguments) => runner
                         .run_show(arguments, output_is_terminal, shutdown)
                         .map(|()| 0),
+                    Command::Report(arguments) => runner.run_report(arguments),
                 }
             })
     };
@@ -491,6 +524,7 @@ fn write_help<O: RawStream + AsLockedWrite>(
             Some(Command::Check(_)) => Some("check"),
             Some(Command::Diff(_)) => Some("diff"),
             Some(Command::Explain { .. }) => Some("explain"),
+            Some(Command::Report(_)) => Some("report"),
             None => None,
         };
         let help = match subcommand_name.and_then(|name| command.find_subcommand_mut(name)) {
@@ -563,6 +597,59 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
             shows_spinner,
         )?;
         Ok(if has_errors { VIOLATION_EXIT_STATUS } else { 0 })
+    }
+
+    /// Runs `presmod report` and returns the exit status.
+    fn run_report(&mut self, arguments: ReportArguments) -> Result<u8, CommandError> {
+        let message = match (&arguments.message, &arguments.message_file) {
+            (Some(message), None) => message.clone(),
+            (None, Some(path)) => {
+                std::fs::read_to_string(path).map_err(CommandError::UnreadableInput)?
+            }
+            _ => String::new(),
+        };
+        let output = if arguments.dry_run {
+            None
+        } else {
+            Some(
+                arguments
+                    .output
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new("presmod-report.zip")),
+            )
+        };
+        let summary = build_report(&ReportOptions {
+            current_directory: &self.current_directory,
+            paths: &arguments.paths,
+            message: &message,
+            attachments: &arguments.attachments,
+            anonymize: !arguments.no_anonymize,
+            output,
+        })?;
+        let _ = writeln!(self.output, "Included in the report:");
+        for path in &summary.included {
+            let _ = writeln!(self.output, "  {path}");
+        }
+        if !summary.excluded.is_empty() {
+            let _ = writeln!(self.output, "Excluded:");
+            for entry in &summary.excluded {
+                let _ = writeln!(self.output, "  {entry}");
+            }
+        }
+        match &summary.archive_path {
+            Some(path) => {
+                let _ = self.status.write_status(
+                    "Wrote",
+                    format_args!("the report archive at `{}`", path.display()),
+                );
+            }
+            None => {
+                let _ = self
+                    .status
+                    .write_status("Dry run", format_args!("listed the report contents"));
+            }
+        }
+        Ok(0)
     }
 
     /// Runs `presmod diff` in print mode or in server mode and returns the exit status.
