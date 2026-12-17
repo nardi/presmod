@@ -850,6 +850,32 @@ mod tests {
         assert_eq!(missing, ["Kind", "WIDTH", "Fallback"]);
     }
 
+    /// A name that only a `.pxd` companion declares is a Cython definition, and without a
+    /// docstring there it is reported under `PMD002`.
+    #[test]
+    fn a_cython_definition_without_a_docstring_is_reported() {
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_native.pyx",
+                "\"\"\"Native module.\"\"\"\n\n__all__ = [\"run\"]\n\ncdef int run\n",
+            ),
+            (
+                "tests/test_native.py",
+                "\"\"\"Docs.\"\"\"\n\n\ndef test_run():\n    \"\"\"Runs.\"\"\"\n    pass\n",
+            ),
+        ];
+        let (_, violations) = render_markdown_poster(&files, "cydemo._native");
+        assert!(
+            violations.contains(&(Rule::MissingItemDocs, Some("run".to_owned()))),
+            "{violations:?}"
+        );
+    }
+
     /// A function, a class and a documented assignment are definition nodes with their own statements.
     #[test]
     fn definition_nodes_hold_the_statement_of_each_kind() {

@@ -714,6 +714,48 @@ mod tests {
         );
     }
 
+    /// A definition that a `.pxd` companion declares is measured in the companion file
+    /// when the coverage report does not contain the module file itself.
+    #[test]
+    fn a_companion_definition_is_measured_in_the_companion_file() {
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_native.pyx",
+                "\"\"\"Native module.\"\"\"\n\n__all__ = [\"run\"]\n\n\ncdef int run\n",
+            ),
+            ("src/cydemo/_native.pxd", "\n\n\n\n\ncdef int run\n"),
+            (
+                "tests/test_native.py",
+                "\"\"\"Docs.\"\"\"\n\n\ndef test_run():\n    \"\"\"Runs.\"\"\"\n    pass\n",
+            ),
+        ];
+        let project = load_memory_project(&files);
+        let report = CoverageReport::parse(
+            "{\"files\": {\"src/cydemo/_native.pxd\": {\"executed_lines\": [6], \"missing_lines\": []}}}",
+        )
+        .unwrap();
+        let poster = create_demo_poster(&project, "cydemo._native", Some(&report));
+        assert!(matches!(
+            list_definitions(&poster)[0].coverage,
+            CoverageState::Measured(_)
+        ));
+        // When the report contains the module file itself, the companions are not tried.
+        let report = CoverageReport::parse(
+            "{\"files\": {\"src/cydemo/_native.pyx\": {\"executed_lines\": [6], \"missing_lines\": []}}}",
+        )
+        .unwrap();
+        let poster = create_demo_poster(&project, "cydemo._native", Some(&report));
+        assert!(matches!(
+            list_definitions(&poster)[0].coverage,
+            CoverageState::Measured(_)
+        ));
+    }
+
     /// An `InterfaceSection` depends on the `__all__` assignment, and an `InterfaceEntry` has a name and an origin.
     #[test]
     fn an_interface_section_depends_on_the_all_assignment() {
