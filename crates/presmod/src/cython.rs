@@ -87,7 +87,8 @@ pub fn scan_cython(text: &str) -> CythonFile {
             file.imports
                 .extend(parse_cimport_modules(rest, line_number));
         } else if let Some(rest) = trimmed.strip_prefix("from ") {
-            if let Some((module, names)) = parse_from_cimport(rest) {
+            let (rest, continuation) = join_parenthesized(&lines, index, rest);
+            if let Some((module, names)) = parse_from_cimport(&rest) {
                 file.imports.push(CythonImport {
                     module,
                     alias: None,
@@ -95,6 +96,7 @@ pub fn scan_cython(text: &str) -> CythonFile {
                     line: line_number,
                 });
             }
+            index += continuation;
         } else if let Some((rest, keyword)) = trimmed
             .strip_prefix("cdef ")
             .map(|rest| (rest, "cdef"))
@@ -129,17 +131,57 @@ fn parse_cimport_modules(rest: &str, line: u32) -> Vec<CythonImport> {
         .collect()
 }
 
+/// Returns `rest` with the following lines appended while a parenthesized list in it is
+/// not closed, and the number of lines that were appended.
+fn join_parenthesized(lines: &[(&str, u32)], index: usize, rest: &str) -> (String, usize) {
+    let mut depth = paren_depth(rest);
+    let mut joined = rest.to_owned();
+    let mut consumed = 0;
+    while depth > 0 && index + 1 + consumed < lines.len() {
+        joined.push('\n');
+        joined.push_str(lines[index + 1 + consumed].0);
+        depth += paren_depth(lines[index + 1 + consumed].0);
+        consumed += 1;
+    }
+    (joined, consumed)
+}
+
+/// Returns the parenthesis depth of `text`, ignoring quoted text.
+fn paren_depth(text: &str) -> i32 {
+    let mut depth: i32 = 0;
+    let mut quote = None;
+    for character in text.chars() {
+        match character {
+            '"' | '\'' => {
+                if quote == Some(character) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(character);
+                }
+            }
+            '(' | '[' | '{' if quote.is_none() => depth += 1,
+            ')' | ']' | '}' if quote.is_none() => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
 /// Returns the module and the names of a `from a.b cimport x, y as z` statement.
 fn parse_from_cimport(rest: &str) -> Option<(String, Vec<(String, String)>)> {
     let (module, names) = rest.split_once(" cimport ")?;
+    let names = names.trim();
+    let names = names
+        .strip_prefix('(')
+        .and_then(|stripped| stripped.strip_suffix(')'))
+        .unwrap_or(names);
     let names = split_top_level_commas(names)
         .iter()
-        .map(|part| {
-            let part = part.trim();
-            match part.split_once(" as ") {
-                Some((name, bound)) => (name.trim().to_owned(), bound.trim().to_owned()),
-                None => (part.to_owned(), part.to_owned()),
-            }
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once(" as ") {
+            Some((name, bound)) => (name.trim().to_owned(), bound.trim().to_owned()),
+            None => (part.to_owned(), part.to_owned()),
         })
         .collect();
     Some((module.trim().to_owned(), names))
@@ -288,6 +330,26 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
 mod tests {
     //! Shows which top-level lines the scanner reads as Cython declarations.
     use super::*;
+
+    /// A parenthesized `from` cimport list binds its names, on one line or on several.
+    #[test]
+    fn a_parenthesized_from_cimport_binds_its_names() {
+        let file = scan_cython(
+            "from demo._ext cimport (run)\nfrom demo._ext cimport (\n    run,\n    stop as halt,\n)\n",
+        );
+        assert_eq!(file.imports.len(), 2);
+        assert_eq!(
+            file.imports[0].names,
+            [("run".to_owned(), "run".to_owned())]
+        );
+        assert_eq!(
+            file.imports[1].names,
+            [
+                ("run".to_owned(), "run".to_owned()),
+                ("stop".to_owned(), "halt".to_owned())
+            ]
+        );
+    }
 
     /// `cimport` statements become module and name bindings.
     #[test]
