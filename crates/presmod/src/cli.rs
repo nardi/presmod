@@ -497,6 +497,15 @@ where
     }
 }
 
+/// Returns the name of an attachment in the archive, or `attachment` for a path without a
+/// file name.
+fn attachment_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || "attachment".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// Writes the help for the command line or its subcommand, or the agent instructions
 /// for `--agent`.
 ///
@@ -621,10 +630,7 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
         let mut attachments = Vec::new();
         for path in &arguments.attachments {
             let bytes = std::fs::read(path).map_err(CommandError::UnreadableInput)?;
-            let name = path.file_name().map_or_else(
-                || "attachment".to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
+            let name = attachment_name(path);
             attachments.push(crate::report::ReportAttachment { name, bytes });
         }
         let summary = build_report(&ReportOptions {
@@ -782,6 +788,7 @@ mod tests {
     use crate::project_testing::{DEMO_FILES, write_project_directory};
     use crate::testing::FailingWriter;
     use std::ffi::OsString;
+    use std::fs;
     use std::io;
     use std::io::Read;
     use std::io::Write;
@@ -894,6 +901,101 @@ mod tests {
             error_output.starts_with("error: Cannot write the output:"),
             "{error_output}"
         );
+    }
+
+    /// `presmod report --dry-run` lists the report contents and writes no archive, and
+    /// with `--output` it writes the archive.
+    #[test]
+    fn a_report_lists_or_writes_the_archive() {
+        let directory = write_project_directory(DEMO_FILES);
+        let archive = directory.path().join("report.zip");
+        let (exit_status, error_output) = run_with_output(
+            &[
+                "--color",
+                "never",
+                "report",
+                "--dry-run",
+                "--message",
+                "A message",
+            ],
+            Ok(directory.path().to_path_buf()),
+            &mut io::empty(),
+            Box::new(Vec::new()),
+        );
+        assert_eq!(exit_status, 0, "error: {error_output}");
+        assert!(!directory.path().join("presmod-report.zip").exists());
+        let (exit_status, error_output) = run_with_output(
+            &[
+                "--color",
+                "never",
+                "report",
+                "--output",
+                archive.to_str().unwrap(),
+                "--message-file",
+                "missing-message.txt",
+                "--attach",
+                "missing-extra.txt",
+                "--no-anonymize",
+            ],
+            Ok(directory.path().to_path_buf()),
+            &mut io::empty(),
+            Box::new(Vec::new()),
+        );
+        // The message file and the attachment do not exist, so the command fails.
+        assert_eq!(exit_status, ERROR_EXIT_STATUS);
+        assert!(error_output.contains("Cannot read"), "{error_output}");
+        let message = directory.path().join("message.txt");
+        let extra = directory.path().join("extra.txt");
+        fs::write(&message, "From a file.").unwrap();
+        fs::write(&extra, "Attached.").unwrap();
+        let (exit_status, _error_output) = run_with_output(
+            &[
+                "--color",
+                "never",
+                "report",
+                "--output",
+                archive.to_str().unwrap(),
+                "--message-file",
+                message.to_str().unwrap(),
+                "--attach",
+                extra.to_str().unwrap(),
+                "--no-anonymize",
+            ],
+            Ok(directory.path().to_path_buf()),
+            &mut io::empty(),
+            Box::new(Vec::new()),
+        );
+        assert_eq!(exit_status, 0, "error: {_error_output}");
+        assert!(archive.exists());
+    }
+
+    /// An attachment path without a file name is named `attachment`.
+    #[test]
+    fn an_attachment_without_a_file_name_is_named_attachment() {
+        assert_eq!(super::attachment_name(Path::new("/")), "attachment");
+        assert_eq!(super::attachment_name(Path::new("note.txt")), "note.txt");
+    }
+
+    /// `presmod report --help` writes the report help, and a report without a message
+    /// or an excluded file still lists the archive contents.
+    #[test]
+    fn report_help_and_a_report_without_a_message() {
+        let directory = write_project_directory(DEMO_FILES);
+        let (exit_status, _) = run_with_output(
+            &["report", "--help"],
+            Ok(directory.path().to_path_buf()),
+            &mut io::empty(),
+            Box::new(Vec::new()),
+        );
+        assert_eq!(exit_status, 0);
+        fs::write(directory.path().join("src/demo/blob.py"), [0u8, 1, 2]).unwrap();
+        let (exit_status, error_output) = run_with_output(
+            &["--color", "never", "report", "--dry-run"],
+            Ok(directory.path().to_path_buf()),
+            &mut io::empty(),
+            Box::new(Vec::new()),
+        );
+        assert_eq!(exit_status, 0, "{error_output}");
     }
 
     /// An unreadable current directory or standard input is reported as an error.
