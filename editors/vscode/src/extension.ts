@@ -38,7 +38,62 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("presmod.explainRule", (code: string, uri: vscode.Uri) =>
       showRuleExplanation(binaries, code, uri),
     ),
+    vscode.commands.registerCommand("presmod.reportProblem", () => reportProblem(binaries)),
   );
+}
+
+/** Runs `presmod report` for the active editor and saves the anonymized archive. */
+async function reportProblem(binaries: BinaryLocator): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  if (editor === undefined) {
+    return;
+  }
+  const root = findProjectRoot(editor.document.uri.fsPath);
+  if (root === undefined) {
+    void vscode.window.showErrorMessage("Cannot write the report: the file is not in a presmod project.");
+    return;
+  }
+  const relative = vscode.workspace.asRelativePath(editor.document.uri.fsPath, false);
+  const message = await vscode.window.showInputBox({
+    title: "Report a problem",
+    prompt: "Describe the problem (stored as README.md in the archive)",
+    placeHolder: "What did you expect, and what happened?",
+  });
+  if (message === undefined) {
+    return;
+  }
+  const anonymize = await vscode.window.showQuickPick(["Anonymize the source files", "Do not anonymize"], {
+    title: "Report a problem",
+    placeHolder: "Anonymization is recommended for private codebases",
+  });
+  if (anonymize === undefined) {
+    return;
+  }
+  const attachments = await vscode.window.showOpenDialog({
+    title: "Attach screenshots (optional)",
+    canSelectFiles: true,
+    canSelectMany: true,
+    filters: { Images: ["png", "jpg", "jpeg", "gif", "webp"] },
+    openLabel: "Attach",
+  });
+  const defaultUri = vscode.Uri.file(`${root}/presmod-report.zip`);
+  const target = await vscode.window.showSaveDialog({ defaultUri, title: "Save the report archive" });
+  if (target === undefined) {
+    return;
+  }
+  const args = ["report", relative, "--output", target.fsPath, `--message=${message}`];
+  if (anonymize !== "Anonymize the source files") {
+    args.push("--no-anonymize");
+  }
+  for (const attachment of attachments ?? []) {
+    args.push("--attach", attachment.fsPath);
+  }
+  try {
+    await runProcess(await binaries.locateBinary(), args, root);
+    void vscode.window.showInformationMessage(`Saved the report archive at ${target.fsPath}`);
+  } catch (error) {
+    void vscode.window.showErrorMessage(`Cannot write the report: ${String(error)}`);
+  }
 }
 
 /** Runs `presmod explain` for a rule and shows the result in a Markdown preview. */

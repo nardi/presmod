@@ -24,6 +24,14 @@ use crate::layout::relative_project_path;
 use crate::project_loading::{LoadOptions, load_projects};
 use crate::terminal::StatusWriter;
 
+/// A file that the user attaches to the report, such as a screenshot.
+pub struct ReportAttachment {
+    /// The file name in the archive.
+    pub name: String,
+    /// The content of the file.
+    pub bytes: Vec<u8>,
+}
+
 /// The options for `presmod report`.
 pub struct ReportOptions<'o> {
     /// The current directory, which is the start for the search for the project.
@@ -34,7 +42,7 @@ pub struct ReportOptions<'o> {
     /// The message of the user, stored as `README.md` in the archive.
     pub message: &'o str,
     /// The files to attach, such as screenshots. They are copied as they are.
-    pub attachments: &'o [PathBuf],
+    pub attachments: &'o [ReportAttachment],
     /// Whether to anonymize the source files. The anonymization is always on in the
     /// browser and editor interfaces; the command line turns it off with
     /// `--no-anonymize`.
@@ -77,8 +85,18 @@ struct Manifest {
     attachments: Vec<String>,
 }
 
-/// Builds the report archive, or only summarizes it when `options.output` is `None`.
-pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandError> {
+/// The assembled contents of a report archive, before it is zipped.
+pub struct AssembledReport {
+    /// The files of the archive, with their archive-relative paths.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The files that were left out, with the reason.
+    pub excluded: Vec<String>,
+    /// The attachments in the archive.
+    pub attachments: Vec<String>,
+}
+
+/// Assembles the files of the report archive without writing it.
+pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, CommandError> {
     let loaded_projects = load_projects(
         LoadOptions {
             current_directory: options.current_directory,
@@ -159,13 +177,11 @@ pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandErr
     let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
     let mut attachment_names = Vec::new();
     for attachment in options.attachments {
-        let bytes = fs::read(attachment).map_err(CommandError::UnreadableInput)?;
-        let name = attachment.file_name().map_or_else(
-            || "attachment".to_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        attachment_names.push(name.clone());
-        attachments.push((format!("attachments/{name}"), bytes));
+        attachment_names.push(attachment.name.clone());
+        attachments.push((
+            format!("attachments/{}", attachment.name),
+            attachment.bytes.clone(),
+        ));
     }
 
     let readme = format!(
@@ -212,20 +228,53 @@ pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandErr
     all_files.extend(violations);
     all_files.extend(attachments);
 
-    let included_names: Vec<String> = all_files.iter().map(|(path, _)| path.clone()).collect();
+    Ok(AssembledReport {
+        files: all_files,
+        excluded,
+        attachments: attachment_names,
+    })
+}
+
+/// Builds the report archive, or only summarizes it when `options.output` is `None`.
+pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandError> {
+    let assembled = assemble_report(options)?;
+    let included: Vec<String> = assembled
+        .files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
     let archive_path = match options.output {
         Some(output) => {
-            write_archive(output, &all_files)?;
+            write_archive(output, &assembled.files)?;
             Some(output.to_path_buf())
         }
         None => None,
     };
     Ok(ReportSummary {
         archive_path,
-        included: included_names,
-        excluded,
-        attachments: attachment_names,
+        included,
+        excluded: assembled.excluded,
+        attachments: assembled.attachments,
     })
+}
+
+/// Writes the archive into `writer`.
+pub fn write_archive_to<W: Write + std::io::Seek>(
+    writer: W,
+    files: &[(String, Vec<u8>)],
+) -> Result<(), CommandError> {
+    let mut archive = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        archive
+            .start_file(name, options)
+            .map_err(|error| CommandError::Output(error.into()))?;
+        archive.write_all(bytes).map_err(CommandError::Output)?;
+    }
+    archive
+        .finish()
+        .map_err(|error| CommandError::Output(error.into()))?;
+    Ok(())
 }
 
 /// Returns the paths relative to the project root, or an empty list for the whole
@@ -327,18 +376,7 @@ fn anonymizer_comment_scramble(comment: &str, anonymizer: &mut Anonymizer) -> St
 /// Writes the archive with one file for each entry.
 fn write_archive(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), CommandError> {
     let file = fs::File::create(path).map_err(CommandError::Output)?;
-    let mut archive = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (name, bytes) in files {
-        archive
-            .start_file(name, options)
-            .map_err(|error| CommandError::Output(error.into()))?;
-        archive.write_all(bytes).map_err(CommandError::Output)?;
-    }
-    archive
-        .finish()
-        .map_err(|error| CommandError::Output(error.into()))?;
-    Ok(())
+    write_archive_to(file, files)
 }
 
 #[cfg(test)]
