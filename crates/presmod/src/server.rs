@@ -17,11 +17,12 @@ use std::time::Duration;
 
 use anstream::stream::{AsLockedWrite, RawStream};
 use axum::Router;
+use axum::extract::Multipart;
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::Stream;
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
@@ -109,9 +110,93 @@ pub fn create_router(state: ServerState) -> Router {
     Router::new()
         .route("/", get(show_top_package))
         .route("/events", get(stream_changes))
+        .route("/report", post(create_report))
         .route("/file/{*path}", get(redirect_file))
         .route("/{module}", get(show_module))
         .with_state(state)
+}
+
+/// Handles `POST /report`: builds the anonymized report archive for the current page
+/// and returns it as a download.
+async fn create_report(State(state): State<ServerState>, mut multipart: Multipart) -> Response {
+    let mut message = String::new();
+    let mut target: Option<String> = None;
+    let mut anonymize = true;
+    let mut attachments: Vec<crate::report::ReportAttachment> = Vec::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or_default().to_owned();
+        match name.as_str() {
+            "message" => {
+                message = field.text().await.unwrap_or_default();
+            }
+            "target" => {
+                let text = field.text().await.unwrap_or_default();
+                if !text.is_empty() && text != "/" {
+                    target = Some(text.trim_start_matches('/').replace('/', "."));
+                }
+            }
+            "anonymize" => {
+                anonymize = field.text().await.ok().as_deref() != Some("off");
+            }
+            "file" => {
+                let file_name = field
+                    .file_name()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "attachment".to_owned());
+                if let Ok(bytes) = field.bytes().await {
+                    attachments.push(crate::report::ReportAttachment {
+                        name: file_name,
+                        bytes: bytes.to_vec(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Resolve the module path of the page to its source file, so that the archive
+    // contains only what the user is looking at.
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(target) = &target
+        && let Ok(loaded) = load_project(LoadOptions {
+            current_directory: &state.current_directory,
+            uses_cache: state.uses_cache,
+            override_file: None,
+        })
+        && let Some(module) = loaded.project.index.find_module(target)
+    {
+        paths.push(PathBuf::from(loaded.project.index.module_file(module)));
+    }
+
+    let result = crate::report::assemble_report(&crate::report::ReportOptions {
+        current_directory: &state.current_directory,
+        paths: &paths,
+        message: &message,
+        attachments: &attachments,
+        anonymize,
+        output: None,
+    });
+    match result {
+        Ok(assembled) => {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            match crate::report::write_archive_to(&mut bytes, &assembled.files) {
+                Ok(()) => (
+                    StatusCode::OK,
+                    [
+                        ("content-type", "application/zip"),
+                        (
+                            "content-disposition",
+                            "attachment; filename=\"presmod-report.zip\"",
+                        ),
+                    ],
+                    bytes.into_inner(),
+                )
+                    .into_response(),
+                Err(error) => create_error_response(&error).into_response(),
+            }
+        }
+        Err(error) => create_error_response(&error).into_response(),
+    }
 }
 
 /// Returns the page for the top-level package.
@@ -482,6 +567,55 @@ mod tests {
         assert_eq!(location.as_deref(), Some("/demo.parse"));
         let (status, _, _) = request(&state, "/file/src/demo/missing.py").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// `POST /report` returns a zip archive with the anonymized files of the target page.
+    #[tokio::test]
+    async fn post_report_returns_a_zip_archive() {
+        let directory = write_project_directory(DEMO_FILES);
+        let state = create_state(directory.path());
+        let boundary = "----presmodtestboundary";
+        let body = format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"message\"\r\n\r\nThe poster is wrong.\r\n\
+             --{boundary}\r\ncontent-disposition: form-data; name=\"target\"\r\n\r\ndemo.tokens\r\n\
+             --{boundary}\r\ncontent-disposition: form-data; name=\"anonymize\"\r\n\r\non\r\n\
+             --{boundary}--\r\n"
+        );
+        let response = create_router(state.clone())
+            .oneshot(
+                Request::post("/report")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "application/zip"
+        );
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        // A zip archive starts with the `PK` signature and contains the report files.
+        assert!(bytes.starts_with(b"PK"), "not a zip: {:?}", &bytes[..4]);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("README.md"));
+        assert!(text.contains("manifest.json"));
+        assert!(!text.contains("Tokenizes"), "the archive is anonymized");
+    }
+
+    /// The poster pages contain the report button.
+    #[tokio::test]
+    async fn pages_contain_the_report_button() {
+        let directory = write_project_directory(DEMO_FILES);
+        let state = create_state(directory.path());
+        let (status, body, _) = request(&state, "/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("report-button"), "{body}");
+        assert!(body.contains("POST") || body.contains("/report"));
     }
 
     /// A directory without a project file returns a server error for the pages and the file routes.
