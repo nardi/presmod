@@ -688,9 +688,28 @@ pub fn write_page_start<W: Write>(
 pub fn write_page_end<W: Write>(output: &mut W) -> fmt::Result {
     write!(
         output,
-        "</main>\n</div>\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
+        "</main>\n</div>\n{REPORT_BUTTON}\n<script>\n{PAGE_SCRIPT}</script>\n</body>\n</html>\n"
     )
 }
+
+/// The button and dialog for `presmod report` in the browser. The button is a small
+/// icon that expands to its label on hover.
+const REPORT_BUTTON: &str = "<button class=\"report-button\" title=\"Report a problem\">\
+     <span aria-hidden=\"true\">⚑</span><span class=\"report-label\">Report a problem</span>\
+     </button>\n<report-dialog><form method=\"dialog\">\
+     <h2>Report a problem</h2>\
+     <p><label>Describe the problem:<br>\
+     <textarea name=\"message\" placeholder=\"What did you expect, and what happened?\"></textarea></label></p>\
+     <p><label><input type=\"checkbox\" name=\"anonymize\" checked>\
+     Anonymize the source files in the archive</label></p>\
+     <p><label>Attach screenshots (optional):<br>\
+     <input type=\"file\" name=\"file\" accept=\"image/*\" multiple></label></p>\
+     <p class=\"report-note\">The archive contains only the files of this page. Check your message and screenshots before sharing.</p>\
+     <p class=\"report-error\" role=\"alert\"></p>\
+     <div class=\"report-actions\">\
+     <button type=\"submit\" class=\"report-download\">Download report</button>\
+     <button type=\"button\" class=\"report-cancel\">Cancel</button>\
+     </div></form></report-dialog>\n";
 
 /// Writes the HTML page for a poster, with the navigation column, the stylesheet and the
 /// scripts.
@@ -1101,7 +1120,9 @@ mod tests {
             "{page}"
         );
         assert!(
-            page.contains("<div class=\"layout\">\n</main>\n</div>\n<script>\n"),
+            page.contains(
+                "<div class=\"layout\">\n</main>\n</div>\n<button class=\"report-button\""
+            ),
             "{page}"
         );
         assert!(page.ends_with("</script>\n</body>\n</html>\n"), "{page}");

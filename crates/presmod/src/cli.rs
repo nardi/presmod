@@ -618,11 +618,20 @@ impl<O: RawStream + AsLockedWrite, E: RawStream + AsLockedWrite> CommandRunner<'
                     .unwrap_or_else(|| Path::new("presmod-report.zip")),
             )
         };
+        let mut attachments = Vec::new();
+        for path in &arguments.attachments {
+            let bytes = std::fs::read(path).map_err(CommandError::UnreadableInput)?;
+            let name = path.file_name().map_or_else(
+                || "attachment".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            attachments.push(crate::report::ReportAttachment { name, bytes });
+        }
         let summary = build_report(&ReportOptions {
             current_directory: &self.current_directory,
             paths: &arguments.paths,
             message: &message,
-            attachments: &arguments.attachments,
+            attachments: &attachments,
             anonymize: !arguments.no_anonymize,
             output,
         })?;
