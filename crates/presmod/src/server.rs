@@ -179,21 +179,21 @@ async fn create_report(State(state): State<ServerState>, mut multipart: Multipar
     match result {
         Ok(assembled) => {
             let mut bytes = std::io::Cursor::new(Vec::new());
-            match crate::report::write_archive_to(&mut bytes, &assembled.files) {
-                Ok(()) => (
-                    StatusCode::OK,
-                    [
-                        ("content-type", "application/zip"),
-                        (
-                            "content-disposition",
-                            "attachment; filename=\"presmod-report.zip\"",
-                        ),
-                    ],
-                    bytes.into_inner(),
-                )
-                    .into_response(),
-                Err(error) => create_error_response(&error).into_response(),
-            }
+            // Writing to a vector cannot fail.
+            crate::report::write_archive_to(&mut bytes, &assembled.files)
+                .expect("writing to a vector cannot fail");
+            (
+                StatusCode::OK,
+                [
+                    ("content-type", "application/zip"),
+                    (
+                        "content-disposition",
+                        "attachment; filename=\"presmod-report.zip\"",
+                    ),
+                ],
+                bytes.into_inner(),
+            )
+                .into_response()
         }
         Err(error) => create_error_response(&error).into_response(),
     }
