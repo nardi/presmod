@@ -683,6 +683,35 @@ mod tests {
         assert!(status.contains("Checked"), "{status}");
     }
 
+    /// A selected path that matches no source file produces a skipped-path warning, in
+    /// the singular for one path and in the plural for several.
+    #[test]
+    fn a_selected_path_without_source_files_is_a_skipped_warning() {
+        let directory = write_project_directory(DEMO_FILES);
+        let one = CheckOptions {
+            paths: &[PathBuf::from("README.md")],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), one);
+        assert!(
+            status.contains("Skipped 1 selected path that matches no source files."),
+            "{status}"
+        );
+        let two = CheckOptions {
+            paths: &[PathBuf::from("README.md"), PathBuf::from("LICENSE")],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), two);
+        assert!(
+            status.contains("Skipped 2 selected paths that match no source files."),
+            "{status}"
+        );
+    }
+
     /// The JSON format of `run_check` writes a JSON list and no violation summary.
     #[test]
     fn the_json_format_writes_a_list() {

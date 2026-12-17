@@ -198,6 +198,32 @@ mod tests {
         assert_eq!(module.definitions[0].summary.as_deref(), Some("Runs."));
     }
 
+    /// A companion with a declared `__all__` gives its names to a module without one.
+    #[test]
+    fn a_declared_companion_all_becomes_the_module_all() {
+        let mut module = FileSummary {
+            docstring_summary: None,
+            all_names: AllNames::Undeclared,
+            definitions: Vec::new(),
+            imports: Vec::new(),
+            tests: Vec::new(),
+            has_macro_items: false,
+        };
+        let companion = FileSummary {
+            docstring_summary: None,
+            all_names: AllNames::Declared(vec![AllName {
+                name: "run".to_owned(),
+                line: 1,
+            }]),
+            definitions: Vec::new(),
+            imports: Vec::new(),
+            tests: Vec::new(),
+            has_macro_items: false,
+        };
+        merge_companion_summary(&mut module, "src/demo/_native.pyi", companion);
+        assert!(module.all_names.contains("run"));
+    }
+
     /// `AllNames::names` is empty unless `__all__` is a literal, and `contains` reads it.
     #[test]
     fn only_a_literal_all_has_names() {

@@ -433,6 +433,52 @@ mod tests {
         );
     }
 
+    /// A cached companion summary leaves the companion file unparsed, so `parse_module`
+    /// reads it when a poster needs it.
+    #[test]
+    fn a_cached_companion_is_parsed_by_parse_module() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_native.pyx",
+                "cpdef int run(int x):\n    \"\"\"Runs.\"\"\"\n    return x\n",
+            ),
+            ("src/cydemo/_native.pxd", "cpdef int run(int x)\n"),
+        ];
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let load = |cache: &mut Cache| {
+            let settings = parse_settings(root.to_path_buf(), files[0].1).unwrap();
+            let files = crate::layout::walk_project_files(root, crate::language::Language::Python);
+            let mut reader = DiskReader {
+                project_root: root,
+                override_file: None,
+            };
+            let mut project = Project::load(settings, files, &mut reader, cache).unwrap();
+            let module = project.index.find_module("cydemo._native").unwrap();
+            project.parse_module(module, &mut reader).unwrap();
+            project
+        };
+        let mut cache = Cache::open(&root.join(".presmod_cache"));
+        load(&mut cache);
+        cache.save().unwrap();
+        let mut cache = Cache::open(&root.join(".presmod_cache"));
+        let project = load(&mut cache);
+        let module = project.index.find_module("cydemo._native").unwrap();
+        let companions = project.companion_sources(module);
+        assert_eq!(companions.len(), 1);
+        assert_eq!(companions[0].path, "src/cydemo/_native.pxd");
+    }
+
     /// The tests of a Rust module are in the module file, so a module with cached summaries
     /// parses the file once.
     #[test]

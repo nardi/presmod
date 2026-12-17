@@ -331,13 +331,14 @@ mod tests {
     //! Shows which top-level lines the scanner reads as Cython declarations.
     use super::*;
 
-    /// A parenthesized `from` cimport list binds its names, on one line or on several.
+    /// A parenthesized `from` cimport list binds its names, on one line or on several, and
+    /// commas and brackets inside quoted names do not split the list.
     #[test]
     fn a_parenthesized_from_cimport_binds_its_names() {
         let file = scan_cython(
-            "from demo._ext cimport (run)\nfrom demo._ext cimport (\n    run,\n    stop as halt,\n)\n",
+            "from demo._ext cimport (run)\nfrom demo._ext cimport (\n    run,\n    stop as halt,\n)\nfrom demo._ext cimport (\"a(b,c\", d)\n",
         );
-        assert_eq!(file.imports.len(), 2);
+        assert_eq!(file.imports.len(), 3);
         assert_eq!(
             file.imports[0].names,
             [("run".to_owned(), "run".to_owned())]
@@ -347,6 +348,38 @@ mod tests {
             [
                 ("run".to_owned(), "run".to_owned()),
                 ("stop".to_owned(), "halt".to_owned())
+            ]
+        );
+        assert_eq!(
+            file.imports[2].names,
+            [
+                ("\"a(b,c\"".to_owned(), "\"a(b,c\"".to_owned()),
+                ("d".to_owned(), "d".to_owned())
+            ]
+        );
+    }
+
+    /// A `cdef extern` or `cdef typedef` statement declares nothing, and a `cdef` whose
+    /// next line is not a docstring gets no docstring.
+    #[test]
+    fn an_extern_or_typedef_declaration_is_no_definition() {
+        let file = scan_cython(
+            "cdef extern from \"header.h\":\ncdef typedef int myint\ncdef class A:\n    pass\ncdef enum Color:\n    '''The colors.'''\n",
+        );
+        assert_eq!(file.definitions.len(), 2, "{file:?}");
+        assert_eq!(file.definitions[0].name, "A");
+        assert_eq!(file.definitions[0].docstring, None);
+        assert_eq!(file.definitions[1].name, "Color");
+        assert_eq!(
+            file.definitions[1].docstring.as_deref(),
+            Some("The colors.")
+        );
+        let file = scan_cython("from x cimport (a(b), c)\n");
+        assert_eq!(
+            file.imports[0].names,
+            [
+                ("a(b)".to_owned(), "a(b)".to_owned()),
+                ("c".to_owned(), "c".to_owned())
             ]
         );
     }
