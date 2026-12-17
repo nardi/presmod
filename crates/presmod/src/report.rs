@@ -1,0 +1,488 @@
+//! Builds a problem report archive for `presmod report`.
+//!
+//! The archive is a zip file with the message of the user, the source files that are
+//! relevant to the reported problem, the project configuration, the rule violations of
+//! those files, and the attachments of the user. With anonymization, the identifiers,
+//! literals and comments of the source files are replaced, and the mapping stays only
+//! in memory: the archive never contains the data to undo it.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anstream::{AutoStream, ColorChoice};
+use serde::Serialize;
+use xxhash_rust::xxh3::Xxh3;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::anonymize::Anonymizer;
+use crate::command_error::CommandError;
+use crate::commands::{CheckOptions, ViolationFormat, run_check};
+use crate::language::Language;
+use crate::layout::relative_project_path;
+use crate::project_loading::{LoadOptions, load_projects};
+use crate::terminal::StatusWriter;
+
+/// The options for `presmod report`.
+pub struct ReportOptions<'o> {
+    /// The current directory, which is the start for the search for the project.
+    pub current_directory: &'o Path,
+    /// The files and directories to include, relative to the current directory. An empty
+    /// list includes the whole project.
+    pub paths: &'o [PathBuf],
+    /// The message of the user, stored as `README.md` in the archive.
+    pub message: &'o str,
+    /// The files to attach, such as screenshots. They are copied as they are.
+    pub attachments: &'o [PathBuf],
+    /// Whether to anonymize the source files. The anonymization is always on in the
+    /// browser and editor interfaces; the command line turns it off with
+    /// `--no-anonymize`.
+    pub anonymize: bool,
+    /// The path of the archive to write, or `None` for a dry run that writes nothing.
+    pub output: Option<&'o Path>,
+}
+
+/// The summary of a built report, printed after `presmod report` so that the user can
+/// check what the archive contains.
+pub struct ReportSummary {
+    /// The path of the written archive, or `None` for a dry run.
+    pub archive_path: Option<PathBuf>,
+    /// The paths in the archive.
+    pub included: Vec<String>,
+    /// The files that were left out, with the reason.
+    pub excluded: Vec<String>,
+    /// The attachments in the archive.
+    pub attachments: Vec<String>,
+}
+
+/// One file in the manifest of the archive.
+#[derive(Serialize)]
+struct ManifestFile {
+    path: String,
+    bytes: u64,
+    xxh3: String,
+}
+
+/// The `manifest.json` of the archive.
+#[derive(Serialize)]
+struct Manifest {
+    presmod_version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    anonymized: bool,
+    command: String,
+    included: Vec<ManifestFile>,
+    excluded: Vec<String>,
+    attachments: Vec<String>,
+}
+
+/// Builds the report archive, or only summarizes it when `options.output` is `None`.
+pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandError> {
+    let loaded_projects = load_projects(
+        LoadOptions {
+            current_directory: options.current_directory,
+            uses_cache: false,
+            override_file: None,
+        },
+        None,
+    )?;
+    let project_root = loaded_projects
+        .first()
+        .map(|loaded| loaded.project.settings.project_root.clone())
+        .unwrap_or_else(|| options.current_directory.to_path_buf());
+
+    let selected = select_relative_paths(&project_root, options.current_directory, options.paths)?;
+
+    let mut anonymizer = Anonymizer::new();
+    let mut included: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+    for loaded in &loaded_projects {
+        let language = loaded.project.settings.language;
+        for file in &loaded.files {
+            if !selected.is_empty() && !selected.iter().any(|path| file.path.starts_with(path)) {
+                continue;
+            }
+            let full_path = project_root.join(&file.path);
+            let bytes = match fs::read(&full_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    excluded.push(format!("{} (unreadable)", file.path));
+                    continue;
+                }
+            };
+            if bytes.iter().take(8192).any(|byte| *byte == 0) {
+                excluded.push(format!("{} (binary)", file.path));
+                continue;
+            }
+            let Some(text) = String::from_utf8(bytes.clone()).ok() else {
+                excluded.push(format!("{} (not UTF-8)", file.path));
+                continue;
+            };
+            let content = if options.anonymize {
+                anonymizer.source(language, &file.path, &text).into_bytes()
+            } else {
+                bytes
+            };
+            let archive_path = if options.anonymize {
+                format!("input/{}", anonymizer.archive_path(&file.path))
+            } else {
+                format!("input/{}", file.path)
+            };
+            included.push((archive_path, content));
+        }
+    }
+
+    let mut configs: Vec<(String, Vec<u8>)> = Vec::new();
+    for language in Language::ALL {
+        let name = language.project_file_name();
+        let path = project_root.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path).map_err(CommandError::UnreadableInput)?;
+        let text = text.replace(
+            options.current_directory.to_str().unwrap_or_default(),
+            "<project>",
+        );
+        let text = if options.anonymize {
+            anonymize_config_comments(&text, &mut anonymizer)
+        } else {
+            text
+        };
+        configs.push((format!("config/{name}"), text.into_bytes()));
+    }
+
+    let command = reproduce_command(options.paths);
+    let violations = capture_violations(options, &command)?;
+
+    let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut attachment_names = Vec::new();
+    for attachment in options.attachments {
+        let bytes = fs::read(attachment).map_err(CommandError::UnreadableInput)?;
+        let name = attachment.file_name().map_or_else(
+            || "attachment".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        attachment_names.push(name.clone());
+        attachments.push((format!("attachments/{name}"), bytes));
+    }
+
+    let readme = format!(
+        "# Problem report\n\n{}\n\n## Reproduce\n\n```\n{command}\n```\n",
+        options.message.trim(),
+    );
+    let manifest = Manifest {
+        presmod_version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        anonymized: options.anonymize,
+        command: command.clone(),
+        included: included
+            .iter()
+            .chain(&configs)
+            .map(|(path, bytes)| ManifestFile {
+                path: path.clone(),
+                bytes: bytes.len() as u64,
+                xxh3: {
+                    let mut hasher = Xxh3::new();
+                    hasher.update(bytes);
+                    format!("{:016x}", hasher.digest())
+                },
+            })
+            .collect(),
+        excluded: excluded.clone(),
+        attachments: attachment_names.clone(),
+    };
+
+    let mut all_files: Vec<(String, Vec<u8>)> = Vec::new();
+    all_files.push(("README.md".to_owned(), readme.into_bytes()));
+    all_files.push((
+        "command.txt".to_owned(),
+        format!("{command}\n").into_bytes(),
+    ));
+    all_files.push((
+        "manifest.json".to_owned(),
+        serde_json::to_string_pretty(&manifest)
+            .map_err(|error| CommandError::Output(error.into()))?
+            .into_bytes(),
+    ));
+    all_files.extend(configs);
+    all_files.extend(included);
+    all_files.extend(violations);
+    all_files.extend(attachments);
+
+    let included_names: Vec<String> = all_files.iter().map(|(path, _)| path.clone()).collect();
+    let archive_path = match options.output {
+        Some(output) => {
+            write_archive(output, &all_files)?;
+            Some(output.to_path_buf())
+        }
+        None => None,
+    };
+    Ok(ReportSummary {
+        archive_path,
+        included: included_names,
+        excluded,
+        attachments: attachment_names,
+    })
+}
+
+/// Returns the paths relative to the project root, or an empty list for the whole
+/// project.
+fn select_relative_paths(
+    project_root: &Path,
+    current_directory: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<String>, CommandError> {
+    let mut selected = Vec::new();
+    for path in paths {
+        let relative = relative_project_path(project_root, &current_directory.join(path))
+            .ok_or_else(|| CommandError::OutsideProject { path: path.clone() })?;
+        selected.push(relative);
+    }
+    Ok(selected)
+}
+
+/// Returns the command that reproduces the report.
+fn reproduce_command(paths: &[PathBuf]) -> String {
+    let mut command = "presmod check".to_owned();
+    for path in paths {
+        command.push(' ');
+        command.push_str(&path.to_string_lossy());
+    }
+    command
+}
+
+/// Runs `presmod check` on the selected paths and returns the violations as text and
+/// JSON, to store in the `output/` directory of the archive.
+fn capture_violations(
+    options: &ReportOptions,
+    _command: &str,
+) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
+    let mut files = Vec::new();
+    for format in [ViolationFormat::Text, ViolationFormat::Json] {
+        let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: true,
+        };
+        run_check(
+            &mut output,
+            &mut status,
+            LoadOptions {
+                current_directory: options.current_directory,
+                uses_cache: false,
+                override_file: None,
+            },
+            CheckOptions {
+                paths: options.paths,
+                format,
+                coverage_paths: &[],
+                language: None,
+            },
+            false,
+        )?;
+        let name = match format {
+            ViolationFormat::Text => "output/violations.txt",
+            ViolationFormat::Json => "output/violations.json",
+        };
+        files.push((name.to_owned(), output.into_inner()));
+    }
+    Ok(files)
+}
+
+/// Replaces the full-line `#` comments of a configuration file with random letters.
+fn anonymize_config_comments(text: &str, anonymizer: &mut Anonymizer) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                let indent = &line[..line.len() - trimmed.len()];
+                format!(
+                    "{indent}{}",
+                    anonymizer_comment_scramble(trimmed, anonymizer)
+                )
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn anonymizer_comment_scramble(comment: &str, anonymizer: &mut Anonymizer) -> String {
+    comment
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                anonymizer.random_letter()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Writes the archive with one file for each entry.
+fn write_archive(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), CommandError> {
+    let file = fs::File::create(path).map_err(CommandError::Output)?;
+    let mut archive = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        archive
+            .start_file(name, options)
+            .map_err(|error| CommandError::Output(error.into()))?;
+        archive.write_all(bytes).map_err(CommandError::Output)?;
+    }
+    archive
+        .finish()
+        .map_err(|error| CommandError::Output(error.into()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    const DEMO: &[(&str, &str)] = &[
+        ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        (
+            "src/demo/__init__.py",
+            "\"\"\"Demo package.\"\"\"\n\nfrom .tokens import tokenize\n\n__all__ = [\"tokenize\"]\n",
+        ),
+        (
+            "src/demo/tokens.py",
+            "\"\"\"Splits text into tokens.\"\"\"\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text):\n    \"\"\"Tokenizes.\"\"\"\n    return text.split()  # secret comment\n",
+        ),
+    ];
+
+    fn write_project(root: &Path) {
+        for (path, content) in DEMO {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, content).unwrap();
+        }
+        fs::write(root.join("logo.png"), [0u8, 159, 146, 150, 0, 0]).unwrap();
+    }
+
+    #[test]
+    fn report_archive_contains_only_relevant_files() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let output = root.join("report.zip");
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "The poster is wrong.",
+            attachments: &[],
+            anonymize: true,
+            output: Some(&output),
+        })
+        .unwrap();
+        assert_eq!(summary.archive_path.as_deref(), Some(output.as_path()));
+        assert!(
+            summary
+                .included
+                .iter()
+                .any(|path| path.starts_with("input/"))
+        );
+        assert!(summary.included.contains(&"README.md".to_owned()));
+        assert!(summary.included.contains(&"manifest.json".to_owned()));
+        assert!(
+            summary
+                .included
+                .contains(&"output/violations.json".to_owned())
+        );
+        assert!(!summary.included.iter().any(|path| path.contains("logo")));
+        let bytes = fs::read(&output).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("tokenize"), "the archive is anonymized");
+    }
+
+    #[test]
+    fn dry_run_writes_nothing() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        assert!(summary.archive_path.is_none());
+        assert!(!summary.included.is_empty());
+        assert!(!root.join("report.zip").exists());
+    }
+
+    fn check_json(root: &Path) -> String {
+        let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: true,
+        };
+        run_check(
+            &mut output,
+            &mut status,
+            LoadOptions {
+                current_directory: root,
+                uses_cache: false,
+                override_file: None,
+            },
+            CheckOptions {
+                paths: &[],
+                format: ViolationFormat::Json,
+                coverage_paths: &[],
+                language: None,
+            },
+            false,
+        )
+        .unwrap();
+        String::from_utf8(output.into_inner()).unwrap()
+    }
+
+    #[test]
+    fn anonymized_report_keeps_the_violation_outcome() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let before = check_json(root);
+        let mut anonymizer = Anonymizer::new();
+        for path in ["src/demo/tokens.py", "src/demo/__init__.py"] {
+            let source = fs::read_to_string(root.join(path)).unwrap();
+            let anonymized = anonymizer.source(Language::Python, path, &source);
+            assert!(!anonymized.contains("tokenize"), "{path}: {anonymized}");
+            fs::write(root.join(path), &anonymized).unwrap();
+        }
+        let after = check_json(root);
+        let codes = |text: &str| {
+            let mut codes: Vec<String> = serde_json::from_str::<serde_json::Value>(text)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|violation| {
+                    format!(
+                        "{}:{}",
+                        violation["code"].as_str().unwrap(),
+                        violation["severity"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            codes.sort();
+            codes
+        };
+        assert_eq!(
+            codes(&before),
+            codes(&after),
+            "before: {before}\nafter: {after}"
+        );
+    }
+}

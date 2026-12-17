@@ -47,6 +47,7 @@
 //! [`PM027`]: rules::Rule::GlobTestImport
 
 pub mod aliases;
+pub mod anonymize;
 pub mod cache;
 pub mod checks;
 pub mod cli;
@@ -86,6 +87,7 @@ pub mod project_loading;
 mod project_testing;
 pub mod python;
 pub mod references;
+pub mod report;
 pub mod rules;
 pub mod rust;
 pub mod rust_syntax;
