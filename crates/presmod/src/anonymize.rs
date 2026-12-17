@@ -293,6 +293,30 @@ fn anonymize_string_start(token: &str) -> String {
     format!("f{}", &token[quote_start..])
 }
 
+/// Returns the replacement for a literal in a macro token stream: the inner text of a
+/// string literal is scrambled, a char becomes `'a'`, an int becomes `0` and a float
+/// becomes `0.0`. Other literals and text that does not parse as a literal get no
+/// replacement.
+fn macro_literal_replacement(token: &str, rng: &mut SplitMix64) -> Option<String> {
+    let lit = syn::parse_str::<syn::Lit>(token).ok()?;
+    match lit {
+        syn::Lit::Str(_) => {
+            let inner_start = token.find('"').map_or(0, |index| index + 1);
+            let inner_end = token.len().saturating_sub(1).max(inner_start);
+            let mut scrambled = String::from(&token[..inner_start]);
+            for c in token[inner_start..inner_end].chars() {
+                scrambled.push(if c.is_alphanumeric() { rng.letter() } else { c });
+            }
+            scrambled.push('"');
+            Some(scrambled)
+        }
+        syn::Lit::Char(_) => Some("'a'".to_owned()),
+        syn::Lit::Int(_) => Some("0".to_owned()),
+        syn::Lit::Float(_) => Some("0.0".to_owned()),
+        _ => None,
+    }
+}
+
 /// Applies the replacements, which must not overlap, to `text`.
 fn text_size(offset: usize) -> TextSize {
     TextSize::try_from(offset).unwrap_or_default()
@@ -407,34 +431,10 @@ impl RustCollector<'_> {
                 }
                 proc_macro2::TokenTree::Literal(literal) => {
                     let range = self.span_range(literal.span());
-                    if let Ok(lit) = syn::parse_str::<syn::Lit>(&literal.to_string()) {
-                        match lit {
-                            syn::Lit::Str(_) => {
-                                let text = &self.file.text[range];
-                                let inner_start = text.find('"').map_or(0, |index| index + 1);
-                                let inner_end = text.len().saturating_sub(1).max(inner_start);
-                                let mut scrambled = String::from(&text[..inner_start]);
-                                for c in text[inner_start..inner_end].chars() {
-                                    scrambled.push(if c.is_alphanumeric() {
-                                        self.anonymizer.rng.letter()
-                                    } else {
-                                        c
-                                    });
-                                }
-                                scrambled.push('"');
-                                self.replacements.push((range, scrambled));
-                            }
-                            syn::Lit::Char(_) => {
-                                self.replacements.push((range, "'a'".to_owned()));
-                            }
-                            syn::Lit::Int(_) => {
-                                self.replacements.push((range, "0".to_owned()));
-                            }
-                            syn::Lit::Float(_) => {
-                                self.replacements.push((range, "0.0".to_owned()));
-                            }
-                            _ => {}
-                        }
+                    if let Some(replacement) =
+                        macro_literal_replacement(&self.file.text[range], &mut self.anonymizer.rng)
+                    {
+                        self.replacements.push((range, replacement));
                     }
                 }
                 proc_macro2::TokenTree::Group(group) => {
@@ -563,6 +563,30 @@ mod tests {
         assert!(!result.contains("4.5"), "{result}");
         assert!(!result.contains("6j"), "{result}");
         assert!(result.contains("f\""), "{result}");
+    }
+
+    /// A macro literal gets its replacement, and an unparseable literal or a keyword gets none.
+    #[test]
+    fn a_macro_literal_gets_a_replacement_by_kind() {
+        let mut rng = SplitMix64::new();
+        assert_eq!(
+            macro_literal_replacement("\"hi\"", &mut rng).unwrap().len(),
+            4
+        );
+        assert_eq!(
+            macro_literal_replacement("'x'", &mut rng),
+            Some("'a'".to_owned())
+        );
+        assert_eq!(
+            macro_literal_replacement("42", &mut rng),
+            Some("0".to_owned())
+        );
+        assert_eq!(
+            macro_literal_replacement("1.5", &mut rng),
+            Some("0.0".to_owned())
+        );
+        assert_eq!(macro_literal_replacement("true", &mut rng), None);
+        assert_eq!(macro_literal_replacement("1.2.3", &mut rng), None);
     }
 
     #[test]

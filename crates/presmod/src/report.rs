@@ -122,29 +122,20 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
                 continue;
             }
             let full_path = project_root.join(&file.path);
-            let bytes = match read_report_file(&full_path) {
-                Some(bytes) => bytes,
-                None => {
-                    excluded.push(format!("{} (unreadable)", file.path));
-                    continue;
-                }
-            };
-            if let Some(reason) = exclusion_reason(&bytes) {
-                excluded.push(format!("{} ({reason})", file.path));
-                continue;
+            if let Some(bytes) = read_included_file(&full_path, &file.path, &mut excluded) {
+                let text = String::from_utf8(bytes.clone()).unwrap_or_default();
+                let content = if options.anonymize {
+                    anonymizer.source(language, &file.path, &text).into_bytes()
+                } else {
+                    bytes
+                };
+                let archive_path = if options.anonymize {
+                    format!("input/{}", anonymizer.archive_path(&file.path))
+                } else {
+                    format!("input/{}", file.path)
+                };
+                included.push((archive_path, content));
             }
-            let text = String::from_utf8(bytes.clone()).unwrap_or_default();
-            let content = if options.anonymize {
-                anonymizer.source(language, &file.path, &text).into_bytes()
-            } else {
-                bytes
-            };
-            let archive_path = if options.anonymize {
-                format!("input/{}", anonymizer.archive_path(&file.path))
-            } else {
-                format!("input/{}", file.path)
-            };
-            included.push((archive_path, content));
         }
     }
 
@@ -283,6 +274,23 @@ pub fn write_archive_to<W: Write + std::io::Seek>(
         .finish()
         .map_err(|error| CommandError::Output(error.into()))?;
     Ok(())
+}
+
+/// Returns the content of a file for the report, or records the exclusion reason and
+/// returns `None`.
+fn read_included_file(full_path: &Path, path: &str, excluded: &mut Vec<String>) -> Option<Vec<u8>> {
+    let bytes = match read_report_file(full_path) {
+        Some(bytes) => bytes,
+        None => {
+            excluded.push(format!("{path} (unreadable)"));
+            return None;
+        }
+    };
+    if let Some(reason) = exclusion_reason(&bytes) {
+        excluded.push(format!("{path} ({reason})"));
+        return None;
+    }
+    Some(bytes)
 }
 
 /// Returns the content of a file for the report, or `None` when it cannot be read.
@@ -587,6 +595,27 @@ mod tests {
         assert_eq!(inputs.len(), 1, "{:?}", summary.included);
     }
 
+    /// An unreadable or binary file is excluded with its reason.
+    #[test]
+    fn an_excluded_file_records_its_reason() {
+        let mut excluded = Vec::new();
+        let missing = read_included_file(Path::new("/nonexistent/f.py"), "f.py", &mut excluded);
+        assert_eq!(missing, None);
+        assert_eq!(excluded, ["f.py (unreadable)"]);
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("blob.py");
+        fs::write(&path, [0u8, 1]).unwrap();
+        assert_eq!(read_included_file(&path, "blob.py", &mut excluded), None);
+        assert_eq!(excluded[1], "blob.py (binary)");
+        let ok = directory.path().join("ok.py");
+        fs::write(&ok, "text").unwrap();
+        assert_eq!(
+            read_included_file(&ok, "ok.py", &mut excluded).unwrap(),
+            b"text"
+        );
+        assert_eq!(excluded.len(), 2);
+    }
+
     /// A file that cannot be read is not in the report.
     #[test]
     fn an_unreadable_file_has_no_content() {
@@ -666,8 +695,38 @@ mod tests {
             }
         }
         let files = [("README.md".to_owned(), b"hi".to_vec())];
-        let result = write_archive_to(FailingSeekWriter, &files);
+        let mut writer = FailingSeekWriter;
+        let result = write_archive_to(&mut writer, &files);
         assert!(matches!(result, Err(CommandError::Output(_))), "{result:?}");
+        writer.seek(SeekFrom::Start(0)).unwrap();
+        writer.flush().unwrap();
+    }
+
+    /// A check that fails, for example because of an invalid rule pattern, is an error.
+    #[test]
+    fn a_report_with_an_invalid_rule_pattern_fails() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\n\n[tool.presmod.lint.per-path-rules]\n\"[\" = { PM001 = \"error\" }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src/demo")).unwrap();
+        fs::write(
+            root.join("src/demo/__init__.py"),
+            "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+        )
+        .unwrap();
+        let result = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        });
+        assert!(result.is_err());
     }
 
     /// Full-line comments in a config file become random letters, other lines stay.
