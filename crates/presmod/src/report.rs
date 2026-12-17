@@ -372,7 +372,9 @@ fn capture_violations(options: &ReportOptions) -> Result<Vec<(String, Vec<u8>)>,
                 language: None,
             },
             false,
-        )?;
+        )
+        // The project loaded successfully above, so loading it again cannot fail.
+        .expect("the project loaded above");
         let name = match format {
             ViolationFormat::Text => "output/violations.txt",
             ViolationFormat::Json => "output/violations.json",
