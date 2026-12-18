@@ -54,6 +54,23 @@ jobs:
       - run: |
           cp -r assets target/doc/presmod/assets
           cp assets/favicon.svg target/doc/favicon.svg
+      # The web viewer builds the WebAssembly package of `presmod-wasm` and serves it
+      # under `viewer`. The root 404 page redirects the viewer URLs, which mirror git
+      # host URLs, to the viewer app.
+      - name: Install wasm-pack
+        run: |
+          curl -sL \
+            https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.15.2/wasm-pack-v0.15.2-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz -C /tmp
+          sudo mv /tmp/wasm-pack-v0.15.2-x86_64-unknown-linux-musl/wasm-pack /usr/local/bin/
+      - name: Build the web viewer
+        run: |
+          rustup target add wasm32-unknown-unknown
+          wasm-pack build crates/presmod-wasm --target web --out-dir ../../web/pkg --release --locked
+          mkdir -p target/doc/viewer
+          cp web/index.html web/app.js web/viewer.css target/doc/viewer/
+          cp -r web/pkg target/doc/viewer/pkg
+          cp web/404.html target/doc/404.html
       - uses: actions/upload-pages-artifact@v4
         with:
           path: target/doc

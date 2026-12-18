@@ -544,7 +544,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             error.to_string(),
-            "Cannot read `demo/__init__.py`: not found."
+            "Cannot read `demo/__init__.py`: No file `demo/__init__.py`."
         );
         let settings = parse_settings(PathBuf::from("/project"), "").unwrap();
         let error = Project::load(settings, Vec::new(), &mut reader, &mut Cache::disabled())

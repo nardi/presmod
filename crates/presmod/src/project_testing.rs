@@ -1,16 +1,11 @@
 //! Contains `load_memory_project`, which loads a project from file contents in memory.
 
-use std::collections::HashMap;
-use std::io;
-use std::path::PathBuf;
-
-use crate::cache::Cache;
-use crate::language::Language;
-use crate::layout::ProjectFile;
-use crate::project::{FileReader, Project, SummaryKey};
+use crate::memory::load_memory_project as load_project_from_memory;
+use crate::project::Project;
 use crate::rules::Rule;
-use crate::settings::parse_language_settings;
 use crate::violations::ViolationSink;
+
+pub use crate::memory::MemoryReader;
 
 /// A small project in the mirrored layout, which several test modules use.
 pub const DEMO_FILES: &[(&str, &str)] = &[
@@ -32,25 +27,6 @@ pub const DEMO_FILES: &[(&str, &str)] = &[
         "\"\"\"Demonstrations for `tokenize`.\"\"\"\n\nimport pytest\n\nfrom demo.tokens import tokenize\n\n\ndef test_words():\n    \"\"\"Words become tokens.\"\"\"\n    assert tokenize(\"a b\") == [\"a\", \"b\"]\n",
     ),
 ];
-
-/// Reads files from a map.
-pub struct MemoryReader {
-    /// The file contents by path.
-    pub files: HashMap<String, String>,
-}
-
-impl FileReader for MemoryReader {
-    fn read_file(&mut self, path: &str) -> io::Result<String> {
-        self.files
-            .get(path)
-            .cloned()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
-    }
-
-    fn summary_key(&self, _file: &ProjectFile) -> SummaryKey<'_> {
-        SummaryKey::Uncached
-    }
-}
 
 /// Writes file contents into a new temporary directory, which is removed when the
 /// returned value is dropped.
@@ -118,49 +94,12 @@ pub fn render_markdown_poster(
 }
 
 /// Loads a project from file contents, with all files parsed.
-///
-/// The project is a Rust project if `files` contains a `Cargo.toml` file and no
-/// `pyproject.toml` file.
 pub fn load_memory_project(files: &[(&str, &str)]) -> Project {
-    let has_python_file = files.iter().any(|(path, _)| *path == "pyproject.toml");
-    let language = if !has_python_file && files.iter().any(|(path, _)| *path == "Cargo.toml") {
-        Language::Rust
-    } else {
-        Language::Python
-    };
-    let project_file = files
+    let files: Vec<(String, String)> = files
         .iter()
-        .find(|(path, _)| *path == language.project_file_name())
-        .map_or("", |(_, text)| *text);
-    let settings =
-        parse_language_settings(language, PathBuf::from("/project"), project_file).unwrap();
-    let extensions: Vec<String> = language
-        .source_extensions()
-        .iter()
-        .map(|extension| format!(".{extension}"))
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
         .collect();
-    let mut project_files: Vec<ProjectFile> = files
-        .iter()
-        .filter(|(path, _)| extensions.iter().any(|extension| path.ends_with(extension)))
-        .map(|(path, text)| ProjectFile {
-            path: (*path).to_owned(),
-            size: text.len() as u64,
-            modified: 0,
-        })
-        .collect();
-    project_files.sort_by(|first, second| first.path.cmp(&second.path));
-    let mut reader = MemoryReader {
-        files: files
-            .iter()
-            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
-            .collect(),
-    };
-    let mut project =
-        Project::load(settings, project_files, &mut reader, &mut Cache::disabled()).unwrap();
-    for module in project.index.module_ids() {
-        project.parse_module(module, &mut reader).unwrap();
-    }
-    project
+    load_project_from_memory(&files).unwrap()
 }
 
 #[cfg(test)]
