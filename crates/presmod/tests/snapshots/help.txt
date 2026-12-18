@@ -7,6 +7,7 @@ Commands:
   check    Prints the rule violations. The exit status is 1 if an error is found
   diff     Shows the poster changes between two revisions as markdown or in the browser
   explain  Prints a rule as markdown, or a list of all rules without a code
+  report   Writes an archive with the files and output of a problem, to share with the maintainers. The source files are anonymized unless `--no-anonymize` is set
 
 Arguments:
   [TARGET]  The module for `presmod show`: a module path, a source module, a test file or a package directory

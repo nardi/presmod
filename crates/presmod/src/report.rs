@@ -1,0 +1,808 @@
+//! Builds a problem report archive for `presmod report`.
+//!
+//! The archive is a zip file with the message of the user, the source files that are
+//! relevant to the reported problem, the project configuration, the rule violations of
+//! those files, and the attachments of the user. With anonymization, the identifiers,
+//! literals and comments of the source files are replaced, and the mapping stays only
+//! in memory: the archive never contains the data to undo it.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anstream::{AutoStream, ColorChoice};
+use serde::Serialize;
+use xxhash_rust::xxh3::Xxh3;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::anonymize::Anonymizer;
+use crate::command_error::CommandError;
+use crate::commands::{CheckOptions, ViolationFormat, run_check};
+use crate::language::Language;
+use crate::layout::relative_project_path;
+use crate::project_loading::{LoadOptions, load_projects};
+use crate::terminal::StatusWriter;
+
+/// A file that the user attaches to the report, such as a screenshot.
+pub struct ReportAttachment {
+    /// The file name in the archive.
+    pub name: String,
+    /// The content of the file.
+    pub bytes: Vec<u8>,
+}
+
+/// The options for `presmod report`.
+pub struct ReportOptions<'o> {
+    /// The current directory, which is the start for the search for the project.
+    pub current_directory: &'o Path,
+    /// The files and directories to include, relative to the current directory. An empty
+    /// list includes the whole project.
+    pub paths: &'o [PathBuf],
+    /// The message of the user, stored as `README.md` in the archive.
+    pub message: &'o str,
+    /// The files to attach, such as screenshots. They are copied as they are.
+    pub attachments: &'o [ReportAttachment],
+    /// Whether to anonymize the source files. The anonymization is always on in the
+    /// browser and editor interfaces; the command line turns it off with
+    /// `--no-anonymize`.
+    pub anonymize: bool,
+    /// The path of the archive to write, or `None` for a dry run that writes nothing.
+    pub output: Option<&'o Path>,
+}
+
+/// The summary of a built report, printed after `presmod report` so that the user can
+/// check what the archive contains.
+pub struct ReportSummary {
+    /// The path of the written archive, or `None` for a dry run.
+    pub archive_path: Option<PathBuf>,
+    /// The paths in the archive.
+    pub included: Vec<String>,
+    /// The files that were left out, with the reason.
+    pub excluded: Vec<String>,
+    /// The attachments in the archive.
+    pub attachments: Vec<String>,
+}
+
+/// One file in the manifest of the archive.
+#[derive(Serialize)]
+struct ManifestFile {
+    path: String,
+    bytes: u64,
+    xxh3: String,
+}
+
+/// The `manifest.json` of the archive.
+#[derive(Serialize)]
+struct Manifest {
+    presmod_version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    anonymized: bool,
+    command: String,
+    included: Vec<ManifestFile>,
+    excluded: Vec<String>,
+    attachments: Vec<String>,
+}
+
+/// The assembled contents of a report archive, before it is zipped.
+pub struct AssembledReport {
+    /// The files of the archive, with their archive-relative paths.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The files that were left out, with the reason.
+    pub excluded: Vec<String>,
+    /// The attachments in the archive.
+    pub attachments: Vec<String>,
+}
+
+/// Assembles the files of the report archive without writing it.
+pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, CommandError> {
+    let loaded_projects = load_projects(
+        LoadOptions {
+            current_directory: options.current_directory,
+            uses_cache: false,
+            override_file: None,
+        },
+        None,
+    )?;
+    let project_root = loaded_projects
+        .first()
+        .map(|loaded| loaded.project.settings.project_root.clone())
+        .unwrap_or_else(|| options.current_directory.to_path_buf());
+
+    let selected = select_relative_paths(&project_root, options.current_directory, options.paths)?;
+
+    let mut anonymizer = Anonymizer::new();
+    let mut included: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+    for loaded in &loaded_projects {
+        let language = loaded.project.settings.language;
+        for file in &loaded.files {
+            if !selected.is_empty() && !selected.iter().any(|path| file.path.starts_with(path)) {
+                continue;
+            }
+            let full_path = project_root.join(&file.path);
+            if let Some(bytes) = read_included_file(&full_path, &file.path, &mut excluded) {
+                let text = String::from_utf8(bytes.clone()).unwrap_or_default();
+                let content = if options.anonymize {
+                    anonymizer.source(language, &file.path, &text).into_bytes()
+                } else {
+                    bytes
+                };
+                let archive_path = if options.anonymize {
+                    format!("input/{}", anonymizer.archive_path(&file.path))
+                } else {
+                    format!("input/{}", file.path)
+                };
+                included.push((archive_path, content));
+            }
+        }
+    }
+
+    let mut configs: Vec<(String, Vec<u8>)> = Vec::new();
+    for language in Language::ALL {
+        let name = language.project_file_name();
+        let path = project_root.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path).map_err(CommandError::UnreadableInput)?;
+        // Only the presmod settings are relevant to a problem report; the rest of the
+        // project file can contain private data, such as package names or dependencies.
+        let Some(settings) = presmod_settings_table(&text) else {
+            continue;
+        };
+        let text = settings.replace(
+            options.current_directory.to_str().unwrap_or_default(),
+            "<project>",
+        );
+        let text = if options.anonymize {
+            anonymize_config_comments(&text, &mut anonymizer)
+        } else {
+            text
+        };
+        configs.push(("config/presmod.toml".to_owned(), text.into_bytes()));
+    }
+
+    let command = reproduce_command(options.paths);
+    let mut violations = capture_violations(options)?;
+    if options.anonymize {
+        for (_, bytes) in &mut violations {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            *bytes = anonymizer.scrub_text(&text).into_bytes();
+        }
+    }
+
+    let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut attachment_names = Vec::new();
+    for attachment in options.attachments {
+        attachment_names.push(attachment.name.clone());
+        attachments.push((
+            format!("attachments/{}", attachment.name),
+            attachment.bytes.clone(),
+        ));
+    }
+
+    let readme = format!(
+        "# Problem report\n\n{}\n\n## Reproduce\n\n```\n{command}\n```\n",
+        options.message.trim(),
+    );
+    let manifest = Manifest {
+        presmod_version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        anonymized: options.anonymize,
+        command: command.clone(),
+        included: included
+            .iter()
+            .chain(&configs)
+            .map(|(path, bytes)| ManifestFile {
+                path: path.clone(),
+                bytes: bytes.len() as u64,
+                xxh3: {
+                    let mut hasher = Xxh3::new();
+                    hasher.update(bytes);
+                    format!("{:016x}", hasher.digest())
+                },
+            })
+            .collect(),
+        excluded: excluded.clone(),
+        attachments: attachment_names.clone(),
+    };
+
+    let mut all_files: Vec<(String, Vec<u8>)> = Vec::new();
+    all_files.push(("README.md".to_owned(), readme.into_bytes()));
+    all_files.push((
+        "command.txt".to_owned(),
+        format!("{command}\n").into_bytes(),
+    ));
+    all_files.push((
+        "manifest.json".to_owned(),
+        serde_json::to_string_pretty(&manifest)
+            .map_err(|error| CommandError::Output(error.into()))?
+            .into_bytes(),
+    ));
+    all_files.extend(configs);
+    all_files.extend(included);
+    all_files.extend(violations);
+    all_files.extend(attachments);
+
+    Ok(AssembledReport {
+        files: all_files,
+        excluded,
+        attachments: attachment_names,
+    })
+}
+
+/// Builds the report archive, or only summarizes it when `options.output` is `None`.
+pub fn build_report(options: &ReportOptions) -> Result<ReportSummary, CommandError> {
+    let assembled = assemble_report(options)?;
+    let included: Vec<String> = assembled
+        .files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let archive_path = match options.output {
+        Some(output) => {
+            write_archive(output, &assembled.files)?;
+            Some(output.to_path_buf())
+        }
+        None => None,
+    };
+    Ok(ReportSummary {
+        archive_path,
+        included,
+        excluded: assembled.excluded,
+        attachments: assembled.attachments,
+    })
+}
+
+/// Writes the archive into `writer`.
+pub fn write_archive_to<W: Write + std::io::Seek>(
+    writer: W,
+    files: &[(String, Vec<u8>)],
+) -> Result<(), CommandError> {
+    let mut archive = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        archive
+            .start_file(name, options)
+            .map_err(|error| CommandError::Output(error.into()))?;
+        archive.write_all(bytes).map_err(CommandError::Output)?;
+    }
+    archive
+        .finish()
+        .map_err(|error| CommandError::Output(error.into()))?;
+    Ok(())
+}
+
+/// Returns the content of a file for the report, or records the exclusion reason and
+/// returns `None`.
+fn read_included_file(full_path: &Path, path: &str, excluded: &mut Vec<String>) -> Option<Vec<u8>> {
+    let bytes = match read_report_file(full_path) {
+        Some(bytes) => bytes,
+        None => {
+            excluded.push(format!("{path} (unreadable)"));
+            return None;
+        }
+    };
+    if let Some(reason) = exclusion_reason(&bytes) {
+        excluded.push(format!("{path} ({reason})"));
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Returns the content of a file for the report, or `None` when it cannot be read.
+fn read_report_file(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok()
+}
+
+/// Returns why a file is excluded from the report, or `None` when it is included.
+fn exclusion_reason(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.iter().take(8192).any(|byte| *byte == 0) {
+        Some("binary")
+    } else if std::str::from_utf8(bytes).is_err() {
+        Some("not UTF-8")
+    } else {
+        None
+    }
+}
+
+/// Returns the paths relative to the project root, or an empty list for the whole
+/// project.
+fn select_relative_paths(
+    project_root: &Path,
+    current_directory: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<String>, CommandError> {
+    let mut selected = Vec::new();
+    for path in paths {
+        let relative = relative_project_path(project_root, &current_directory.join(path))
+            .ok_or_else(|| CommandError::OutsideProject { path: path.clone() })?;
+        selected.push(relative);
+    }
+    Ok(selected)
+}
+
+/// Returns the command that reproduces the report.
+fn reproduce_command(paths: &[PathBuf]) -> String {
+    let mut command = "presmod check".to_owned();
+    for path in paths {
+        command.push(' ');
+        command.push_str(&path.to_string_lossy());
+    }
+    command
+}
+
+/// Returns the `[tool.presmod]` table of a project file, or `None` when the file has no
+/// presmod settings.
+fn presmod_settings_table(text: &str) -> Option<String> {
+    let document: toml::Table = text.parse().ok()?;
+    let settings = document.get("tool")?.get("presmod")?.as_table()?;
+    let mut tool = toml::map::Map::new();
+    tool.insert("presmod".to_owned(), toml::Value::Table(settings.clone()));
+    let mut table = toml::map::Map::new();
+    table.insert("tool".to_owned(), toml::Value::Table(tool));
+    toml::to_string(&toml::Value::Table(table)).ok()
+}
+
+/// Runs `presmod check` on the selected paths and returns the violations as text and
+/// JSON, to store in the `output/` directory of the archive.
+fn capture_violations(options: &ReportOptions) -> Result<Vec<(String, Vec<u8>)>, CommandError> {
+    let mut files = Vec::new();
+    for format in [ViolationFormat::Text, ViolationFormat::Json] {
+        let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: true,
+        };
+        run_check(
+            &mut output,
+            &mut status,
+            LoadOptions {
+                current_directory: options.current_directory,
+                uses_cache: false,
+                override_file: None,
+            },
+            CheckOptions {
+                paths: options.paths,
+                format,
+                coverage_paths: &[],
+                language: None,
+            },
+            false,
+        )
+        // The project loaded successfully above, so loading it again cannot fail.
+        .expect("the project loaded above");
+        let name = match format {
+            ViolationFormat::Text => "output/violations.txt",
+            ViolationFormat::Json => "output/violations.json",
+        };
+        files.push((name.to_owned(), output.into_inner()));
+    }
+    Ok(files)
+}
+
+/// Replaces the full-line `#` comments of a configuration file with random letters.
+fn anonymize_config_comments(text: &str, anonymizer: &mut Anonymizer) -> String {
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                let indent = &line[..line.len() - trimmed.len()];
+                format!(
+                    "{indent}{}",
+                    anonymizer_comment_scramble(trimmed, anonymizer)
+                )
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn anonymizer_comment_scramble(comment: &str, anonymizer: &mut Anonymizer) -> String {
+    comment
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                anonymizer.random_letter()
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Writes the archive with one file for each entry.
+fn write_archive(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), CommandError> {
+    let file = fs::File::create(path).map_err(CommandError::Output)?;
+    write_archive_to(file, files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    const DEMO: &[(&str, &str)] = &[
+        (
+            "pyproject.toml",
+            "[project]\nname = \"demo-secret-name\"\n\n[tool.presmod]\ntest-root = \"tests\"\n",
+        ),
+        (
+            "src/demo/__init__.py",
+            "\"\"\"Demo package.\"\"\"\n\nfrom .tokens import tokenize\n\n__all__ = [\"tokenize\"]\n",
+        ),
+        (
+            "src/demo/tokens.py",
+            "\"\"\"Splits text into tokens.\"\"\"\n\n__all__ = [\"tokenize\"]\n\n\ndef tokenize(text):\n    \"\"\"Tokenizes.\"\"\"\n    return text.split()  # secret comment\n",
+        ),
+    ];
+
+    fn write_project(root: &Path) {
+        for (path, content) in DEMO {
+            let full = root.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, content).unwrap();
+        }
+        fs::write(root.join("logo.png"), [0u8, 159, 146, 150, 0, 0]).unwrap();
+    }
+
+    #[test]
+    fn report_archive_contains_only_relevant_files() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let output = root.join("report.zip");
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "The poster is wrong.",
+            attachments: &[],
+            anonymize: true,
+            output: Some(&output),
+        })
+        .unwrap();
+        assert_eq!(summary.archive_path.as_deref(), Some(output.as_path()));
+        assert!(
+            summary
+                .included
+                .iter()
+                .any(|path| path.starts_with("input/"))
+        );
+        assert!(summary.included.contains(&"README.md".to_owned()));
+        assert!(summary.included.contains(&"manifest.json".to_owned()));
+        assert!(
+            summary
+                .included
+                .contains(&"output/violations.json".to_owned())
+        );
+        assert!(!summary.included.iter().any(|path| path.contains("logo")));
+        let archive = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        names.sort();
+        let mut archive = archive;
+        let read = |archive: &mut zip::ZipArchive<_>, name: &str| {
+            let mut file = archive.by_name(name).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+            text
+        };
+        let config = read(&mut archive, "config/presmod.toml");
+        assert!(config.contains("[tool.presmod]"), "{config}");
+        assert!(!config.contains("[project]"), "{config}");
+        assert!(!config.contains("demo-secret-name"), "{config}");
+        let violations = read(&mut archive, "output/violations.json");
+        assert!(!violations.contains("tokenize"), "{violations}");
+        assert!(!violations.contains("src/demo/tokens.py"), "{violations}");
+        let input_name = names
+            .iter()
+            .find(|name| name.starts_with("input/"))
+            .unwrap()
+            .clone();
+        let input = read(&mut archive, &input_name);
+        assert!(!input.contains("tokenize"), "{input}");
+        assert!(names.iter().any(|name| name == "README.md"));
+        assert!(names.iter().any(|name| name == "manifest.json"));
+    }
+
+    #[test]
+    fn dry_run_writes_nothing() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        assert!(summary.archive_path.is_none());
+        assert!(!summary.included.is_empty());
+        assert!(!root.join("report.zip").exists());
+    }
+
+    /// A binary or non-UTF-8 source file is excluded, an attachment is copied as it is,
+    /// and without anonymization the archive keeps the original paths.
+    #[test]
+    fn a_report_excludes_binary_files_and_keeps_attachments_without_anonymization() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        fs::write(root.join("src/demo/blob.py"), [0u8, 1, 2, 3]).unwrap();
+        let attachment = ReportAttachment {
+            name: "note.txt".to_owned(),
+            bytes: b"hello".to_vec(),
+        };
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "A message",
+            attachments: &[attachment],
+            anonymize: false,
+            output: None,
+        })
+        .unwrap();
+        assert!(
+            summary
+                .excluded
+                .iter()
+                .any(|entry| entry.contains("(binary)")),
+            "{:?}",
+            summary.excluded
+        );
+        assert!(
+            summary
+                .included
+                .contains(&"input/src/demo/tokens.py".to_owned()),
+            "{:?}",
+            summary.included
+        );
+        assert!(
+            summary
+                .included
+                .iter()
+                .any(|path| path.contains("README.md"))
+        );
+        assert!(summary.attachments.contains(&"note.txt".to_owned()));
+    }
+
+    /// Selected paths limit the source files in the report to those below the paths.
+    #[test]
+    fn selected_paths_limit_the_report_files() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let summary = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[PathBuf::from("src/demo/tokens.py")],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let inputs: Vec<&String> = summary
+            .included
+            .iter()
+            .filter(|path| path.starts_with("input/"))
+            .collect();
+        assert_eq!(inputs.len(), 1, "{:?}", summary.included);
+    }
+
+    /// An unreadable or binary file is excluded with its reason.
+    #[test]
+    fn an_excluded_file_records_its_reason() {
+        let mut excluded = Vec::new();
+        let missing = read_included_file(Path::new("/nonexistent/f.py"), "f.py", &mut excluded);
+        assert_eq!(missing, None);
+        assert_eq!(excluded, ["f.py (unreadable)"]);
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("blob.py");
+        fs::write(&path, [0u8, 1]).unwrap();
+        assert_eq!(read_included_file(&path, "blob.py", &mut excluded), None);
+        assert_eq!(excluded[1], "blob.py (binary)");
+        let ok = directory.path().join("ok.py");
+        fs::write(&ok, "text").unwrap();
+        assert_eq!(
+            read_included_file(&ok, "ok.py", &mut excluded).unwrap(),
+            b"text"
+        );
+        assert_eq!(excluded.len(), 2);
+    }
+
+    /// A file that cannot be read is not in the report.
+    #[test]
+    fn an_unreadable_file_has_no_content() {
+        assert_eq!(read_report_file(Path::new("/nonexistent/file.py")), None);
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("a.txt");
+        fs::write(&path, "text").unwrap();
+        assert_eq!(read_report_file(&path).unwrap(), b"text");
+    }
+
+    /// Binary and non-UTF-8 content is excluded, text content is included.
+    #[test]
+    fn exclusion_reason_classifies_the_content() {
+        assert_eq!(exclusion_reason(b"plain text"), None);
+        assert_eq!(exclusion_reason(&[0u8, 1, 2]), Some("binary"));
+        assert_eq!(exclusion_reason(&[0xff, 0xfe]), Some("not UTF-8"));
+    }
+
+    /// A report outside a project fails, and a config comment is anonymized.
+    #[test]
+    fn a_report_without_a_project_fails_and_config_comments_are_scrambled() {
+        let directory = TempDir::new().unwrap();
+        let result = build_report(&ReportOptions {
+            current_directory: directory.path(),
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        });
+        assert!(result.is_err());
+        let root = directory.path().join("withproject");
+        fs::create_dir_all(root.join("src/demo")).unwrap();
+        fs::write(
+            root.join("pyproject.toml"),
+            "# secret package name\n[project]\nname = \"demo\"\n\n[tool.presmod]\n# a secret setting\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/demo/__init__.py"),
+            "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+        )
+        .unwrap();
+        let summary = build_report(&ReportOptions {
+            current_directory: &root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let config = summary
+            .included
+            .iter()
+            .find(|path| path.contains("config/"))
+            .cloned();
+        assert!(config.is_some(), "{:?}", summary.included);
+    }
+
+    /// Writing the archive reports write errors.
+    #[test]
+    fn a_write_error_in_the_archive_is_an_error() {
+        use std::io::{Seek, SeekFrom, Write};
+        struct FailingSeekWriter;
+        impl Write for FailingSeekWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::Other.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for FailingSeekWriter {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        let files = [("README.md".to_owned(), b"hi".to_vec())];
+        let mut writer = FailingSeekWriter;
+        let result = write_archive_to(&mut writer, &files);
+        assert!(matches!(result, Err(CommandError::Output(_))), "{result:?}");
+        writer.seek(SeekFrom::Start(0)).unwrap();
+        writer.flush().unwrap();
+    }
+
+    /// A check that fails, for example because of an invalid rule pattern, is an error.
+    #[test]
+    fn a_report_with_an_invalid_rule_pattern_fails() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\n\n[tool.presmod.lint.per-path-rules]\n\"[\" = { PM001 = \"error\" }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src/demo")).unwrap();
+        fs::write(
+            root.join("src/demo/__init__.py"),
+            "\"\"\"Demo.\"\"\"\n__all__ = []\n",
+        )
+        .unwrap();
+        let result = build_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        });
+        assert!(result.is_err());
+    }
+
+    /// Full-line comments in a config file become random letters, other lines stay.
+    #[test]
+    fn config_comments_are_scrambled() {
+        let mut anonymizer = Anonymizer::new();
+        let text = "# secret note\n[tool.presmod]\n  # another secret\n";
+        let result = anonymize_config_comments(text, &mut anonymizer);
+        assert!(!result.contains("secret"), "{result}");
+        assert!(result.contains("[tool.presmod]"), "{result}");
+        assert!(result.contains('#'), "{result}");
+    }
+
+    fn check_json(root: &Path) -> String {
+        let mut output: AutoStream<Vec<u8>> = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: true,
+        };
+        run_check(
+            &mut output,
+            &mut status,
+            LoadOptions {
+                current_directory: root,
+                uses_cache: false,
+                override_file: None,
+            },
+            CheckOptions {
+                paths: &[],
+                format: ViolationFormat::Json,
+                coverage_paths: &[],
+                language: None,
+            },
+            false,
+        )
+        .unwrap();
+        String::from_utf8(output.into_inner()).unwrap()
+    }
+
+    #[test]
+    fn anonymized_report_keeps_the_violation_outcome() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let before = check_json(root);
+        let mut anonymizer = Anonymizer::new();
+        for path in ["src/demo/tokens.py", "src/demo/__init__.py"] {
+            let source = fs::read_to_string(root.join(path)).unwrap();
+            let anonymized = anonymizer.source(Language::Python, path, &source);
+            assert!(!anonymized.contains("tokenize"), "{path}: {anonymized}");
+            fs::write(root.join(path), &anonymized).unwrap();
+        }
+        let after = check_json(root);
+        let codes = |text: &str| {
+            let mut codes: Vec<String> = serde_json::from_str::<serde_json::Value>(text)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|violation| {
+                    format!(
+                        "{}:{}",
+                        violation["code"].as_str().unwrap(),
+                        violation["severity"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            codes.sort();
+            codes
+        };
+        assert_eq!(
+            codes(&before),
+            codes(&after),
+            "before: {before}\nafter: {after}"
+        );
+    }
+}
