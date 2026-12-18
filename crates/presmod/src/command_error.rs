@@ -8,8 +8,10 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+#[cfg(feature = "native")]
 use crate::aliases::AliasError;
 use crate::coverage::CoverageError;
+#[cfg(feature = "native")]
 use crate::git::GitError;
 use crate::layout::LayoutError;
 use crate::project::ProjectError;
@@ -35,12 +37,15 @@ pub enum CommandError {
     /// The code for `presmod explain` is not a rule code.
     UnknownRule { code: String },
     /// An alias cannot be added or removed.
+    #[cfg(feature = "native")]
     Alias(AliasError),
     /// The server cannot start.
+    #[cfg(feature = "native")]
     Server(io::Error),
     /// The output cannot be written.
     Output(io::Error),
     /// A `git` command for `presmod diff` failed.
+    #[cfg(feature = "native")]
     Git(GitError),
     /// `--stdin-filename` is given for a range whose new revision is a commit.
     StdinWithoutWorkingTree,
@@ -80,9 +85,12 @@ impl fmt::Display for CommandError {
                     "`{code}` is not a rule code. Run `presmod explain` for a list of all rules."
                 )
             }
+            #[cfg(feature = "native")]
             CommandError::Alias(error) => error.fmt(formatter),
+            #[cfg(feature = "native")]
             CommandError::Server(error) => write!(formatter, "Cannot start the server: {error}."),
             CommandError::Output(error) => write!(formatter, "Cannot write the output: {error}."),
+            #[cfg(feature = "native")]
             CommandError::Git(error) => error.fmt(formatter),
             CommandError::StdinWithoutWorkingTree => formatter.write_str(
                 "`--stdin-filename` needs the working tree as the new revision, so the range cannot end in a commit.",

@@ -46,27 +46,36 @@
 //! [`PM026`]: rules::Rule::DisplacedTraitImpl
 //! [`PM027`]: rules::Rule::GlobTestImport
 
+#[cfg(feature = "native")]
 pub mod aliases;
 pub mod anonymize;
 pub mod cache;
 pub mod checks;
+#[cfg(feature = "native")]
 pub mod cli;
 pub mod code_blocks;
 pub mod code_changes;
 pub mod command_error;
+#[cfg(feature = "native")]
 pub mod commands;
 pub mod coverage;
 pub mod cython;
+#[cfg(feature = "native")]
 pub mod diff;
+#[cfg(feature = "native")]
 pub mod diff_html;
+#[cfg(feature = "native")]
 pub mod diff_json;
+#[cfg(feature = "native")]
 pub mod diff_markdown;
 pub mod diff_model;
+#[cfg(feature = "native")]
 pub mod diff_pages;
 pub mod docstrings;
 pub mod frontend;
+#[cfg(feature = "native")]
 pub mod git;
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod git_testing;
 pub mod highlighting;
 pub mod html;
@@ -75,8 +84,10 @@ pub mod index;
 pub mod language;
 pub mod layout;
 pub mod line_diff;
+#[cfg(feature = "native")]
 pub mod loaded_diff;
 pub mod markdown;
+pub mod memory;
 pub mod poster_comparison;
 pub mod poster_model;
 pub mod poster_output;
@@ -87,14 +98,17 @@ pub mod project_loading;
 mod project_testing;
 pub mod python;
 pub mod references;
+#[cfg(feature = "native")]
 pub mod report;
 pub mod rules;
 pub mod rust;
 pub mod rust_syntax;
+#[cfg(feature = "native")]
 pub mod server;
 pub mod settings;
 pub mod sources;
 pub mod summaries;
+#[cfg(feature = "native")]
 pub mod terminal;
 #[cfg(test)]
 mod testing;

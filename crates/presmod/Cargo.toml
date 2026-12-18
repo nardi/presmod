@@ -25,32 +25,57 @@ ruff_python_parser = "=0.0.22"
 ruff_python_ast = "=0.0.22"
 ruff_text_size = "=0.0.22"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-anstream = "1.0.1"
-anstyle = "1.0.15"
-clap = { version = "4.6.10", features = ["derive"] }
+anstream = { version = "1.0.1", optional = true }
+anstyle = { version = "1.0.15", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
 globset = "0.4.22"
 ignore = "0.4.35"
-indicatif = "0.18.6"
-notify = "9.0.0"
-open = "5.4.5"
+indicatif = { version = "0.18.6", optional = true }
+notify = { version = "9.0.0", optional = true }
+open = { version = "5.4.5", optional = true }
 pulldown-latex = "0.8.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
-futures-util = "0.3.34"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "multipart"] }
-tokio = { version = "1.54.1", features = ["rt", "net", "macros", "signal", "sync", "time"] }
+futures-util = { version = "0.3.34", optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "multipart"], optional = true }
+tokio = { version = "1.54.1", features = ["rt", "net", "macros", "signal", "sync", "time"], optional = true }
 similar = "3.2.1"
 syn = { version = "3.0.10", features = ["full", "visit", "extra-traits"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-mimalloc = "0.1.52"
-zip = { version = "6", default-features = false, features = ["deflate"] }
+mimalloc = { version = "0.1.52", optional = true }
+zip = { version = "6", default-features = false, features = ["deflate"], optional = true }
+
+# The `native` feature builds the command line tool, the local server and the git
+# integration, which need a file system, a process and a network. The web viewer builds
+# the crate without it, for `wasm32-unknown-unknown`.
+[features]
+default = ["native"]
+native = [
+    "dep:anstream",
+    "dep:anstyle",
+    "dep:clap",
+    "dep:indicatif",
+    "dep:notify",
+    "dep:open",
+    "dep:futures-util",
+    "dep:axum",
+    "dep:tokio",
+    "dep:mimalloc",
+    "dep:zip",
+]
 
 [dev-dependencies]
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 
+[[bin]]
+name = "presmod"
+path = "src/main.rs"
+required-features = ["native"]
+
 [[bench]]
 name = "targets"
 harness = false
+required-features = ["native"]
