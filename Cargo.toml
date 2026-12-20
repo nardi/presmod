@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/presmod"]
+members = ["crates/presmod", "crates/presmod-wasm"]
 # The example projects are separate crates, which a user can build in their directory.
 exclude = ["examples/rust"]
 resolver = "3"

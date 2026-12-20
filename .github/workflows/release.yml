@@ -34,9 +34,9 @@ jobs:
           git -c http.extraHeader="Authorization: basic $credentials" \
             fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
-      # The release tag, the crate and the extension must have the same version,
-      # because the extension downloads the binary from the release with its own
-      # version.
+      # The release tag and the versions of the crate, the extension and the web
+      # viewer crate must be equal. The extension downloads the binary from the
+      # release with its own version.
       - name: Compare the versions
         shell: python
         env:
@@ -51,9 +51,14 @@ jobs:
           with open("editors/vscode/package.json") as file:
               extension_version = json.load(file)["version"]
           print(f"Crate version: {crate_version}")
+          with open("crates/presmod-wasm/Cargo.toml", "rb") as file:
+              viewer_version = tomllib.load(file)["package"]["version"]
           print(f"Extension version: {extension_version}")
-          if crate_version != extension_version:
-              raise SystemExit("The crate and the extension have different versions.")
+          print(f"Web viewer version: {viewer_version}")
+          if not crate_version == extension_version == viewer_version:
+              raise SystemExit(
+                  "The crate, the extension and the web viewer crate have different versions."
+              )
           tag = os.environ["RELEASE_TAG"]
           if tag and tag != f"v{crate_version}":
               raise SystemExit(f"The release tag {tag} is not v{crate_version}.")
