@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anstream::stream::{AsLockedWrite, RawStream};
 use axum::Router;
-use axum::extract::Multipart;
+use axum::extract::{DefaultBodyLimit, Multipart};
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -110,93 +110,106 @@ pub fn create_router(state: ServerState) -> Router {
     Router::new()
         .route("/", get(show_top_package))
         .route("/events", get(stream_changes))
-        .route("/report", post(create_report))
+        .route(
+            "/report",
+            post(create_report).layer(DefaultBodyLimit::max(REPORT_BODY_LIMIT)),
+        )
         .route("/file/{*path}", get(redirect_file))
         .route("/{module}", get(show_module))
         .with_state(state)
 }
 
-/// Handles `POST /report`: builds the anonymized report archive for the current page
-/// and returns it as a download.
-async fn create_report(State(state): State<ServerState>, mut multipart: Multipart) -> Response {
-    let mut message = String::new();
-    let mut target: Option<String> = None;
-    let mut anonymize = true;
-    let mut attachments: Vec<crate::report::ReportAttachment> = Vec::new();
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.name().unwrap_or_default().to_owned();
-        match name.as_str() {
-            "message" => {
-                message = field.text().await.unwrap_or_default();
-            }
+/// The largest request body of `POST /report`. It limits the size of the attachments.
+const REPORT_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
+/// The fields of the form that the report dialog sends.
+struct ReportForm {
+    message: String,
+    /// The module path of the page, or `None` for the top package.
+    target: Option<String>,
+    anonymize: bool,
+    attachments: Vec<crate::report::ReportAttachment>,
+}
+
+/// Reads the fields of the report form. A field that cannot be read is an error, so that
+/// a truncated upload does not produce a report without its attachments.
+async fn read_report_form(
+    multipart: &mut Multipart,
+) -> Result<ReportForm, axum::extract::multipart::MultipartError> {
+    let mut form = ReportForm {
+        message: String::new(),
+        target: None,
+        anonymize: true,
+        attachments: Vec::new(),
+    };
+    while let Some(field) = multipart.next_field().await? {
+        match field.name().unwrap_or_default() {
+            "message" => form.message = field.text().await?,
             "target" => {
-                let text = field.text().await.unwrap_or_default();
+                let text = field.text().await?;
                 if !text.is_empty() && text != "/" {
-                    target = Some(text.trim_start_matches('/').replace('/', "."));
+                    form.target = Some(text.trim_start_matches('/').replace('/', "."));
                 }
             }
-            "anonymize" => {
-                anonymize = field.text().await.ok().as_deref() != Some("off");
-            }
+            "anonymize" => form.anonymize = field.text().await? != "off",
             "file" => {
-                let file_name = field
-                    .file_name()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| "attachment".to_owned());
-                if let Ok(bytes) = field.bytes().await {
-                    attachments.push(crate::report::ReportAttachment {
-                        name: file_name,
-                        bytes: bytes.to_vec(),
-                    });
-                }
+                let name = field.file_name().unwrap_or("attachment").to_owned();
+                let bytes = field.bytes().await?;
+                form.attachments.push(crate::report::ReportAttachment {
+                    name,
+                    bytes: bytes.to_vec(),
+                });
             }
             _ => {}
         }
     }
+    Ok(form)
+}
 
-    // Resolve the module path of the page to its source file, so that the archive
-    // contains only what the user is looking at.
-    let mut paths: Vec<PathBuf> = Vec::new();
-    if let Some(target) = &target
-        && let Ok(loaded) = load_project(LoadOptions {
+/// Handles `POST /report`: builds the report archive for the current page and returns it
+/// as a download.
+async fn create_report(State(state): State<ServerState>, mut multipart: Multipart) -> Response {
+    let form = match read_report_form(&mut multipart).await {
+        Ok(form) => form,
+        Err(error) => {
+            return create_error_page(StatusCode::BAD_REQUEST, &error.to_string());
+        }
+    };
+    respond_from_blocking_task(move || {
+        // The archive contains only the file of the page that the user is looking at. A
+        // page that does not exist is an error, and the top package is the page for `/`.
+        let loaded = load_project(LoadOptions {
             current_directory: &state.current_directory,
             uses_cache: state.uses_cache,
             override_file: None,
-        })
-        && let Some(module) = loaded.project.index.find_module(target)
-    {
-        paths.push(PathBuf::from(loaded.project.index.module_file(module)));
-    }
-
-    let result = crate::report::assemble_report(&crate::report::ReportOptions {
-        current_directory: &state.current_directory,
-        paths: &paths,
-        message: &message,
-        attachments: &attachments,
-        anonymize,
-        output: None,
-    });
-    match result {
-        Ok(assembled) => {
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            // Writing to a vector cannot fail.
-            crate::report::write_archive_to(&mut bytes, &assembled.files)
-                .expect("writing to a vector cannot fail");
-            (
-                StatusCode::OK,
-                [
-                    ("content-type", "application/zip"),
-                    (
-                        "content-disposition",
-                        "attachment; filename=\"presmod-report.zip\"",
-                    ),
-                ],
-                bytes.into_inner(),
-            )
-                .into_response()
-        }
-        Err(error) => create_error_response(&error).into_response(),
-    }
+        })?;
+        let project_root = loaded.project.settings.project_root.clone();
+        let module = resolve_module(&loaded, form.target.as_deref(), &project_root)?;
+        let paths = [PathBuf::from(loaded.project.index.module_file(module))];
+        let assembled = crate::report::assemble_report(&crate::report::ReportOptions {
+            current_directory: &state.current_directory,
+            paths: &paths,
+            message: &form.message,
+            attachments: &form.attachments,
+            anonymize: form.anonymize,
+            output: None,
+        })?;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        crate::report::write_archive_to(&mut bytes, &assembled.files)?;
+        Ok((
+            StatusCode::OK,
+            [
+                ("content-type", "application/zip"),
+                (
+                    "content-disposition",
+                    "attachment; filename=\"presmod-report.zip\"",
+                ),
+            ],
+            bytes.into_inner(),
+        )
+            .into_response())
+    })
+    .await
 }
 
 /// Returns the page for the top-level package.
@@ -226,9 +239,14 @@ fn create_error_response(error: &CommandError) -> Response {
         CommandError::Project(ProjectError::Layout(_)) => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
+    create_error_page(status, &error.to_string())
+}
+
+/// Returns the error page with `message` and the status `status`.
+fn create_error_page(status: StatusCode, message: &str) -> Response {
     let mut page = String::new();
     // Writing into a `String` never returns an error.
-    let _ = write_error_page_html(&mut page, &error.to_string());
+    let _ = write_error_page_html(&mut page, message);
     (status, Html(page)).into_response()
 }
 
@@ -602,16 +620,91 @@ mod tests {
             "application/zip"
         );
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        // A zip archive starts with the `PK` signature and contains the report files.
-        assert!(bytes.starts_with(b"PK"), "not a zip: {:?}", &bytes[..4]);
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("README.md"));
-        assert!(text.contains("manifest.json"));
+        // The entries are read from the archive, because the file contents are compressed.
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        names.sort();
+        assert!(names.contains(&"README.md".to_owned()), "{names:?}");
+        assert!(names.contains(&"manifest.json".to_owned()), "{names:?}");
         assert!(
-            text.contains("note.txt"),
-            "the attachment is in the archive"
+            names.contains(&"attachments/note.txt".to_owned()),
+            "{names:?}"
         );
-        assert!(!text.contains("Tokenizes"), "the archive is anonymized");
+        let inputs: Vec<&String> = names
+            .iter()
+            .filter(|name| name.starts_with("input/"))
+            .collect();
+        assert_eq!(inputs.len(), 1, "only the file of the page: {names:?}");
+        let mut input = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name(inputs[0]).unwrap(), &mut input)
+            .unwrap();
+        assert!(
+            !input.contains("Tokenizes"),
+            "the archive is anonymized: {input}"
+        );
+    }
+
+    /// Posts a multipart body that contains the fields `fields` and returns the status.
+    async fn post_report(state: &ServerState, fields: &[(&str, &str)]) -> StatusCode {
+        let boundary = "----presmodtestboundary";
+        let mut body = String::new();
+        for (name, value) in fields {
+            body.push_str(&format!(
+                "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        body.push_str(&format!("--{boundary}--\r\n"));
+        create_router(state.clone())
+            .oneshot(
+                Request::post("/report")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// A page that does not exist is an error, and the page for `/` is the top package.
+    #[tokio::test]
+    async fn post_report_resolves_the_page_of_the_target() {
+        let directory = write_project_directory(DEMO_FILES);
+        let state = create_state(directory.path());
+        assert_eq!(
+            post_report(&state, &[("target", "/demo.missing")]).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            post_report(&state, &[("target", "/")]).await,
+            StatusCode::OK
+        );
+    }
+
+    /// A multipart body that ends early is a bad request.
+    #[tokio::test]
+    async fn post_report_with_a_truncated_body_is_an_error() {
+        let directory = write_project_directory(DEMO_FILES);
+        let state = create_state(directory.path());
+        let boundary = "----presmodtestboundary";
+        let response = create_router(state)
+            .oneshot(
+                Request::post("/report")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(format!(
+                        "--{boundary}\r\ncontent-disposition: form-data; name=\"message\"\r\n\r\ntext"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     /// `POST /report` outside a project returns an error page.
@@ -663,7 +756,8 @@ mod tests {
         let (status, body, _) = request(&state, "/").await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("report-button"), "{body}");
-        assert!(body.contains("POST") || body.contains("/report"));
+        assert!(body.contains("fetch('/report'"), "{body}");
+        assert!(body.contains("<dialog class=\"report-dialog\">"), "{body}");
     }
 
     /// A directory without a project file returns a server error for the pages and the file routes.

@@ -13,12 +13,21 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
+use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind as RustTokenKind, tokenize};
 use ruff_python_ast::token::TokenKind;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use syn::visit::Visit;
 
+use crate::cython::is_cython_path;
 use crate::language::Language;
 use crate::sources::SourceFile;
+
+/// The words that the Cython scanner needs to find declarations. The Python tokenizer
+/// reads them as identifiers, so the anonymizer keeps them in `.pyx` and `.pxd` files.
+const CYTHON_KEYWORDS: &[&str] = &[
+    "cimport", "cdef", "cpdef", "ctypedef", "extern", "typedef", "public", "readonly", "api",
+    "packed", "inline", "nogil", "noexcept", "struct", "union", "enum",
+];
 
 /// A small random number generator, so that comment text does not need a dependency.
 pub(crate) struct SplitMix64(u64);
@@ -100,8 +109,16 @@ impl Anonymizer {
     /// rule violations, with their placeholders. Only whole identifiers are replaced,
     /// so a name that is a prefix of a longer word is left alone.
     pub fn scrub_text(&self, text: &str) -> String {
+        // The paths are replaced first, longest first, because a path contains
+        // identifiers that the second step would change.
+        let mut paths: Vec<(&String, &String)> = self.paths.iter().collect();
+        paths.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+        let mut text = text.to_owned();
+        for (path, archive_path) in paths {
+            text = text.replace(path.as_str(), archive_path);
+        }
         let mut result = String::with_capacity(text.len());
-        let mut rest = text;
+        let mut rest = text.as_str();
         while let Some(index) = rest.find(|c: char| c.is_alphabetic() || c == '_') {
             let (before, from) = rest.split_at(index);
             result.push_str(before);
@@ -117,9 +134,6 @@ impl Anonymizer {
             rest = tail;
         }
         result.push_str(rest);
-        for (path, archive_path) in &self.paths {
-            result = result.replace(path, archive_path);
-        }
         result
     }
 
@@ -139,16 +153,20 @@ impl Anonymizer {
     }
 
     /// Returns `text` with the identifiers, literals and comments replaced. The result
-    /// has the same line structure as the input.
-    pub fn source(&mut self, language: Language, path: &str, text: &str) -> String {
+    /// has the same line structure as the input. Returns `None` for a Rust file that does
+    /// not parse, because its literals and identifiers cannot be found, so the file
+    /// cannot be anonymized safely.
+    pub fn source(&mut self, language: Language, path: &str, text: &str) -> Option<String> {
         let file = SourceFile::parse(language, path.to_owned(), text.to_owned());
         let mut replacements: Vec<(TextRange, String)> = Vec::new();
         match &file.syntax {
             crate::sources::SyntaxTree::Python(parsed) => {
+                let is_cython = is_cython_path(path);
                 for token in parsed.tokens() {
                     let range = token.range();
                     let slice = &text[range];
                     match token.kind() {
+                        TokenKind::Identifier if is_cython && CYTHON_KEYWORDS.contains(&slice) => {}
                         TokenKind::Identifier => {
                             let placeholder = self.placeholder(slice);
                             replacements.push((range, placeholder));
@@ -175,14 +193,13 @@ impl Anonymizer {
             crate::sources::SyntaxTree::Rust(_) => {
                 // Parses the whole file, because `RustSyntax` removes the bodies of the
                 // functions outside test code, and the literals there need anonymizing.
-                if let Ok(syntax) = syn::parse_file(text) {
-                    let mut collector = RustCollector {
-                        anonymizer: self,
-                        replacements: &mut replacements,
-                        file: &file,
-                    };
-                    collector.visit_file(&syntax);
-                }
+                let syntax = syn::parse_file(text).ok()?;
+                let mut collector = RustCollector {
+                    anonymizer: self,
+                    replacements: &mut replacements,
+                    file: &file,
+                };
+                collector.visit_file(&syntax);
             }
         }
         let mut text = apply_replacements(text, &replacements);
@@ -190,7 +207,7 @@ impl Anonymizer {
             let comments = self.find_rust_comments(&text);
             text = apply_replacements(&text, &comments);
         }
-        text
+        Some(text)
     }
 
     /// Replaces the content of a string token, keeping the prefix and the quotes.
@@ -253,34 +270,21 @@ impl Anonymizer {
             .collect()
     }
 
-    /// Finds the `//` and `/* */` comments in Rust source text. The string literals must
-    /// already be anonymized, so that no comment marker appears inside a string.
+    /// Finds the `//` and `/* */` comments in Rust source text. The lexer reads strings and
+    /// nested block comments, so a comment marker inside a string is not a comment.
     fn find_rust_comments(&mut self, text: &str) -> Vec<(TextRange, String)> {
         let mut replacements = Vec::new();
-        let bytes = text.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let is_line = bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/');
-            let is_block = bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*');
-            if is_line {
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                let scrambled = self.scramble(&text[start..i]);
-                replacements.push((TextRange::new(text_size(start), text_size(i)), scrambled));
-            } else if is_block {
-                let start = i;
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-                let scrambled = self.scramble(&text[start..i]);
-                replacements.push((TextRange::new(text_size(start), text_size(i)), scrambled));
-            } else {
-                i += 1;
+        let mut start = 0;
+        for token in tokenize(text, FrontmatterAllowed::No) {
+            let end = start + token.len as usize;
+            if matches!(
+                token.kind,
+                RustTokenKind::LineComment { .. } | RustTokenKind::BlockComment { .. }
+            ) {
+                let scrambled = self.scramble(&text[start..end]);
+                replacements.push((TextRange::new(text_size(start), text_size(end)), scrambled));
             }
+            start = end;
         }
         replacements
     }
@@ -293,6 +297,29 @@ fn anonymize_string_start(token: &str) -> String {
     format!("f{}", &token[quote_start..])
 }
 
+/// Replaces each alphanumeric character in the text of a string literal with a random
+/// letter. The prefix, the quotes, the `#` characters of a raw string and the suffix
+/// stay as they are, so the result is a literal of the same kind.
+fn scramble_string_literal(literal: &str, rng: &mut SplitMix64) -> String {
+    // The first quote opens the literal and the last quote closes it, because neither a
+    // prefix nor a suffix contains a quote.
+    let (Some(first_quote), Some(last_quote)) = (literal.find('"'), literal.rfind('"')) else {
+        return literal.to_owned();
+    };
+    let inner_start = first_quote + 1;
+    let inner_end = last_quote.max(inner_start);
+    let mut scrambled = String::from(&literal[..inner_start]);
+    for character in literal[inner_start..inner_end].chars() {
+        scrambled.push(if character.is_alphanumeric() {
+            rng.letter()
+        } else {
+            character
+        });
+    }
+    scrambled.push_str(&literal[inner_end..]);
+    scrambled
+}
+
 /// Returns the replacement for a literal in a macro token stream: the inner text of a
 /// string literal is scrambled, a char becomes `'a'`, an int becomes `0` and a float
 /// becomes `0.0`. Other literals and text that does not parse as a literal get no
@@ -300,16 +327,7 @@ fn anonymize_string_start(token: &str) -> String {
 pub(crate) fn macro_literal_replacement(token: &str, rng: &mut SplitMix64) -> Option<String> {
     let lit = syn::parse_str::<syn::Lit>(token).ok()?;
     match lit {
-        syn::Lit::Str(_) => {
-            let inner_start = token.find('"').map_or(0, |index| index + 1);
-            let inner_end = token.len().saturating_sub(1).max(inner_start);
-            let mut scrambled = String::from(&token[..inner_start]);
-            for c in token[inner_start..inner_end].chars() {
-                scrambled.push(if c.is_alphanumeric() { rng.letter() } else { c });
-            }
-            scrambled.push('"');
-            Some(scrambled)
-        }
+        syn::Lit::Str(_) => Some(scramble_string_literal(token, rng)),
         syn::Lit::Char(_) => Some("'a'".to_owned()),
         syn::Lit::Int(_) => Some("0".to_owned()),
         syn::Lit::Float(_) => Some("0.0".to_owned()),
@@ -374,18 +392,7 @@ impl<'ast> Visit<'ast> for RustCollector<'_> {
 
     fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
         let range = self.span_range(lit.span());
-        let text = &self.file.text[range];
-        let inner_start = text.find('"').map_or(0, |index| index + 1);
-        let inner_end = text.len().saturating_sub(1).max(inner_start);
-        let mut scrambled = String::from(&text[..inner_start]);
-        for c in text[inner_start..inner_end].chars() {
-            scrambled.push(if c.is_alphanumeric() {
-                self.anonymizer.rng.letter()
-            } else {
-                c
-            });
-        }
-        scrambled.push('"');
+        let scrambled = scramble_string_literal(&self.file.text[range], &mut self.anonymizer.rng);
         self.replacements.push((range, scrambled));
         syn::visit::visit_lit_str(self, lit);
     }
@@ -448,14 +455,18 @@ impl RustCollector<'_> {
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the anonymizer renames and scrubs text.
     use super::{Anonymizer, SplitMix64, macro_literal_replacement};
     use crate::language::Language;
 
+    /// Python identifiers literals and comments are replaced.
     #[test]
     fn python_identifiers_literals_and_comments_are_replaced() {
         let mut anonymizer = Anonymizer::new();
         let source = "# Secret comment about the login flow\n\ndef login_user(user_name):\n    \"\"\"Logs the user in.\"\"\"\n    token = 'abc123'\n    return token  # keep the token\n";
-        let result = anonymizer.source(Language::Python, "demo.py", source);
+        let result = anonymizer
+            .source(Language::Python, "demo.py", source)
+            .unwrap();
         assert!(!result.contains("login_user"));
         assert!(!result.contains("user_name"));
         assert!(!result.contains("Secret"));
@@ -466,30 +477,36 @@ mod tests {
         assert_eq!(result.lines().count(), source.lines().count());
     }
 
+    /// Python placeholder is consistent and shape preserving.
     #[test]
     fn python_placeholder_is_consistent_and_shape_preserving() {
         let mut anonymizer = Anonymizer::new();
-        let result = anonymizer.source(
-            Language::Python,
-            "demo.py",
-            "class MyClass:\n    def my_method(self):\n        pass\n",
-        );
+        let result = anonymizer
+            .source(
+                Language::Python,
+                "demo.py",
+                "class MyClass:\n    def my_method(self):\n        pass\n",
+            )
+            .unwrap();
         let class = result.lines().next().unwrap();
         assert!(
             class.contains("Name1"),
             "class placeholder keeps the class shape: {class}"
         );
         assert!(result.contains("name2"), "method placeholder: {result}");
-        let again = anonymizer.source(Language::Python, "other.py", "MyClass.my_method()\n");
+        let again = anonymizer
+            .source(Language::Python, "other.py", "MyClass.my_method()\n")
+            .unwrap();
         assert!(again.contains("Name1"));
         assert!(again.contains("name2"));
     }
 
+    /// Rust identifiers literals and comments are replaced.
     #[test]
     fn rust_identifiers_literals_and_comments_are_replaced() {
         let mut anonymizer = Anonymizer::new();
         let source = "// Secret login helper\npub fn login_user(token: &str) -> String {\n    let secret = \"abc123\";\n    /* keep it */ token.to_owned()\n}\n";
-        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
         assert!(!result.contains("login_user"));
         assert!(!result.contains("Secret"));
         assert!(!result.contains("abc123"));
@@ -499,11 +516,58 @@ mod tests {
         assert_eq!(result.lines().count(), source.lines().count());
     }
 
+    /// A comment marker in a Rust string literal does not start a comment.
+    #[test]
+    fn rust_comment_markers_in_strings_are_not_comments() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "fn f() {\n    let url = \"http://x.y\"; let copy = url;\n}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
+        let line = result.lines().nth(1).unwrap();
+        let words: Vec<&str> = line
+            .split(|character: char| !character.is_alphanumeric() && character != '_')
+            .filter(|word| !word.is_empty())
+            .collect();
+        // The first name and the last name are the two uses of `url`.
+        assert_eq!(words[1], words[words.len() - 1]);
+    }
+
+    /// A raw string with a multi-byte character keeps its delimiters.
+    #[test]
+    fn rust_raw_strings_keep_their_delimiters() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "fn f() {\n    let a = r#\"x \u{2013} y\"#;\n    let b = format!(r##\"\u{2013} {}\"##, a);\n}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
+        assert!(syn::parse_file(&result).is_ok());
+        assert!(result.contains("r#\""));
+        assert!(result.contains("\"##"));
+        assert!(result.contains('\u{2013}'));
+    }
+
+    /// A doc comment that ends in a multi-byte character is anonymized.
+    #[test]
+    fn rust_doc_comments_with_multi_byte_characters_are_anonymized() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "/// Secret dash \u{2013}\nfn f() {}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
+        assert!(!result.contains("Secret"));
+        assert!(result.starts_with("///"));
+    }
+
+    /// A Rust block comment can contain a nested block comment.
+    #[test]
+    fn nested_rust_block_comments_are_anonymized() {
+        let mut anonymizer = Anonymizer::new();
+        let source = "/* outer /* inner */ secret */\nfn f() {}\n";
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
+        assert!(!result.contains("secret"));
+    }
+
+    /// Rust macros and doc comments are anonymized.
     #[test]
     fn rust_macros_and_doc_comments_are_anonymized() {
         let mut anonymizer = Anonymizer::new();
         let source = "//! Secret module docs.\n/// Docs for main.\npub fn main() {\n    let token = \"abc123\";\n    println!(\"token: {}\", token);\n    let path = file.path;\n}\n";
-        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
         assert!(!result.contains("Secret"), "{result}");
         assert!(!result.contains("abc123"), "{result}");
         assert!(!result.contains("token:"), "{result}");
@@ -513,39 +577,93 @@ mod tests {
         assert!(result.contains('!'), "{result}");
     }
 
+    /// Anonymized python still parses to the same violations.
     #[test]
     fn anonymized_python_still_parses_to_the_same_violations() {
         use crate::sources::SourceFile;
         let mut anonymizer = Anonymizer::new();
         let source = "\"\"\"Module docs.\"\"\"\n\n__all__ = [\"run\"]\n\n\ndef run():\n    \"\"\"Runs.\"\"\"\n    print(\"hello secret\")\n";
-        let result = anonymizer.source(Language::Python, "demo.py", source);
+        let result = anonymizer
+            .source(Language::Python, "demo.py", source)
+            .unwrap();
         let original = SourceFile::parse(Language::Python, "demo.py".to_owned(), source.to_owned());
         let anonymized = SourceFile::parse(Language::Python, "demo.py".to_owned(), result);
         assert!(!anonymized.has_syntax_errors());
         assert_eq!(original.statements().len(), anonymized.statements().len());
     }
 
+    /// Third party identifiers are renamed too.
     #[test]
     fn third_party_identifiers_are_renamed_too() {
         let mut anonymizer = Anonymizer::new();
-        let result = anonymizer.source(
-            Language::Rust,
-            "lib.rs",
-            "use serde::Serialize;\nuse std::collections::HashMap;\n",
-        );
+        let result = anonymizer
+            .source(
+                Language::Rust,
+                "lib.rs",
+                "use serde::Serialize;\nuse std::collections::HashMap;\n",
+            )
+            .unwrap();
         assert!(!result.contains("serde"), "{result}");
         assert!(!result.contains("HashMap"), "{result}");
         assert!(!result.contains("std"), "{result}");
     }
 
+    /// Scrub text replaces only whole identifiers.
     #[test]
     fn scrub_text_replaces_only_whole_identifiers() {
         let mut anonymizer = Anonymizer::new();
-        anonymizer.source(Language::Python, "demo.py", "def run():\n    runner()\n");
+        anonymizer
+            .source(Language::Python, "demo.py", "def run():\n    runner()\n")
+            .unwrap();
         let scrubbed = anonymizer.scrub_text("run and runner and src/demo.py");
         assert_eq!(scrubbed, "name1 and name2 and src/demo.py");
     }
 
+    /// A path in the text is replaced as a whole before the identifiers, so that no part
+    /// of it stays in the output.
+    #[test]
+    fn scrub_text_replaces_paths_before_identifiers() {
+        let mut anonymizer = Anonymizer::new();
+        anonymizer
+            .source(
+                Language::Python,
+                "src/acme_billing/ledger.py",
+                "acme_billing = 1\n",
+            )
+            .unwrap();
+        let archive_path = anonymizer.archive_path("src/acme_billing/ledger.py");
+        let scrubbed = anonymizer.scrub_text("src/acme_billing/ledger.py:3 acme_billing");
+        assert_eq!(scrubbed, format!("{archive_path}:3 name1"));
+    }
+
+    /// The Cython keywords stay in a Cython file but not in a Python file.
+    #[test]
+    fn cython_keywords_are_kept_in_cython_files() {
+        let source = "from libc.stdlib cimport malloc\ncdef public int counter\n";
+        let mut anonymizer = Anonymizer::new();
+        let cython = anonymizer
+            .source(Language::Python, "a.pyx", source)
+            .unwrap();
+        assert!(cython.starts_with("from name"), "{cython}");
+        assert!(cython.contains(" cimport name"), "{cython}");
+        assert!(cython.contains("\ncdef public name"), "{cython}");
+        let python = anonymizer
+            .source(Language::Python, "a.py", "cdef = 1\n")
+            .unwrap();
+        assert!(!python.contains("cdef"), "{python}");
+    }
+
+    /// A Rust file that does not parse cannot be anonymized.
+    #[test]
+    fn invalid_rust_is_not_anonymized() {
+        let mut anonymizer = Anonymizer::new();
+        assert_eq!(
+            anonymizer.source(Language::Rust, "lib.rs", "fn secret( {"),
+            None
+        );
+    }
+
+    /// Archive paths keep the extension.
     #[test]
     fn archive_paths_keep_the_extension() {
         let mut anonymizer = Anonymizer::new();
@@ -554,11 +672,14 @@ mod tests {
         assert_eq!(path, anonymizer.archive_path("src/demo/tokens.py"));
     }
 
+    /// Python fstring number and underscore names are replaced.
     #[test]
     fn python_fstring_number_and_underscore_names_are_replaced() {
         let mut anonymizer = Anonymizer::new();
         let source = "def _helper(x):\n    return f\"{x}!\" + 3 + 4.5 + 6j\n";
-        let result = anonymizer.source(Language::Python, "demo.py", source);
+        let result = anonymizer
+            .source(Language::Python, "demo.py", source)
+            .unwrap();
         assert!(!result.contains("_helper"), "{result}");
         assert!(result.contains("_name"), "{result}");
         assert!(!result.contains("4.5"), "{result}");
@@ -590,6 +711,7 @@ mod tests {
         assert_eq!(macro_literal_replacement("1.2.3", &mut rng), None);
     }
 
+    /// Rust char int float and bool literals are replaced.
     #[test]
     fn rust_char_int_float_and_bool_literals_are_replaced() {
         let mut anonymizer = Anonymizer::new();
@@ -601,7 +723,7 @@ mod tests {
     macro_rules! m { () => { let j = 7; let g = 2.5; let s = \"hi\"; }; }
 }
 ";
-        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
         assert!(!result.contains("'x'"), "{result}");
         assert!(!result.contains("42"), "{result}");
         assert!(!result.contains("1.5"), "{result}");
@@ -609,11 +731,12 @@ mod tests {
         assert!(!result.contains("hi"), "{result}");
     }
 
+    /// Rust lifetimes and macro literals are replaced.
     #[test]
     fn rust_lifetimes_and_macro_literals_are_replaced() {
         let mut anonymizer = Anonymizer::new();
         let source = "fn pick<'zz>(first: &'zz str) -> &'zz str {\n    macro_rules! m {\n        () => { let c = 'x'; let i = 42; let f = 1.5; let s = \"hi\"; };\n    }\n    first\n}\n";
-        let result = anonymizer.source(Language::Rust, "lib.rs", source);
+        let result = anonymizer.source(Language::Rust, "lib.rs", source).unwrap();
         assert!(!result.contains("'zz"), "{result}");
         assert!(!result.contains("'x'"), "{result}");
         assert!(!result.contains("42"), "{result}");
