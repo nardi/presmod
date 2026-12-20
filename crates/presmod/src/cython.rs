@@ -74,15 +74,23 @@ pub fn scan_cython(text: &str) -> CythonFile {
         offset += raw_line.len() as u32;
     }
     let mut index = 0;
+    // The closing quotes of the triple-quoted string that is open at the current line.
+    let mut open_string: Option<&'static str> = None;
     while index < lines.len() {
         let (line, start) = lines[index];
         let end = start + line.len() as u32;
         let line_number = (index + 1) as u32;
-        if line.starts_with(|character: char| character.is_whitespace()) || line.trim().is_empty() {
+        let inside_string = open_string.is_some();
+        open_string = track_triple_quotes(line, open_string);
+        // Lines inside a triple-quoted string are text, even when they start at the first column.
+        if inside_string
+            || line.starts_with(|character: char| character.is_whitespace())
+            || line.trim().is_empty()
+        {
             index += 1;
             continue;
         }
-        let trimmed = line.trim_end();
+        let trimmed = strip_comment(line).trim_end();
         if let Some(rest) = trimmed.strip_prefix("cimport ") {
             file.imports
                 .extend(parse_cimport_modules(rest, line_number));
@@ -101,14 +109,69 @@ pub fn scan_cython(text: &str) -> CythonFile {
             .strip_prefix("cdef ")
             .map(|rest| (rest, "cdef"))
             .or_else(|| trimmed.strip_prefix("cpdef ").map(|rest| (rest, "cpdef")))
-            && let Some(definition) =
-                parse_cdef(rest, keyword, line_number, start, end, &lines, index)
         {
-            file.definitions.push(definition);
+            file.definitions.extend(parse_cdef(
+                rest,
+                keyword,
+                line_number,
+                start,
+                end,
+                &lines,
+                index,
+            ));
         }
         index += 1;
     }
     file
+}
+
+/// Returns `line` without a trailing `#` comment. A `#` in a quoted string is kept.
+pub(crate) fn strip_comment(line: &str) -> &str {
+    let mut quote = None;
+    for (position, character) in line.char_indices() {
+        match character {
+            '"' | '\'' => {
+                if quote == Some(character) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(character);
+                }
+            }
+            '#' if quote.is_none() => return &line[..position],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Returns the quotes that close the triple-quoted string that is open at the end of
+/// `line`, given the string that is open at its start.
+fn track_triple_quotes(line: &str, mut open: Option<&'static str>) -> Option<&'static str> {
+    let mut rest = if open.is_some() {
+        line
+    } else {
+        strip_comment(line)
+    };
+    loop {
+        if let Some(quote) = open {
+            let Some(position) = rest.find(quote) else {
+                return open;
+            };
+            rest = &rest[position + quote.len()..];
+            open = None;
+        } else {
+            let double = rest.find("\"\"\"");
+            let single = rest.find("'''");
+            let (position, quote) = match (double, single) {
+                (Some(double), Some(single)) if double < single => (double, "\"\"\""),
+                (Some(_), Some(single)) | (None, Some(single)) => (single, "'''"),
+                (Some(double), None) => (double, "\"\"\""),
+                (None, None) => return None,
+            };
+            rest = &rest[position + quote.len()..];
+            open = Some(quote);
+        }
+    }
 }
 
 /// Returns one module binding for each part of a `cimport a.b, c as d` statement.
@@ -139,8 +202,9 @@ fn join_parenthesized(lines: &[(&str, u32)], index: usize, rest: &str) -> (Strin
     let mut consumed = 0;
     while depth > 0 && index + 1 + consumed < lines.len() {
         joined.push('\n');
-        joined.push_str(lines[index + 1 + consumed].0);
-        depth += paren_depth(lines[index + 1 + consumed].0);
+        let continuation = strip_comment(lines[index + 1 + consumed].0);
+        joined.push_str(continuation);
+        depth += paren_depth(continuation);
         consumed += 1;
     }
     (joined, consumed)
@@ -187,8 +251,9 @@ fn parse_from_cimport(rest: &str) -> Option<(String, Vec<(String, String)>)> {
     Some((module.trim().to_owned(), names))
 }
 
-/// Returns the declaration in a `cdef` or `cpdef` statement, or `None` for a statement
-/// that declares nothing, such as `cdef extern from "header.h":`.
+/// Returns the declarations in a `cdef` or `cpdef` statement. The list is empty for a
+/// statement that declares nothing, such as `cdef extern from "header.h":`. A statement
+/// such as `cdef int a, b` declares one name for each declarator.
 fn parse_cdef(
     rest: &str,
     keyword: &'static str,
@@ -197,48 +262,71 @@ fn parse_cdef(
     end: u32,
     lines: &[(&str, u32)],
     index: usize,
-) -> Option<CythonDefinition> {
-    let (name, kind) = if let Some(name) = keyword_declaration(rest, "class") {
-        (name, DefinitionKindName::Class)
-    } else if let Some(name) = keyword_declaration(rest, "enum") {
-        (name, DefinitionKindName::Class)
-    } else if rest.starts_with("extern") || rest.starts_with("typedef") {
-        return None;
-    } else {
-        let before_assignment = rest.split('=').next().unwrap_or_default();
-        let name = match before_assignment.find('(') {
-            Some(position) => identifier_before(&before_assignment[..position])?,
-            None => last_identifier(before_assignment)?,
-        };
-        let kind = if before_assignment.contains('(') {
-            DefinitionKindName::Function
-        } else {
-            DefinitionKindName::Attribute
-        };
-        (name, kind)
-    };
-    let public = keyword == "cpdef" || kind == DefinitionKindName::Class || rest.contains("public");
-    Some(CythonDefinition {
-        name,
-        kind,
-        keyword,
-        public,
-        line,
-        start,
-        end,
-        docstring: read_docstring(lines, index),
-    })
+) -> Vec<CythonDefinition> {
+    let rest = rest.trim();
+    let mut declared: Vec<(String, DefinitionKindName)> = Vec::new();
+    if let Some(name) = type_declaration(rest) {
+        // An anonymous `cdef enum:` declares only constants, so it has no name to document.
+        if !name.is_empty() {
+            declared.push((name, DefinitionKindName::Class));
+        }
+    } else if !matches!(rest.split_whitespace().next(), Some("extern" | "typedef")) {
+        for declarator in split_top_level_commas(rest) {
+            let before_assignment = declarator.split('=').next().unwrap_or_default();
+            if let Some(position) = before_assignment.find('(') {
+                if let Some(name) = identifier_before(&before_assignment[..position]) {
+                    declared.push((name, DefinitionKindName::Function));
+                }
+            } else {
+                // An array size, as in `int values[3]`, is not part of the name.
+                let before_size = before_assignment.split('[').next().unwrap_or_default();
+                if let Some(name) = last_identifier(before_size) {
+                    declared.push((name, DefinitionKindName::Attribute));
+                }
+            }
+        }
+    }
+    let has_public_modifier = rest
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .any(|word| word == "public");
+    let docstring = read_docstring(lines, index);
+    declared
+        .into_iter()
+        .enumerate()
+        .map(|(position, (name, kind))| CythonDefinition {
+            public: keyword == "cpdef" || kind == DefinitionKindName::Class || has_public_modifier,
+            name,
+            kind,
+            keyword,
+            line,
+            start,
+            end,
+            docstring: if position == 0 {
+                docstring.clone()
+            } else {
+                None
+            },
+        })
+        .collect()
 }
 
-/// Returns the identifier that follows the keyword `keyword` in `rest`.
-fn keyword_declaration(rest: &str, keyword: &str) -> Option<String> {
-    let position = rest.find(keyword)?;
-    let after = rest[position + keyword.len()..].trim_start();
-    let name: String = after
+/// Returns the name in a `class`, `struct`, `union` or `enum` declaration in `rest`. The
+/// name is empty when the declaration has none. Modifiers such as `public` and `packed`
+/// can precede the keyword. Returns `None` for other statements.
+fn type_declaration(rest: &str) -> Option<String> {
+    let mut words = rest.split_whitespace();
+    let word = words.find(|word| !matches!(*word, "public" | "packed" | "api" | "readonly"))?;
+    let keyword = word.trim_end_matches(':');
+    if !matches!(keyword, "class" | "struct" | "union" | "enum") {
+        return None;
+    }
+    let name: String = words
+        .next()
+        .unwrap_or_default()
         .chars()
         .take_while(|character| character.is_alphanumeric() || *character == '_')
         .collect();
-    (!name.is_empty()).then_some(name)
+    Some(name)
 }
 
 /// Returns the identifier that ends at the end of `text`.
@@ -268,10 +356,22 @@ fn last_identifier(text: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Returns the first paragraph of the docstring that follows the line at `index`, if the
-/// first indented line is a string literal.
+/// Returns the first paragraph of the docstring that follows the line at `index`. The
+/// docstring is the first line after the declaration that is not blank and not a comment,
+/// when that line is an indented string literal.
 fn read_docstring(lines: &[(&str, u32)], index: usize) -> Option<String> {
-    let (first_line, _) = lines.get(index + 1)?;
+    let mut current = index + 1;
+    let first_line = loop {
+        let (line, _) = lines.get(current)?;
+        let content = line.trim_start();
+        if !content.is_empty() && !content.starts_with('#') {
+            break *line;
+        }
+        current += 1;
+    };
+    if !first_line.starts_with(|character: char| character.is_whitespace()) {
+        return None;
+    }
     let first = first_line.trim_start();
     let quote = if first.starts_with("\"\"\"") {
         "\"\"\""
@@ -281,7 +381,6 @@ fn read_docstring(lines: &[(&str, u32)], index: usize) -> Option<String> {
         return None;
     };
     let mut collected = String::new();
-    let mut current = index + 1;
     let mut remaining = first.strip_prefix(quote).unwrap_or_default();
     loop {
         if let Some(end) = remaining.find(quote) {
@@ -329,7 +428,9 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     //! Shows which top-level lines the scanner reads as Cython declarations.
-    use super::{CythonDefinition, CythonFile, CythonImport, is_cython_path, scan_cython};
+    use super::{
+        CythonDefinition, CythonFile, CythonImport, is_cython_path, scan_cython, strip_comment,
+    };
     use crate::summaries::DefinitionKindName;
 
     /// A parenthesized `from` cimport list binds its names, on one line or on several, and
@@ -488,6 +589,99 @@ mod tests {
         );
         assert_eq!(file.definitions[0].line, 1);
         assert_eq!(file.definitions[0].start, 0);
+    }
+
+    /// A keyword is read only as a whole word, and a statement can declare several names.
+    #[test]
+    fn declarations_are_read_by_whole_words() {
+        let file = scan_cython(concat!(
+            "cdef int classify():\n",
+            "    pass\n",
+            "cdef int enumerate_items\n",
+            "cdef int first, second = 2, third\n",
+            "cdef int values[3]\n",
+            "cdef int publication_count\n",
+            "cdef public int visible\n",
+            "cdef struct Point:\n",
+            "    int x\n",
+            "cdef packed struct Packed:\n",
+            "    int y\n",
+            "cdef enum:\n",
+            "    ANONYMOUS = 1\n",
+        ));
+        let names: Vec<(&str, DefinitionKindName, bool)> = file
+            .definitions
+            .iter()
+            .map(|definition| (definition.name.as_str(), definition.kind, definition.public))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("classify", DefinitionKindName::Function, false),
+                ("enumerate_items", DefinitionKindName::Attribute, false),
+                ("first", DefinitionKindName::Attribute, false),
+                ("second", DefinitionKindName::Attribute, false),
+                ("third", DefinitionKindName::Attribute, false),
+                ("values", DefinitionKindName::Attribute, false),
+                ("publication_count", DefinitionKindName::Attribute, false),
+                ("visible", DefinitionKindName::Attribute, true),
+                ("Point", DefinitionKindName::Class, true),
+                ("Packed", DefinitionKindName::Class, true),
+            ]
+        );
+    }
+
+    /// A trailing comment is not part of a name, and a `#` in a string is kept.
+    #[test]
+    fn trailing_comments_are_removed() {
+        let file = scan_cython(concat!(
+            "cimport numpy as np  # noqa\n",
+            "from libc.stdlib cimport malloc  # allocation\n",
+            "from libc.stdlib cimport (\n",
+            "    free,  # release\n",
+            "    calloc,\n",
+            ")\n",
+            "cdef int limit = 3  # maximum\n",
+        ));
+        assert_eq!(file.imports[0].alias.as_deref(), Some("np"));
+        assert_eq!(
+            file.imports[1].names,
+            [("malloc".to_owned(), "malloc".to_owned())]
+        );
+        assert_eq!(
+            file.imports[2].names,
+            [
+                ("free".to_owned(), "free".to_owned()),
+                ("calloc".to_owned(), "calloc".to_owned())
+            ]
+        );
+        assert_eq!(file.definitions[0].name, "limit");
+        assert_eq!(strip_comment("a = \"#\"  # c"), "a = \"#\"  ");
+    }
+
+    /// A docstring can follow blank lines and comments, and text in a triple-quoted
+    /// string is not scanned, even at the first column.
+    #[test]
+    fn docstrings_and_strings_are_found_by_state() {
+        let file = scan_cython(concat!(
+            "cdef class A:\n",
+            "\n",
+            "    # A note.\n",
+            "    \"\"\"Documented.\"\"\"\n",
+            "MIXED = \"\"\"a '''b\"\"\"\n",
+            "TEXT = \"\"\"\n",
+            "cdef int hidden\n",
+            "cimport hidden_module\n",
+            "\"\"\"\n",
+            "cdef int shown\n",
+        ));
+        assert_eq!(file.definitions.len(), 2, "{file:?}");
+        assert_eq!(
+            file.definitions[0].docstring.as_deref(),
+            Some("Documented.")
+        );
+        assert_eq!(file.definitions[1].name, "shown");
+        assert!(file.imports.is_empty());
     }
 
     /// Indented lines and Python statements are not Cython declarations.
