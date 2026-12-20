@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>presmod viewer local test</title>
+</head>
+<body>
+<header>
+  <button id="load-demo" type="button">Load demo project</button>
+  <select id="module-select"></select>
+  <span id="status" role="status"></span>
+</header>
+<main id="poster-container"></main>
+<script type="module">
+// Loads the WASM build with a demo project in memory, without any network access.
+// Serve this directory with a static server, for example
+// `python3 -m http.server` in `web/`, and open `http://localhost:8000/local-test.html`.
+import init, { WasmProject } from './pkg/presmod_wasm.js';
+
+const DEMO_FILES = [
+  ['pyproject.toml', '[project]\nname = "demo"\n'],
+  ['src/demo/__init__.py', '"""Turns text into tokens."""\n\n__all__ = ["tokenize"]\n'],
+  ['src/demo/tokens.py', '"""Splits text into tokens."""\n\n__all__ = ["tokenize"]\n\n\ndef tokenize(text: str) -> list[str]:\n    """Split `text` at whitespace."""\n    return text.split()\n'],
+  ['tests/test_tokens.py', '"""Demonstrations for `tokenize`."""\n\nfrom demo.tokens import tokenize\n\n\ndef test_words():\n    """Words become tokens."""\n    assert tokenize("a b") == ["a", "b"]\n'],
+];
+
+const status = document.getElementById('status');
+const container = document.getElementById('poster-container');
+const moduleSelect = document.getElementById('module-select');
+let project = null;
+
+function injectPage(html) {
+  const page = new DOMParser().parseFromString(html, 'text/html');
+  document.title = page.title;
+  for (const style of page.querySelectorAll('style')) document.head.append(style);
+  container.replaceChildren(...page.body.childNodes);
+  for (const script of page.querySelectorAll('script')) {
+    const copy = document.createElement('script');
+    copy.textContent = script.textContent.replaceAll("new EventSource('/events')", '({ addEventListener() {} })');
+    document.body.append(copy);
+  }
+}
+
+async function render(target) {
+  const html = project.render_page(target, 'auto');
+  injectPage(html);
+  status.textContent = target;
+}
+
+document.getElementById('load-demo').addEventListener('click', async () => {
+  status.textContent = 'Loading WASM…';
+  await init();
+  project = new WasmProject(JSON.stringify(DEMO_FILES));
+  moduleSelect.replaceChildren(...JSON.parse(project.module_list()).map((module) => {
+    const option = document.createElement('option');
+    option.value = module.module_path;
+    option.textContent = module.module_path;
+    return option;
+  }));
+  await render(moduleSelect.value);
+});
+
+moduleSelect.addEventListener('change', () => render(moduleSelect.value));
+</script>
+</body>
+</html>
