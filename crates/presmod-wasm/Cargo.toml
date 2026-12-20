@@ -1,0 +1,22 @@
+[package]
+name = "presmod-wasm"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.97"
+description = "WebAssembly bindings for the presmod poster viewer"
+license-file = "../../LICENSE.md"
+repository = "https://github.com/nardi/presmod"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# `wasm-opt` is off because the release profile strips the `target_features` section that
+# it reads. The wasm file is optimized by the linker settings instead.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[dependencies]
+presmod = { path = "../presmod", default-features = false }
+wasm-bindgen = "0.2.130"
+serde_json = "1.0.157"

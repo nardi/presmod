@@ -89,7 +89,7 @@ pub(crate) fn create_poster_markdown(
 }
 
 /// Creates the poster for a parsed module and writes it in the form for `kind`.
-pub(crate) fn write_poster_output(
+pub fn write_poster_output(
     project: &Project,
     module: ModuleId,
     kind: RenderedKind,
