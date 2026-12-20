@@ -14,7 +14,7 @@ new EventSource('/events').addEventListener('message', () => location.reload());
 
 // The report button opens a dialog that posts to /report and downloads the archive.
 const reportButton = document.querySelector('.report-button');
-const reportDialog = document.querySelector('report-dialog');
+const reportDialog = document.querySelector('dialog.report-dialog');
 if (reportButton && reportDialog) {
     const form = reportDialog.querySelector('form');
     reportButton.addEventListener('click', () => reportDialog.showModal());
@@ -22,6 +22,9 @@ if (reportButton && reportDialog) {
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
         const data = new FormData(form);
+        // An unchecked checkbox sends no field, and the server turns anonymization on
+        // when the field is missing, so the state is sent explicitly.
+        data.set('anonymize', form.elements.anonymize.checked ? 'on' : 'off');
         data.set('target', location.pathname);
         const response = await fetch('/report', { method: 'POST', body: data });
         if (!response.ok) {

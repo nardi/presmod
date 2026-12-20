@@ -298,8 +298,8 @@ blockquote.markdown-alert-note { border-left-color: var(--note); }
 }
 .report-button:hover .report-label, .report-button:focus-visible .report-label { opacity: 1; }
 
-report-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
-report-dialog {
+dialog.report-dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+dialog.report-dialog {
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--background);
@@ -308,8 +308,8 @@ report-dialog {
     width: calc(100vw - 48px);
     padding: 16px;
 }
-report-dialog h2 { margin: 0 0 8px 0; font-size: 16px; }
-report-dialog textarea {
+dialog.report-dialog h2 { margin: 0 0 8px 0; font-size: 16px; }
+dialog.report-dialog textarea {
     width: 100%;
     min-height: 90px;
     box-sizing: border-box;
@@ -319,5 +319,5 @@ report-dialog textarea {
     border-radius: 4px;
     padding: 6px;
 }
-report-dialog .report-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
-report-dialog .report-note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+dialog.report-dialog .report-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+dialog.report-dialog .report-note { color: var(--muted); font-size: 12px; margin-top: 8px; }

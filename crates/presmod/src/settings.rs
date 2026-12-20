@@ -266,14 +266,39 @@ pub fn read_lint_table(language: Language, text: &str) -> Option<toml::Value> {
     read_presmod_value(language, &table)?.get("lint").cloned()
 }
 
+/// Returns the keys that lead to the `presmod` settings in a parsed project file. For
+/// Rust, the settings are in `package.metadata` or in `workspace.metadata`.
+pub(crate) fn presmod_settings_path(
+    language: Language,
+    table: &toml::Table,
+) -> Option<&'static [&'static str]> {
+    match language {
+        Language::Python => Some(&["tool", "presmod"]),
+        Language::Rust => {
+            let has_settings = |section: &str| {
+                table
+                    .get(section)
+                    .and_then(|value| value.get("metadata"))
+                    .and_then(|value| value.get("presmod"))
+                    .is_some()
+            };
+            if has_settings("package") {
+                Some(&["package", "metadata", "presmod"])
+            } else if has_settings("workspace") {
+                Some(&["workspace", "metadata", "presmod"])
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Returns the table with the `presmod` settings in a parsed project file.
 fn read_presmod_value(language: Language, table: &toml::Table) -> Option<&toml::Value> {
-    match language {
-        Language::Python => table.get("tool")?.get("presmod"),
-        Language::Rust => ["package", "workspace"]
-            .iter()
-            .find_map(|section| table.get(*section)?.get("metadata")?.get("presmod")),
-    }
+    let path = presmod_settings_path(language, table)?;
+    let (first, rest) = path.split_first()?;
+    rest.iter()
+        .try_fold(table.get(*first)?, |value, key| value.get(*key))
 }
 
 /// Returns the first directory from `start` upward that contains a project file, with
@@ -518,7 +543,8 @@ mod tests {
     use super::{
         LintScope, LintSettings, RuleLevels, Settings, SettingsError, find_project,
         find_project_languages, find_project_root, load_language_settings, load_settings,
-        parse_language_settings, parse_settings, read_lint_table, read_project_file,
+        parse_language_settings, parse_settings, presmod_settings_path, read_lint_table,
+        read_project_file,
     };
     use crate::language::Language;
     use crate::rules::Rule;
@@ -529,6 +555,27 @@ mod tests {
 
     fn settings_from(text: &str) -> Result<Settings, SettingsError> {
         parse_settings(PathBuf::from("/project"), text)
+    }
+
+    /// `presmod_settings_path` gives the keys of the settings table for each language, and for Rust it prefers `package.metadata`, then `workspace.metadata`.
+    #[test]
+    fn the_settings_path_depends_on_the_language() {
+        let empty = toml::Table::new();
+        assert_eq!(
+            presmod_settings_path(Language::Python, &empty),
+            Some(&["tool", "presmod"][..])
+        );
+        let package: toml::Table = "[package.metadata.presmod]\n".parse().unwrap();
+        assert_eq!(
+            presmod_settings_path(Language::Rust, &package),
+            Some(&["package", "metadata", "presmod"][..])
+        );
+        let workspace: toml::Table = "[workspace.metadata.presmod]\n".parse().unwrap();
+        assert_eq!(
+            presmod_settings_path(Language::Rust, &workspace),
+            Some(&["workspace", "metadata", "presmod"][..])
+        );
+        assert_eq!(presmod_settings_path(Language::Rust, &empty), None);
     }
 
     /// Settings without a `tool.presmod` table use the default values.

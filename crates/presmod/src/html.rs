@@ -696,7 +696,7 @@ pub fn write_page_end<W: Write>(output: &mut W) -> fmt::Result {
 /// icon that expands to its label on hover.
 const REPORT_BUTTON: &str = "<button class=\"report-button\" title=\"Report a problem\">\
      <span aria-hidden=\"true\">⚑</span><span class=\"report-label\">Report a problem</span>\
-     </button>\n<report-dialog><form method=\"dialog\">\
+     </button>\n<dialog class=\"report-dialog\"><form method=\"dialog\">\
      <h2>Report a problem</h2>\
      <p><label>Describe the problem:<br>\
      <textarea name=\"message\" placeholder=\"What did you expect, and what happened?\"></textarea></label></p>\
@@ -709,7 +709,7 @@ const REPORT_BUTTON: &str = "<button class=\"report-button\" title=\"Report a pr
      <div class=\"report-actions\">\
      <button type=\"submit\" class=\"report-download\">Download report</button>\
      <button type=\"button\" class=\"report-cancel\">Cancel</button>\
-     </div></form></report-dialog>\n";
+     </div></form></dialog>\n";
 
 /// Writes the HTML page for a poster, with the navigation column, the stylesheet and the
 /// scripts.

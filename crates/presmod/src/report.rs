@@ -23,6 +23,7 @@ use crate::commands::{CheckOptions, ViolationFormat, check_loaded_projects};
 use crate::language::Language;
 use crate::layout::relative_project_path;
 use crate::project_loading::{LoadOptions, LoadedProject, load_projects};
+use crate::settings::presmod_settings_path;
 use crate::terminal::{Spinner, StatusWriter};
 
 /// A file that the user attaches to the report, such as a screenshot.
@@ -123,20 +124,30 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
                 continue;
             }
             let full_path = project_root.join(&file.path);
-            if let Some(bytes) = read_included_file(&full_path, &file.path, &mut excluded) {
-                let text = String::from_utf8(bytes.clone()).unwrap_or_default();
-                let content = if options.anonymize {
-                    anonymizer.source(language, &file.path, &text).into_bytes()
-                } else {
-                    bytes
-                };
-                let archive_path = if options.anonymize {
-                    format!("input/{}", anonymizer.archive_path(&file.path))
-                } else {
-                    format!("input/{}", file.path)
-                };
-                included.push((archive_path, content));
-            }
+            // The archive path is registered before the file is read, so that the
+            // excluded files and the captured output do not contain the real path.
+            let display_path = if options.anonymize {
+                anonymizer.archive_path(&file.path)
+            } else {
+                file.path.clone()
+            };
+            let Some(bytes) = read_included_file(&full_path, &display_path, &mut excluded) else {
+                continue;
+            };
+            let content = if options.anonymize {
+                // The bytes are valid UTF-8, because `read_included_file` checks them.
+                let text = String::from_utf8_lossy(&bytes);
+                match anonymizer.source(language, &file.path, &text) {
+                    Some(anonymized) => anonymized.into_bytes(),
+                    None => {
+                        excluded.push(format!("{display_path} (cannot be anonymized)"));
+                        continue;
+                    }
+                }
+            } else {
+                bytes
+            };
+            included.push((format!("input/{display_path}"), content));
         }
     }
 
@@ -148,9 +159,9 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
             continue;
         }
         let text = fs::read_to_string(&path).map_err(CommandError::UnreadableInput)?;
-        // Only the presmod settings are relevant to a problem report; the rest of the
+        // Only the presmod settings are relevant to a problem report. The rest of the
         // project file can contain private data, such as package names or dependencies.
-        let Some(settings) = presmod_settings_table(&text) else {
+        let Some(settings) = presmod_settings_table(language, &text) else {
             continue;
         };
         let text = settings.replace(
@@ -162,10 +173,10 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
         } else {
             text
         };
-        configs.push(("config/presmod.toml".to_owned(), text.into_bytes()));
+        configs.push((format!("config/{name}"), text.into_bytes()));
     }
 
-    let command = reproduce_command(options.paths);
+    let command = reproduce_command(options.paths, options.anonymize);
     let mut violations = capture_violations(options, &mut loaded_projects);
     if options.anonymize {
         for (_, bytes) in &mut violations {
@@ -175,13 +186,11 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
     }
 
     let mut attachments: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut attachment_names = Vec::new();
+    let mut attachment_names: Vec<String> = Vec::new();
     for attachment in options.attachments {
-        attachment_names.push(attachment.name.clone());
-        attachments.push((
-            format!("attachments/{}", attachment.name),
-            attachment.bytes.clone(),
-        ));
+        let name = unique_attachment_name(&attachment.name, &attachment_names);
+        attachments.push((format!("attachments/{name}"), attachment.bytes.clone()));
+        attachment_names.push(name);
     }
 
     let readme = format!(
@@ -330,26 +339,53 @@ fn select_relative_paths(
     Ok(selected)
 }
 
-/// Returns the command that reproduces the report.
-fn reproduce_command(paths: &[PathBuf]) -> String {
+/// Returns a file name for an attachment that is safe in a zip entry name and different
+/// from the names in `taken`. Only the last segment of `name` is kept, so that the name
+/// cannot leave the `attachments/` directory.
+fn unique_attachment_name(name: &str, taken: &[String]) -> String {
+    let last_segment = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    let base = match last_segment {
+        "" | "." | ".." => "attachment",
+        segment => segment,
+    };
+    let mut candidate = base.to_owned();
+    let mut number = 1;
+    while taken.contains(&candidate) {
+        number += 1;
+        candidate = format!("{number}-{base}");
+    }
+    candidate
+}
+
+/// Returns the command that reproduces the report. An anonymized report does not list the
+/// paths, because they are the original paths. The archive contains only the selected
+/// files, so the command without paths checks the same files.
+pub(crate) fn reproduce_command(paths: &[PathBuf], anonymize: bool) -> String {
     let mut command = "presmod check".to_owned();
-    for path in paths {
+    for path in paths.iter().filter(|_| !anonymize) {
         command.push(' ');
         command.push_str(&path.to_string_lossy());
     }
     command
 }
 
-/// Returns the `[tool.presmod]` table of a project file, or `None` when the file has no
-/// presmod settings.
-fn presmod_settings_table(text: &str) -> Option<String> {
+/// Returns a project file that contains only the presmod settings of `text`, or `None`
+/// when the file has no presmod settings.
+fn presmod_settings_table(language: Language, text: &str) -> Option<String> {
     let document: toml::Table = text.parse().ok()?;
-    let settings = document.get("tool")?.get("presmod")?.as_table()?;
-    let mut tool = toml::map::Map::new();
-    tool.insert("presmod".to_owned(), toml::Value::Table(settings.clone()));
-    let mut table = toml::map::Map::new();
-    table.insert("tool".to_owned(), toml::Value::Table(tool));
-    toml::to_string(&toml::Value::Table(table)).ok()
+    let path = presmod_settings_path(language, &document)?;
+    let mut value = path
+        .iter()
+        .try_fold(&toml::Value::Table(document.clone()), |value, key| {
+            value.get(*key)
+        })?
+        .clone();
+    for key in path.iter().rev() {
+        let mut table = toml::map::Map::new();
+        table.insert((*key).to_owned(), value);
+        value = toml::Value::Table(table);
+    }
+    toml::to_string(&value).ok()
 }
 
 /// Runs `presmod check` on the selected paths of the loaded projects and returns the
@@ -431,9 +467,11 @@ fn write_archive(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), Command
 
 #[cfg(test)]
 mod tests {
+    //! Shows how the report archive is assembled.
     use super::{
-        ReportAttachment, ReportOptions, anonymize_config_comments, build_report, exclusion_reason,
-        read_included_file, read_report_file, write_archive_to,
+        AssembledReport, ReportAttachment, ReportOptions, ReportSummary, anonymize_config_comments,
+        assemble_report, build_report, exclusion_reason, read_included_file, read_report_file,
+        reproduce_command, write_archive_to,
     };
     use crate::anonymize::Anonymizer;
     use crate::command_error::CommandError;
@@ -446,6 +484,14 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
     use tempfile::TempDir;
+
+    /// The reproduce command lists the paths, except in an anonymized report.
+    #[test]
+    fn the_reproduce_command_lists_paths_unless_anonymized() {
+        let paths = [PathBuf::from("src"), PathBuf::from("lib")];
+        assert_eq!(reproduce_command(&paths, false), "presmod check src lib");
+        assert_eq!(reproduce_command(&paths, true), "presmod check");
+    }
 
     const DEMO: &[(&str, &str)] = &[
         (
@@ -471,6 +517,7 @@ mod tests {
         fs::write(root.join("logo.png"), [0u8, 159, 146, 150, 0, 0]).unwrap();
     }
 
+    /// Report archive contains only relevant files.
     #[test]
     fn report_archive_contains_only_relevant_files() {
         let directory = TempDir::new().unwrap();
@@ -511,7 +558,7 @@ mod tests {
             std::io::Read::read_to_string(&mut file, &mut text).unwrap();
             text
         };
-        let config = read(&mut archive, "config/presmod.toml");
+        let config = read(&mut archive, "config/pyproject.toml");
         assert!(config.contains("[tool.presmod]"), "{config}");
         assert!(!config.contains("[project]"), "{config}");
         assert!(!config.contains("demo-secret-name"), "{config}");
@@ -529,12 +576,133 @@ mod tests {
         assert!(names.iter().any(|name| name == "manifest.json"));
     }
 
+    /// Returns the text of the entry `name` in an assembled report.
+    fn entry_text(report: &AssembledReport, name: &str) -> String {
+        let (_, bytes) = report
+            .files
+            .iter()
+            .find(|(path, _)| path == name)
+            .unwrap_or_else(|| panic!("no entry {name} in {:?}", report.excluded));
+        String::from_utf8(bytes.clone()).unwrap()
+    }
+
+    /// An anonymized report contains no part of the real paths, in file names, in the
+    /// command, in the manifest, in the exclusion reasons and in the captured output.
+    #[test]
+    fn an_anonymized_report_hides_the_real_paths() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        fs::create_dir_all(root.join("src/acme_billing")).unwrap();
+        fs::write(
+            root.join("src/acme_billing/secret_ledger.py"),
+            "def secret_ledger():\n    pass\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/acme_billing/secret_blob.py"), [0u8, 1, 2]).unwrap();
+        let report = assemble_report(&ReportOptions {
+            current_directory: root,
+            paths: &[PathBuf::from("src/acme_billing")],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        for (name, bytes) in &report.files {
+            let text = String::from_utf8_lossy(bytes);
+            for secret in ["acme_billing", "secret_ledger", "secret_blob"] {
+                assert!(!name.contains(secret), "{name}");
+                assert!(!text.contains(secret), "{name}: {text}");
+            }
+        }
+        assert_eq!(entry_text(&report, "command.txt"), "presmod check\n");
+        assert_eq!(report.excluded.len(), 1, "{:?}", report.excluded);
+        assert!(report.excluded[0].ends_with("(binary)"));
+    }
+
+    /// An attachment name keeps only its last path segment, and equal names get a prefix.
+    #[test]
+    fn attachment_names_stay_in_the_attachments_directory() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        write_project(root);
+        let names = ["../../escape.txt", "a\\b\\escape.txt", "..", "escape.txt"];
+        let attachments: Vec<ReportAttachment> = names
+            .iter()
+            .map(|name| ReportAttachment {
+                name: (*name).to_owned(),
+                bytes: b"x".to_vec(),
+            })
+            .collect();
+        let report = assemble_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &attachments,
+            anonymize: false,
+            output: None,
+        })
+        .unwrap();
+        assert_eq!(
+            report.attachments,
+            ["escape.txt", "2-escape.txt", "attachment", "3-escape.txt"]
+        );
+        let mut seen = std::collections::HashSet::new();
+        for (name, _) in &report.files {
+            assert!(seen.insert(name.clone()), "duplicate entry {name}");
+        }
+    }
+
+    /// The settings of a Rust project are in the report, and a Rust file that does not
+    /// parse is left out of an anonymized report.
+    #[test]
+    fn rust_settings_are_reported_and_invalid_rust_is_excluded() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"secret-crate\"\nversion = \"0.1.0\"\n\n[package.metadata.presmod]\ntest-root = \"tests\"\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "//! Library.\n").unwrap();
+        fs::write(root.join("src/broken.rs"), "fn secret( {\n").unwrap();
+        let report = assemble_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let config = entry_text(&report, "config/Cargo.toml");
+        assert!(config.contains("test-root"), "{config}");
+        assert!(!config.contains("secret-crate"), "{config}");
+        assert!(
+            report
+                .excluded
+                .iter()
+                .any(|entry| entry.ends_with("(cannot be anonymized)")),
+            "{:?}",
+            report.excluded
+        );
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains("secret")),
+        );
+    }
+
+    /// A dry run writes nothing and returns a `ReportSummary` without an archive path.
     #[test]
     fn dry_run_writes_nothing() {
         let directory = TempDir::new().unwrap();
         let root = directory.path();
         write_project(root);
-        let summary = build_report(&ReportOptions {
+        let summary: ReportSummary = build_report(&ReportOptions {
             current_directory: root,
             paths: &[],
             message: "",
@@ -787,6 +955,7 @@ mod tests {
         String::from_utf8(output.into_inner()).unwrap()
     }
 
+    /// Anonymized report keeps the violation outcome.
     #[test]
     fn anonymized_report_keeps_the_violation_outcome() {
         let directory = TempDir::new().unwrap();
@@ -796,7 +965,7 @@ mod tests {
         let mut anonymizer = Anonymizer::new();
         for path in ["src/demo/tokens.py", "src/demo/__init__.py"] {
             let source = fs::read_to_string(root.join(path)).unwrap();
-            let anonymized = anonymizer.source(Language::Python, path, &source);
+            let anonymized = anonymizer.source(Language::Python, path, &source).unwrap();
             assert!(!anonymized.contains("tokenize"), "{path}: {anonymized}");
             fs::write(root.join(path), &anonymized).unwrap();
         }
