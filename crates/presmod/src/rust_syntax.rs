@@ -220,21 +220,26 @@ impl<'ast> Visit<'ast> for DocumentationCollector {
 }
 
 /// Removes the leading whitespace that all non-blank lines share.
+///
+/// The width is a number of characters, so that a line with a multi-byte whitespace
+/// character, such as a no-break space, is never cut inside a character.
 fn remove_common_indentation(lines: &[String]) -> String {
     let width = lines
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
+        .map(|line| {
+            line.chars()
+                .take_while(|character| character.is_whitespace())
+                .count()
+        })
         .min()
         .unwrap_or(0);
     let cleaned: Vec<&str> = lines
         .iter()
         .map(|line| {
-            if line.len() >= width {
-                &line[width..]
-            } else {
-                ""
-            }
+            line.char_indices()
+                .nth(width)
+                .map_or("", |(index, _)| &line[index..])
         })
         .collect();
     cleaned.join("\n").trim().to_owned()
@@ -457,6 +462,13 @@ mod tests {
             }
         );
         assert!(syntax.find_document(2).is_none());
+    }
+
+    /// A no-break space in the indentation of a documentation line does not cause a panic.
+    #[test]
+    fn a_multi_byte_indentation_is_removed_by_characters() {
+        let syntax = parse("/// \u{a0}\u{a0}Wide.\n/// \u{a0}\u{a0}Wide.\nfn f() {}\n");
+        assert_eq!(syntax.find_document(1).unwrap().text, "Wide.\nWide.");
     }
 
     /// A documentation attribute whose value is a macro call creates no document.
