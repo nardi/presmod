@@ -23,7 +23,7 @@ use crate::commands::{CheckOptions, ViolationFormat, check_loaded_projects};
 use crate::language::Language;
 use crate::layout::relative_project_path;
 use crate::project_loading::{LoadOptions, LoadedProject, load_projects};
-use crate::settings::presmod_settings_path;
+use crate::settings::{presmod_settings_path, read_project_file};
 use crate::terminal::{Spinner, StatusWriter};
 
 /// A file that the user attaches to the report, such as a screenshot.
@@ -158,7 +158,7 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
         if !path.is_file() {
             continue;
         }
-        let text = fs::read_to_string(&path).map_err(CommandError::UnreadableInput)?;
+        let text = read_project_file(&project_root, language)?;
         // Only the presmod settings are relevant to a problem report. The rest of the
         // project file can contain private data, such as package names or dependencies.
         let Some(settings) = presmod_settings_table(language, &text) else {

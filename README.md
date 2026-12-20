@@ -754,7 +754,9 @@ Settings are defined in a `presmod` table in a TOML configuration file. There is
 | Python | `pyproject.toml` | `[tool.presmod]` |
 | Rust | `Cargo.toml` | `[package.metadata.presmod]` or `[workspace.metadata.presmod]` |
 
-`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files.
+Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]` or `[rust]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
+
+`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files.
 
 The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
 

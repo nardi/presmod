@@ -35,7 +35,7 @@ use crate::diff::RevisionOptions;
 use crate::diff_pages::{find_first_page_path, write_diff_page};
 use crate::git::RevisionRange;
 use crate::html::{PageTheme, write_error_page_html};
-use crate::language::Language;
+use crate::language::{Language, SETTINGS_FILE_NAME};
 use crate::poster_output::render_poster;
 use crate::project::ProjectError;
 use crate::project_loading::{LoadOptions, load_project};
@@ -344,7 +344,7 @@ pub(crate) fn is_project_change(
                 .contains(&extension.to_str().unwrap_or_default())
         }) || path
             .file_name()
-            .is_some_and(|name| name == language.project_file_name());
+            .is_some_and(|name| name == language.project_file_name() || name == SETTINGS_FILE_NAME);
         is_input && !path.starts_with(cache_directory)
     })
 }
@@ -840,6 +840,11 @@ mod tests {
         ));
         assert!(!is_project_change(
             &event(modify, "/project/src/a.py"),
+            Language::Rust,
+            cache_directory
+        ));
+        assert!(is_project_change(
+            &event(modify, "/project/presmod.toml"),
             Language::Rust,
             cache_directory
         ));

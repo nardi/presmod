@@ -47,7 +47,8 @@ impl Language {
             .find(|language| language.identifier() == identifier)
     }
 
-    /// Returns the name of the project file that contains the settings.
+    /// Returns the name of the project file that contains the settings. `presmod.toml` can
+    /// contain them as well, as `merge_settings_file` describes.
     pub const fn project_file_name(self) -> &'static str {
         match self {
             Language::Python => "pyproject.toml",
@@ -206,6 +207,9 @@ pub enum LanguageError {
     Multiple,
 }
 
+/// The name of the optional settings file that can contain the settings of any language.
+pub const SETTINGS_FILE_NAME: &str = "presmod.toml";
+
 /// Returns whether a project file contains the table with the `presmod` settings.
 fn has_settings_table(language: Language, text: &str) -> bool {
     let Ok(table) = text.parse::<toml::Table>() else {
@@ -226,35 +230,43 @@ fn has_settings_table(language: Language, text: &str) -> bool {
     }
 }
 
+/// Returns whether the text of the settings file contains the table of `language`, which
+/// is named with the identifier of the language. The file name is `SETTINGS_FILE_NAME`.
+pub fn has_settings_file_table(language: Language, text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .is_ok_and(|table| table.contains_key(language.identifier()))
+}
+
 /// Returns the languages of a project that has the project files `project_files`, given
 /// as pairs of a language and the text of its project file, in the order of
 /// `Language::ALL`. The list is empty if there is no project file.
 ///
-/// When there is more than one project file, the languages whose project file has a
-/// `presmod` settings table are the result. This lets a Rust project that a build tool
-/// packages for Python have a `pyproject.toml` without settings. When no project file has
-/// the table, the languages are ambiguous.
+/// A language is selected when its project file has a `presmod` settings table, or when
+/// `presmod_file`, the text of the settings file, has the table of the language. A lone
+/// project file selects its language without a table. When there is more than one project
+/// file, only the languages with a table are the result. This lets a Rust project that a
+/// build tool packages for Python have a `pyproject.toml` without settings. When no
+/// language has a table, the languages are ambiguous.
 pub fn choose_languages(
     project_files: &[(Language, &str)],
+    presmod_file: Option<&str>,
 ) -> Result<Vec<Language>, LanguageError> {
-    if project_files.len() < 2 {
-        return Ok(project_files
-            .iter()
-            .map(|(language, _)| *language)
-            .collect());
-    }
-    let with_table: Vec<Language> = Language::ALL
+    let has_table = |language: Language| {
+        presmod_file.is_some_and(|text| has_settings_file_table(language, text))
+            || project_files.iter().any(|(candidate, text)| {
+                *candidate == language && has_settings_table(language, text)
+            })
+    };
+    let selected: Vec<Language> = Language::ALL
         .into_iter()
         .filter(|language| {
-            project_files.iter().any(|(candidate, text)| {
-                candidate == language && has_settings_table(*language, text)
-            })
+            has_table(*language) || (project_files.len() == 1 && project_files[0].0 == *language)
         })
         .collect();
-    if with_table.is_empty() {
+    if selected.is_empty() && project_files.len() > 1 {
         Err(LanguageError::Ambiguous)
     } else {
-        Ok(with_table)
+        Ok(selected)
     }
 }
 
@@ -273,7 +285,8 @@ pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError
         .iter()
         .map(|(language, text)| (*language, text.as_str()))
         .collect();
-    choose_languages(&project_files)
+    let presmod_file = std::fs::read_to_string(directory.join(SETTINGS_FILE_NAME)).ok();
+    choose_languages(&project_files, presmod_file.as_deref())
 }
 
 /// Returns the language of the project in `directory`, or `None` if the directory has no
@@ -292,7 +305,10 @@ pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageErr
 #[cfg(test)]
 mod tests {
     //! Shows how the project language is detected and how each language formats its names.
-    use super::{Language, LanguageError, choose_languages, detect_language, detect_languages};
+    use super::{
+        Language, LanguageError, SETTINGS_FILE_NAME, choose_languages, detect_language,
+        detect_languages, has_settings_file_table,
+    };
     use std::borrow::Cow;
 
     /// Writes the project files in a new directory and returns the detected language.
@@ -345,9 +361,47 @@ mod tests {
     fn project_file_texts_select_the_languages() {
         let table = "[workspace.metadata.presmod]\n";
         let files = [(Language::Python, ""), (Language::Rust, table)];
-        assert_eq!(choose_languages(&files), Ok(vec![Language::Rust]));
-        assert_eq!(choose_languages(&files[..1]), Ok(vec![Language::Python]));
-        assert_eq!(choose_languages(&[]), Ok(Vec::new()));
+        assert_eq!(choose_languages(&files, None), Ok(vec![Language::Rust]));
+        assert_eq!(
+            choose_languages(&files[..1], None),
+            Ok(vec![Language::Python])
+        );
+        assert_eq!(choose_languages(&[], None), Ok(Vec::new()));
+    }
+
+    /// `has_settings_file_table` is true for the table of a language, and `SETTINGS_FILE_NAME`
+    /// is the name of the file with the table.
+    #[test]
+    fn the_settings_file_has_a_table_for_each_language() {
+        assert_eq!(SETTINGS_FILE_NAME, "presmod.toml");
+        assert!(has_settings_file_table(Language::Rust, "[rust]\n"));
+        assert!(!has_settings_file_table(Language::Python, "[rust]\n"));
+        assert!(!has_settings_file_table(Language::Rust, "[rust\n"));
+    }
+
+    /// A table in `presmod.toml` selects its language, with or without a project file.
+    #[test]
+    fn a_table_in_the_settings_file_selects_a_language() {
+        let python = (Language::Python, "");
+        let rust = (Language::Rust, "");
+        let file = Some("[rust.lint]\ninclude = []\n");
+        assert_eq!(
+            choose_languages(&[python, rust], file),
+            Ok(vec![Language::Rust])
+        );
+        assert_eq!(choose_languages(&[], file), Ok(vec![Language::Rust]));
+        assert_eq!(
+            choose_languages(&[python], file),
+            Ok(vec![Language::Python, Language::Rust])
+        );
+        assert_eq!(
+            choose_languages(&[python, rust], Some("[unrelated]\n")),
+            Err(LanguageError::Ambiguous)
+        );
+        assert_eq!(
+            choose_languages(&[python, rust], Some("[rust\n")),
+            Err(LanguageError::Ambiguous)
+        );
     }
 
     /// `detect_languages` returns every language whose project file has a settings table.
