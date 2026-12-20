@@ -13,7 +13,10 @@ use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::language::{Language, LanguageError, detect_language, detect_languages};
+use crate::language::{
+    Language, LanguageError, SETTINGS_FILE_NAME, detect_language, detect_languages,
+    has_settings_file_table,
+};
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
 
@@ -102,6 +105,11 @@ pub enum SettingsError {
     Unreadable { path: PathBuf, message: String },
     /// The project file is not valid TOML, or the table has a wrong value.
     Invalid { path: PathBuf, message: String },
+    /// The project file and `presmod.toml` both contain the settings of one language.
+    DuplicateSettings {
+        language: Language,
+        project_file: PathBuf,
+    },
     /// A rule table contains a key that is not a rule code.
     UnknownRule { code: String },
     /// A glob pattern is not valid.
@@ -163,6 +171,17 @@ impl fmt::Display for SettingsError {
             Self::Invalid { path, message } => {
                 write!(formatter, "`{}` is not valid: {message}", path.display())
             }
+            Self::DuplicateSettings {
+                language,
+                project_file,
+            } => write!(
+                formatter,
+                "`{}` contains the settings for {}, and `{}` contains them as well. Keep the \
+                 settings in one of the files.",
+                project_file.display(),
+                language.name(),
+                SETTINGS_FILE_NAME
+            ),
             Self::UnknownRule { code } => {
                 write!(
                     formatter,
@@ -250,13 +269,91 @@ pub fn load_language_settings(
     parse_language_settings(language, project_root, &text)
 }
 
-/// Returns the text of the project file of `language` in `project_root`.
+/// Returns the text of the project file of `language` in `project_root`, with the table
+/// from the settings file added as `merge_settings_file` describes.
 pub fn read_project_file(project_root: &Path, language: Language) -> Result<String, SettingsError> {
     let path = project_root.join(language.project_file_name());
-    std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
+    let text = std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
         path: path.clone(),
         message: error.to_string(),
-    })
+    })?;
+    let settings_text = std::fs::read_to_string(project_root.join(SETTINGS_FILE_NAME)).ok();
+    merge_settings_file(language, project_root, &text, settings_text.as_deref())
+}
+
+/// Returns the text of a project file with the settings of `language` from the text of
+/// the settings file, or the text of the project file unchanged if the settings file is absent
+/// or has no table for the language.
+///
+/// The table `[python]` or `[rust]` in the settings file is added to the project
+/// file at the place where the language reads its settings, such as `[tool.presmod]`.
+/// Everything that reads the settings then works on one text. The function reports an
+/// error and does not merge when the project file has settings for the language as well,
+/// because the user could not see which file wins.
+pub fn merge_settings_file(
+    language: Language,
+    project_root: &Path,
+    project_text: &str,
+    settings_text: Option<&str>,
+) -> Result<String, SettingsError> {
+    let Some(settings_text) = settings_text else {
+        return Ok(project_text.to_owned());
+    };
+    let invalid = |message: String| SettingsError::Invalid {
+        path: project_root.join(SETTINGS_FILE_NAME),
+        message,
+    };
+    let settings_file: toml::Table = settings_text
+        .parse()
+        .map_err(|error: toml::de::Error| invalid(error.message().to_owned()))?;
+    if !has_settings_file_table(language, settings_text) {
+        return Ok(project_text.to_owned());
+    }
+    // An invalid project file is reported when its text is parsed.
+    let Ok(mut project) = project_text.parse::<toml::Table>() else {
+        return Ok(project_text.to_owned());
+    };
+    if read_presmod_value(language, &project).is_some() {
+        return Err(SettingsError::DuplicateSettings {
+            language,
+            project_file: project_root.join(language.project_file_name()),
+        });
+    }
+    let value = settings_file[language.identifier()].clone();
+    if !value.is_table() {
+        return Err(invalid(format!(
+            "`[{}]` is not a table.",
+            language.identifier()
+        )));
+    }
+    let path = created_settings_path(language, &project);
+    let (last, parents) = path.split_last().expect("The path has keys.");
+    let mut table = &mut project;
+    for key in parents {
+        table = table
+            .entry(*key)
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| SettingsError::Invalid {
+                path: project_root.join(language.project_file_name()),
+                message: format!("`{key}` is not a table."),
+            })?;
+    }
+    table.insert((*last).to_owned(), value);
+    // A table of TOML values always serializes, because the values came from parsed text.
+    Ok(toml::to_string(&project).expect("A parsed TOML table serializes."))
+}
+
+/// Returns the keys at which `merge_settings_file` adds the settings. For Rust, the keys
+/// lead to `workspace.metadata` when the file has a workspace and no package.
+fn created_settings_path(language: Language, table: &toml::Table) -> &'static [&'static str] {
+    match language {
+        Language::Python => &["tool", "presmod"],
+        Language::Rust if !table.contains_key("package") && table.contains_key("workspace") => {
+            &["workspace", "metadata", "presmod"]
+        }
+        Language::Rust => &["package", "metadata", "presmod"],
+    }
 }
 
 /// Returns the `lint` table in the text of a project file, or `None` if the text has no
@@ -344,7 +441,9 @@ pub fn find_project_languages(
     let mut directory = Some(start);
     while let Some(candidate) = directory {
         if let Some(language) = requested {
-            if candidate.join(language.project_file_name()).is_file() {
+            let has_settings_file = std::fs::read_to_string(candidate.join(SETTINGS_FILE_NAME))
+                .is_ok_and(|text| has_settings_file_table(language, &text));
+            if candidate.join(language.project_file_name()).is_file() || has_settings_file {
                 return Ok((candidate.to_path_buf(), vec![language]));
             }
         } else {
@@ -543,8 +642,8 @@ mod tests {
     use super::{
         LintScope, LintSettings, RuleLevels, Settings, SettingsError, find_project,
         find_project_languages, find_project_root, load_language_settings, load_settings,
-        parse_language_settings, parse_settings, presmod_settings_path, read_lint_table,
-        read_project_file,
+        merge_settings_file, parse_language_settings, parse_settings, presmod_settings_path,
+        read_lint_table, read_project_file,
     };
     use crate::language::Language;
     use crate::rules::Rule;
@@ -917,5 +1016,126 @@ PMC001 = "off"
         assert!(read_lint_table(Language::Python, "[project]\nname = \"demo\"\n").is_none());
         assert!(read_lint_table(Language::Python, "[tool.presmod").is_none());
         assert!(read_lint_table(Language::Rust, python).is_none());
+    }
+
+    /// A table in `presmod.toml` becomes the settings table of the language in the project file.
+    #[test]
+    fn the_settings_file_adds_the_table_of_its_language() {
+        let root = Path::new("/project");
+        let merge = |language, project: &str, file: &str| {
+            merge_settings_file(language, root, project, Some(file))
+        };
+        let python = merge(
+            Language::Python,
+            "[project]\nname = \"demo\"\n",
+            "[python]\npackage = \"demo\"\n[python.lint]\nexclude = [\"x/**\"]\n",
+        )
+        .unwrap();
+        let settings = parse_language_settings(Language::Python, root.into(), &python).unwrap();
+        assert_eq!(settings.package.as_deref(), Some("demo"));
+        assert_eq!(settings.project_name.as_deref(), Some("demo"));
+        assert!(!settings.lint.scope.contains("x/a.py"));
+        let rust = merge(
+            Language::Rust,
+            "[package]\nname = \"demo\"\n",
+            "[rust]\npackage = \"demo\"\n",
+        )
+        .unwrap();
+        assert!(rust.contains("[package.metadata.presmod]"), "{rust}");
+        let workspace = merge(
+            Language::Rust,
+            "[workspace]\nmembers = []\n",
+            "[rust]\npackage = \"demo\"\n",
+        )
+        .unwrap();
+        assert!(
+            workspace.contains("[workspace.metadata.presmod]"),
+            "{workspace}"
+        );
+    }
+
+    /// The project file stays unchanged when `presmod.toml` is absent or has no table for the language.
+    #[test]
+    fn the_settings_file_without_a_table_changes_nothing() {
+        let root = Path::new("/project");
+        let text = "[project]\nname = \"demo\"\n";
+        for file in [None, Some("[rust]\n")] {
+            assert_eq!(
+                merge_settings_file(Language::Python, root, text, file).unwrap(),
+                text
+            );
+        }
+        // The error of an invalid project file comes from the parser of the settings.
+        assert_eq!(
+            merge_settings_file(Language::Python, root, "[project", Some("[python]\n")).unwrap(),
+            "[project"
+        );
+    }
+
+    /// Settings for one language in both files are an error that names both files, and an invalid settings file is an error.
+    #[test]
+    fn two_places_for_the_settings_of_a_language_are_an_error() {
+        let root = Path::new("/project");
+        let error = merge_settings_file(
+            Language::Python,
+            root,
+            "[tool.presmod]\n",
+            Some("[python]\n"),
+        )
+        .unwrap_err();
+        // The path separator depends on the platform, so the expected message joins the path.
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`{}` contains the settings for Python, and `presmod.toml` contains them as \
+                 well. Keep the settings in one of the files.",
+                root.join("pyproject.toml").display()
+            )
+        );
+        let error = merge_settings_file(Language::Python, root, "", Some("[python")).unwrap_err();
+        assert!(error.to_string().starts_with(&format!(
+            "`{}` is not valid",
+            root.join("presmod.toml").display()
+        )));
+        let error =
+            merge_settings_file(Language::Python, root, "", Some("python = 1\n")).unwrap_err();
+        assert!(
+            error.to_string().contains("`[python]` is not a table."),
+            "{error}"
+        );
+        let error = merge_settings_file(Language::Python, root, "tool = 1\n", Some("[python]\n"))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("`tool` is not a table."),
+            "{error}"
+        );
+    }
+
+    /// The files in a directory give the settings of a language from either place, and a table in `presmod.toml` selects a requested language.
+    #[test]
+    fn the_settings_file_is_read_from_the_project_root() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pyproject.toml"), "").unwrap();
+        std::fs::write(directory.path().join("Cargo.toml"), "").unwrap();
+        std::fs::write(
+            directory.path().join("presmod.toml"),
+            "[rust]\npackage = \"demo\"\n",
+        )
+        .unwrap();
+        let (root, languages) = find_project_languages(directory.path(), None).unwrap();
+        assert_eq!(root, directory.path());
+        assert_eq!(languages, [Language::Rust]);
+        let settings =
+            load_language_settings(directory.path().to_path_buf(), Language::Rust).unwrap();
+        assert_eq!(settings.package.as_deref(), Some("demo"));
+        let (_, languages) =
+            find_project_languages(directory.path(), Some(Language::Python)).unwrap();
+        assert_eq!(languages, [Language::Python]);
+        assert_eq!(find_project(directory.path()).unwrap().1, Language::Rust);
+        let changed = settings.fingerprint;
+        std::fs::write(directory.path().join("presmod.toml"), "[rust]\n").unwrap();
+        let settings =
+            load_language_settings(directory.path().to_path_buf(), Language::Rust).unwrap();
+        assert_ne!(settings.fingerprint, changed);
     }
 }

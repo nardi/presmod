@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::command_error::CommandError;
-use crate::language::{Language, choose_languages};
+use crate::language::{Language, SETTINGS_FILE_NAME, choose_languages};
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, Project, SummaryKey};
-use crate::settings::parse_language_settings;
+use crate::settings::{merge_settings_file, parse_language_settings};
 
 /// Reads files from a map of contents, for a project that is not on disk.
 pub struct MemoryReader {
@@ -39,6 +39,14 @@ impl FileReader for MemoryReader {
     }
 }
 
+/// Returns the text of the file at `path` in `files`, or `None` if there is no such file.
+fn find_file_text<'a>(files: &'a [(String, String)], path: &str) -> Option<&'a str> {
+    files
+        .iter()
+        .find(|(candidate, _)| candidate == path)
+        .map(|(_, text)| text.as_str())
+}
+
 /// Returns the language of the project that has the files `files`, with the paths
 /// relative to the project root. The rule is the one of the command line, as
 /// `choose_languages` describes. A project that has more than one language, or project
@@ -53,7 +61,8 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
                 .map(|(_, text)| (language, text.as_str()))
         })
         .collect();
-    match choose_languages(&project_files).as_deref() {
+    let presmod_file = find_file_text(files, SETTINGS_FILE_NAME);
+    match choose_languages(&project_files, presmod_file).as_deref() {
         Ok([first, ..]) => *first,
         _ => Language::Python,
     }
@@ -67,11 +76,14 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
 /// `pyproject.toml`.
 pub fn load_memory_project(files: &[(String, String)]) -> Result<Project, CommandError> {
     let language = detect_memory_language(files);
-    let project_file = files
-        .iter()
-        .find(|(path, _)| *path == language.project_file_name())
-        .map_or("", |(_, text)| text.as_str());
-    let settings = parse_language_settings(language, PathBuf::from("/project"), project_file)?;
+    let project_file = find_file_text(files, language.project_file_name()).unwrap_or("");
+    let project_text = merge_settings_file(
+        language,
+        Path::new("/project"),
+        project_file,
+        find_file_text(files, SETTINGS_FILE_NAME),
+    )?;
+    let settings = parse_language_settings(language, PathBuf::from("/project"), &project_text)?;
     let extensions: Vec<String> = language
         .source_extensions()
         .iter()
@@ -182,5 +194,28 @@ mod tests {
         assert_eq!(detect_memory_language(&ambiguous), Language::Python);
         let only_rust = files(&[("Cargo.toml", "[package]\nname = \"demo\"\n")]);
         assert_eq!(detect_memory_language(&only_rust), Language::Rust);
+    }
+
+    /// A `presmod.toml` file selects its language and supplies the settings of the project.
+    #[test]
+    fn the_settings_file_selects_the_language_and_supplies_the_settings() {
+        let files = vec![
+            (
+                "pyproject.toml".to_owned(),
+                "[project]\nname = \"demo\"\n".to_owned(),
+            ),
+            (
+                "Cargo.toml".to_owned(),
+                "[package]\nname = \"demo\"\n".to_owned(),
+            ),
+            ("presmod.toml".to_owned(), "[rust]\n".to_owned()),
+            ("src/lib.rs".to_owned(), "//! Demo.\n".to_owned()),
+        ];
+        assert_eq!(detect_memory_language(&files), Language::Rust);
+        let project = load_memory_project(&files).unwrap();
+        assert!(project.index.find_module("demo").is_some());
+        let mut repeated = files;
+        repeated[1].1 = "[package.metadata.presmod]\n".to_owned();
+        assert!(load_memory_project(&repeated).is_err());
     }
 }
