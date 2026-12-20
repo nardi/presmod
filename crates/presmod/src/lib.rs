@@ -30,6 +30,7 @@ pub mod command_error;
 #[cfg(feature = "native")]
 pub mod commands;
 pub mod coverage;
+pub mod cpp_syntax;
 pub mod cython;
 #[cfg(feature = "native")]
 pub mod diff;
