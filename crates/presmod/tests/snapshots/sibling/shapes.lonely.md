@@ -18,4 +18,4 @@ Does nothing.
 ## Demonstrations {#demonstrations}
 
 > [!NOTE]
-> **PM005** This module has no test file, so the poster has no demonstrations. The expected path is `src/shapes/test_lonely.py`.
+> **PMT001** This module has no test file, so the poster has no demonstrations. The expected path is `src/shapes/test_lonely.py`.

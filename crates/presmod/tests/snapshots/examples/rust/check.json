@@ -1,6 +1,6 @@
 [
   {
-    "code": "PM009",
+    "code": "PMD004",
     "severity": "warning",
     "path": "src/tokens.rs",
     "line": 54,

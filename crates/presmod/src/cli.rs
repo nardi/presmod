@@ -129,7 +129,7 @@ enum Command {
     /// Prints a rule as markdown, or a list of all rules without a code.
     #[command(disable_help_flag = true)]
     Explain {
-        /// The rule code, such as `PM005`.
+        /// The rule code, such as `PMT001`.
         code: Option<String>,
     },
 }
@@ -186,7 +186,7 @@ struct CheckArguments {
     /// The output format.
     #[arg(long, value_enum, default_value_t = OutputFormatArgument::Text)]
     output_format: OutputFormatArgument,
-    /// A coverage report, which enables `PM015`: a coverage.py JSON report for Python, or
+    /// A coverage report, which enables `PMC002`: a coverage.py JSON report for Python, or
     /// the output of `cargo llvm-cov --json` for Rust. A project with more than one
     /// language needs one report for each language, so the option can repeat.
     #[arg(long, value_name = "PATH")]

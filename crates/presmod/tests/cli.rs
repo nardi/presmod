@@ -397,7 +397,7 @@ fn check_limits_the_output_to_the_given_paths() {
             .all(|line| line.starts_with("src/shapes/test_circle.py:")),
         "{text}"
     );
-    assert!(text.contains("PM011"), "{text}");
+    assert!(text.contains("PMT005"), "{text}");
 }
 
 #[test]
@@ -447,7 +447,7 @@ fn standard_input_replaces_the_file_content() {
         "__all__ = []\n",
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(read_stdout(&output).contains("PM001"));
+    assert!(read_stdout(&output).contains("PMD001"));
     let output = run_presmod_with_input(
         directory.path(),
         &["check", "--stdin-filename", "../elsewhere.py"],
@@ -460,8 +460,8 @@ fn standard_input_replaces_the_file_content() {
 #[test]
 fn explain_writes_the_rule_texts() {
     let directory = copy_fixture("mirrored");
-    let output = run_presmod(directory.path(), &["explain", "pm009"]);
-    assert_snapshot("explain-PM009.md", &read_stdout(&output));
+    let output = run_presmod(directory.path(), &["explain", "pmd004"]);
+    assert_snapshot("explain-PMD004.md", &read_stdout(&output));
     let output = run_presmod(directory.path(), &["explain"]);
     assert_snapshot("explain.md", &read_stdout(&output));
     let output = run_presmod(directory.path(), &["explain", "PM999"]);
@@ -875,11 +875,13 @@ fn example_projects_match_the_snapshots() {
 }
 
 /// Returns the text without the anchors that the README adds in front of the rule codes,
-/// such as `<a id="pm001"></a>`, so that the rule links can refer to the rule table.
+/// such as `<a id="pmd001"></a>`, so that the rule links can refer to the rule table.
 fn remove_rule_anchors(text: &str) -> String {
     let mut result = text.to_owned();
-    for number in 1..=99 {
-        result = result.replace(&format!("<a id=\"pm{number:03}\"></a>"), "");
+    for section in ['d', 'i', 't', 'c', 's'] {
+        for number in 1..=99 {
+            result = result.replace(&format!("<a id=\"pm{section}{number:03}\"></a>"), "");
+        }
     }
     result
 }

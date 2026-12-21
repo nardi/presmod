@@ -94,8 +94,8 @@ pub fn select_checked_modules(project: &Project, selection: &CheckSelection) -> 
 ///
 /// Each module in `modules` must be parsed. The function creates the poster for each
 /// module and writes its markdown, so that the rules for docstrings are applied as well.
-/// It also reports `PM006` for each test file without a source module, `PM014` for each
-/// module in an import cycle, and `PM020` and `PM021` for the imports in each file.
+/// It also reports `PMT003` for each test file without a source module, `PMS003` for each
+/// module in an import cycle, and `PMS001` and `PMS002` for the imports in each file.
 pub fn check_project<'a>(
     project: &'a Project,
     modules: &[ModuleId],
@@ -207,7 +207,7 @@ fn is_package_or_ancestor(ancestor: &str, package: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// Reports `PM020` and `PM021` for the imports in the file of `module`, or in a test file
+/// Reports `PMS001` and `PMS002` for the imports in the file of `module`, or in a test file
 /// for which `module` is the source module.
 ///
 /// Only imports of modules in the project count.
@@ -684,7 +684,7 @@ mod tests {
         use crate::project_testing::load_memory_project;
         use crate::rules::Rule;
 
-        /// Returns the `PM020` and `PM021` violations in a project with the package `pkg`,
+        /// Returns the `PMS001` and `PMS002` violations in a project with the package `pkg`,
         /// with the rule, the path and the subject for each.
         fn find_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
             let mut all_files = vec![("pyproject.toml", "[project]\nname = \"pkg\"\n")];
@@ -736,12 +736,12 @@ mod tests {
             find_import_violations(&all_files)
         }
 
-        /// Returns an expected `PM020` violation.
+        /// Returns an expected `PMS001` violation.
         fn downward(path: &str, subject: &str) -> (Rule, String, String) {
             (Rule::DownwardImport, path.to_owned(), subject.to_owned())
         }
 
-        /// Returns an expected `PM021` violation.
+        /// Returns an expected `PMS002` violation.
         fn hidden(path: &str, subject: &str) -> (Rule, String, String) {
             (Rule::HiddenItemImport, path.to_owned(), subject.to_owned())
         }

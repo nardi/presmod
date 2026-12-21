@@ -116,7 +116,7 @@ impl<'a> RustTestReader<'a, '_> {
             .line_end(self.find_offset(find_item_bounds(item).1))
     }
 
-    /// Returns the title and the description from a docstring and reports `PM009` or `PM010`.
+    /// Returns the title and the description from a docstring and reports `PMD004` or `PMD006`.
     fn select_reported_title(
         &mut self,
         docstring: Option<Docstring<'a>>,
@@ -173,7 +173,7 @@ impl<'a> RustTestReader<'a, '_> {
         }
     }
 
-    /// Creates the chapter for a module and reports `PM011` for each nested chapter.
+    /// Creates the chapter for a module and reports `PMT005` for each nested chapter.
     fn create_chapter(
         &mut self,
         module: &'a ItemMod,
@@ -248,8 +248,8 @@ impl<'a> RustTestReader<'a, '_> {
     }
 }
 
-/// Creates the demonstrations section for the `tests` module and reports `PM008`,
-/// `PM009`, `PM010` and `PM011`.
+/// Creates the demonstrations section for the `tests` module and reports `PMD003`,
+/// `PMD004`, `PMD006` and `PMT005`.
 pub fn create_rust_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,
@@ -459,8 +459,8 @@ mod tests {
         );
     }
 
-    /// A test function without a doc comment violates `PM009`, and a `tests` module without
-    /// inner documentation violates `PM008`.
+    /// A test function without a doc comment violates `PMD004`, and a `tests` module without
+    /// inner documentation violates `PMD003`.
     #[test]
     fn missing_documentation_is_reported() {
         let (_, violations) = render(
@@ -479,7 +479,7 @@ mod tests {
         );
     }
 
-    /// A module that has public items and no `tests` module violates `PM005`.
+    /// A module that has public items and no `tests` module violates `PMT001`.
     #[test]
     fn a_file_without_tests_is_reported() {
         let (_, violations) = render("");
@@ -489,7 +489,7 @@ mod tests {
         );
     }
 
-    /// An item that no demonstration uses violates `PM012`, and the used item does not.
+    /// An item that no demonstration uses violates `PMC001`, and the used item does not.
     #[test]
     fn an_item_that_no_test_uses_is_reported() {
         let (_, violations) = render(
@@ -504,7 +504,7 @@ mod tests {
         );
     }
 
-    /// A `mod` in the `tests` module is a chapter, and a `mod` inside a chapter violates `PM011`.
+    /// A `mod` in the `tests` module is a chapter, and a `mod` inside a chapter violates `PMT005`.
     #[test]
     fn nested_modules_are_chapters() {
         let (markdown, violations) = render(

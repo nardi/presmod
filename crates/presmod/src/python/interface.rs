@@ -604,8 +604,8 @@ fn create_definition<'a>(
     }
 }
 
-/// Creates the public interface section for a module and reports `PM002` to `PM004` and
-/// `PM018`.
+/// Creates the public interface section for a module and reports `PMI001` to `PMI003` and
+/// `PMD002`.
 ///
 /// The entries for defined items have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
@@ -644,7 +644,7 @@ pub fn create_python_interface_section<'a>(
                 .find(|definition| definition.name == name)
             {
                 Some(node) => {
-                    // `PM018` checks the last definition, because it is the value
+                    // `PMD002` checks the last definition, because it is the value
                     // that the name has after an import.
                     let last_node = all_definitions
                         .iter()
@@ -775,7 +775,7 @@ mod tests {
         );
     }
 
-    /// Returns the `PM018` subjects for `demo.tokens` with the module source `text`.
+    /// Returns the `PMD002` subjects for `demo.tokens` with the module source `text`.
     fn find_missing_docstrings(text: &str) -> Vec<String> {
         let mut files = DEMO_FILES.to_vec();
         files.retain(|(path, _)| *path != "src/demo/tokens.py");
@@ -788,7 +788,7 @@ mod tests {
             .collect()
     }
 
-    /// Entries without a docstring are reported under `PM018`, and a string after an assignment counts as one.
+    /// Entries without a docstring are reported under `PMD002`, and a string after an assignment counts as one.
     #[test]
     fn entries_without_a_docstring_are_reported() {
         let missing = find_missing_docstrings(
@@ -864,7 +864,7 @@ mod tests {
         );
     }
 
-    /// A module with `__all__` has an entry for each item in it, and a missing item violates `PM004`.
+    /// A module with `__all__` has an entry for each item in it, and a missing item violates `PMI003`.
     #[test]
     fn the_interface_section_has_an_entry_for_each_name_in_all() {
         let mut files = DEMO_FILES.to_vec();

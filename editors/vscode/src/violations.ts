@@ -6,7 +6,7 @@
 
 /** A rule violation, as `presmod check --output-format json` writes it. */
 export interface Violation {
-  /** The rule code, such as `PM001`. */
+  /** The rule code, such as `PMD001`. */
   code: string;
   /** The severity, which is `error` or `warning`. */
   severity: "error" | "warning";

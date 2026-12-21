@@ -25,7 +25,7 @@ Returns a circle with radius 1.
 ### `missing` {#missing}
 
 > [!NOTE]
-> **PM004** This module does not define or import `missing`.
+> **PMI003** This module does not define or import `missing`.
 
 ## Contents
 

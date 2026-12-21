@@ -599,9 +599,9 @@ mod tests {
     fn explanations_accept_lowercase_codes() {
         let directory = write_project_directory(DEMO_FILES);
         let mut output = Vec::new();
-        run_explain(&mut output, Some("pm001"), directory.path()).unwrap();
+        run_explain(&mut output, Some("pmd001"), directory.path()).unwrap();
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("PM001"), "{text}");
+        assert!(text.contains("PMD001"), "{text}");
         let error = run_explain(&mut Vec::new(), Some("PM999"), directory.path())
             .err()
             .unwrap();
