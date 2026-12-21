@@ -11,7 +11,7 @@ use crate::command_error::CommandError;
 use crate::language::{CPP_BUILD_FILES, Language, SETTINGS_FILE_NAME, choose_languages};
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, Project, SummaryKey};
-use crate::settings::{merge_settings_file, parse_language_settings};
+use crate::settings::{find_project_call_name, merge_settings_file, parse_language_settings};
 
 /// Reads files from a map of contents, for a project that is not on disk.
 pub struct MemoryReader {
@@ -87,7 +87,13 @@ pub fn load_memory_project(files: &[(String, String)]) -> Result<Project, Comman
         project_file,
         find_file_text(files, SETTINGS_FILE_NAME),
     )?;
-    let settings = parse_language_settings(language, PathBuf::from("/project"), &project_text)?;
+    let mut settings = parse_language_settings(language, PathBuf::from("/project"), &project_text)?;
+    if language == Language::Cpp && settings.project_name.is_none() {
+        settings.project_name = ["CMakeLists.txt", "meson.build"]
+            .into_iter()
+            .filter_map(|name| find_file_text(files, name))
+            .find_map(find_project_call_name);
+    }
     let extensions: Vec<String> = language
         .source_extensions()
         .iter()
@@ -221,5 +227,24 @@ mod tests {
         let mut repeated = files;
         repeated[1].1 = "[package.metadata.presmod]\n".to_owned();
         assert!(load_memory_project(&repeated).is_err());
+    }
+
+    /// A C/C++ project has no project file, and its name is in the build file.
+    #[test]
+    fn a_cpp_project_takes_its_name_from_the_build_file() {
+        let header = "/// Contains `parse`.\nint parse(int x);\n".to_owned();
+        let named = vec![
+            ("CMakeLists.txt".to_owned(), "project(demo)\n".to_owned()),
+            ("src/parser.h".to_owned(), header.clone()),
+        ];
+        assert_eq!(detect_memory_language(&named), Language::Cpp);
+        let project = load_memory_project(&named).unwrap();
+        assert!(project.index.find_module("demo.parser").is_some());
+        let unnamed = vec![
+            ("Makefile".to_owned(), String::new()),
+            ("src/parser.h".to_owned(), header),
+        ];
+        let project = load_memory_project(&unnamed).unwrap();
+        assert!(project.index.find_module("project.parser").is_some());
     }
 }
