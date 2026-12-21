@@ -10,7 +10,8 @@ commands.
 | --- | --- |
 | `crates/presmod/` | The Rust crate, with the library and the `presmod` binary. |
 | `crates/presmod/src/language.rs` | The `Language` enum, with a variant for each supported language. |
-| `crates/presmod/src/python/`, `crates/presmod/src/rust/` | The frontend packages, which read the files of one language. |
+| `crates/presmod/src/python/`, `crates/presmod/src/rust/`, `crates/presmod/src/cpp/` | The frontend packages, which read the files of one language. |
+| `crates/presmod/src/cpp_syntax.rs` | The scanner for C/C++ files, which the C/C++ frontend and the anonymizer use. |
 | `crates/presmod/src/cython.rs` | The scanner for the Cython declarations in `.pyx` and `.pxd` files, which the Python frontend merges into the module summaries. |
 | `crates/presmod/tests/` | The integration tests, which run the binary on the projects in `tests/fixtures/` and `examples/` and compare the output with `tests/snapshots/`. |
 | `crates/presmod/benches/targets.rs` | The benchmark for the performance targets. |
@@ -102,9 +103,11 @@ are common:
 `cargo bench --bench targets` creates one project for each language and runs the release
 binary on each project with a warm cache. The Python project has 134 Python files with
 about 800 kB of code. The Rust crate has 71 Rust files with about 530 kB of code. The
-targets are the same for each language: 100 ms for `presmod check` and 50 ms for one
-poster. The benchmark prints the median of 21 runs and fails when a target is not met. The
-CI workflow runs it for each pull request and each push to `main`.
+C/C++ project has 189 files with about 400 kB of code, which are a header, an
+implementation file and a test file for each of 63 modules. The targets are the same for
+each language: 100 ms for `presmod check` and 50 ms for one poster. The benchmark prints
+the median of 21 runs and fails when a target is not met. The CI workflow runs it for each
+pull request and each push to `main`.
 
 ## Ruff parser updates
 

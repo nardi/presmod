@@ -1,11 +1,14 @@
-//! Measures `presmod check` and `presmod show --print` on a generated Python project and on
-//! a generated Rust crate, and fails when a command is slower than its target.
+//! Measures `presmod check` and `presmod show --print` on a generated Python project, on a
+//! generated Rust crate and on a generated C/C++ project, and fails when a command is
+//! slower than its target.
 //!
 //! The generated Python project has the size of a typical package. It contains a top-level
 //! package with 7 subpackages, 63 private modules and one test file for each module, so
 //! 134 Python files with about 800 kB of code. The generated Rust crate has 7 subpackages
 //! with 63 public modules. It contains 71 Rust files with about 530 kB of code, and the
-//! tests of each module are at the end of its file. Each measurement runs the release
+//! tests of each module are at the end of its file. The generated C/C++ project has 7
+//! packages with 63 modules. Each module has a header, an implementation file and a test
+//! file, so the project has 189 files. Each measurement runs the release
 //! binary with a warm cache and takes the median time over several runs, so that one slow
 //! run does not fail the benchmark.
 
@@ -418,6 +421,120 @@ fn write_rust_project(root: &Path) {
     }
 }
 
+/// Returns the header of one module of the generated C/C++ project.
+fn create_cpp_header_source(subpackage: usize, module: usize) -> String {
+    let mut source = format!(
+        "// Computations for step {module} in part {subpackage}.\n//\n\
+         // The functions in this module transform a list of numbers. Each function returns a\n\
+         // new list and does not change its argument.\n\n#pragma once\n\n#include <vector>\n\n"
+    );
+    if module > 0 {
+        push_line(
+            &mut source,
+            &format!("#include \"{}.h\"\n", create_module_name(module - 1)),
+        );
+    }
+    push_line(
+        &mut source,
+        &format!("namespace bench::part_{subpackage} {{\n"),
+    );
+    for function in 0..FUNCTION_COUNT {
+        let name = format!("compute_{module}_{function}");
+        push_line(
+            &mut source,
+            &format!(
+                "// Returns the numbers in `values`, each multiplied by {factor} and then\n\
+                 // increased by the position of the function in the module.\n\
+                 std::vector<double> {name}(const std::vector<double>& values);\n",
+                factor = function + 2
+            ),
+        );
+    }
+    push_line(&mut source, "}  // namespace");
+    source
+}
+
+/// Returns the implementation file of one module of the generated C/C++ project.
+fn create_cpp_implementation_source(subpackage: usize, module: usize) -> String {
+    let mut source = format!(
+        "#include \"{}.h\"\n\nnamespace bench::part_{subpackage} {{\n\n",
+        create_module_name(module)
+    );
+    for function in 0..FUNCTION_COUNT {
+        let name = format!("compute_{module}_{function}");
+        push_line(
+            &mut source,
+            &format!(
+                "std::vector<double> {name}(const std::vector<double>& values) {{\n\
+                 \x20   std::vector<double> result;\n\
+                 \x20   result.reserve(values.size());\n\
+                 \x20   for (double value : values) {{\n\
+                 \x20       result.push_back(value * {factor} + {function});\n\
+                 \x20   }}\n\
+                 \x20   return result;\n\
+                 }}\n",
+                factor = function + 2
+            ),
+        );
+    }
+    push_line(&mut source, "}  // namespace");
+    source
+}
+
+/// Returns the test file of one module of the generated C/C++ project.
+fn create_cpp_test_source(subpackage: usize, module: usize) -> String {
+    let mut source = format!(
+        "// Tests for step {module} in part {subpackage}.\n//\n\
+         // Each test calls one function of the module with a short list of numbers.\n\n\
+         #include <cassert>\n\n#include \"{}.h\"\n\nusing namespace bench::part_{subpackage};\n\n",
+        create_module_name(module)
+    );
+    for function in 0..FUNCTION_COUNT {
+        let name = format!("compute_{module}_{function}");
+        push_line(
+            &mut source,
+            &format!(
+                "// Shows that `{name}` keeps the length of the list.\n\
+                 void test_{name}_keeps_length() {{\n\
+                 \x20   std::vector<double> values = {{1.0, 2.0, 3.0}};\n\
+                 \x20   assert({name}(values).size() == values.size());\n\
+                 }}\n"
+            ),
+        );
+    }
+    source
+}
+
+/// Writes the generated C/C++ project to `root`.
+fn write_cpp_project(root: &Path) {
+    fs::write(root.join("CMakeLists.txt"), "project(bench)\n").unwrap();
+    for subpackage in 0..SUBPACKAGE_COUNT {
+        let name = create_subpackage_name(subpackage);
+        let source_directory = root.join("src").join(&name);
+        let test_directory = root.join("tests").join(&name);
+        fs::create_dir_all(&source_directory).unwrap();
+        fs::create_dir_all(&test_directory).unwrap();
+        for module in 0..MODULE_COUNT {
+            let module_name = create_module_name(module);
+            fs::write(
+                source_directory.join(format!("{module_name}.h")),
+                create_cpp_header_source(subpackage, module),
+            )
+            .unwrap();
+            fs::write(
+                source_directory.join(format!("{module_name}.cc")),
+                create_cpp_implementation_source(subpackage, module),
+            )
+            .unwrap();
+            fs::write(
+                test_directory.join(format!("test_{module_name}.cc")),
+                create_cpp_test_source(subpackage, module),
+            )
+            .unwrap();
+        }
+    }
+}
+
 /// Runs `presmod` with `arguments` in `root` and returns the time that the run took.
 fn measure_run(root: &Path, arguments: &[&str]) -> Duration {
     let start = Instant::now();
@@ -460,11 +577,48 @@ fn report_result(command: &str, median: Duration, target: Duration) -> bool {
     met
 }
 
+/// Returns the total size in bytes of the files in `directory`, including subdirectories.
+fn measure_directory_size(directory: &Path) -> u64 {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                measure_directory_size(&path)
+            } else {
+                fs::metadata(&path).unwrap().len()
+            }
+        })
+        .sum()
+}
+
 /// Measures `presmod check` and `presmod show --print` on the project in `root` and returns
 /// whether both targets are met.
 ///
 /// The results are labeled with `language`.
 fn measure_project(language: &str, root: &Path, module_path: &str) -> bool {
+    // The first line of the output of a check names the number of files that it read,
+    // which shows that the generated project has the expected size.
+    let size = measure_directory_size(root) / 1000;
+    let output = Command::new(env!("CARGO_BIN_EXE_presmod"))
+        .arg("check")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let summary = text
+        .lines()
+        .find(|line| line.contains("Checked"))
+        .unwrap_or("no summary");
+    println!(
+        "{language} project: {}, {} kB of code",
+        summary.trim(),
+        size
+    );
     let check_median = measure_median(root, &["check", "--quiet"]);
     let show_median = measure_median(root, &["show", "--print", "--quiet", module_path]);
     let check_met = report_result(
@@ -485,9 +639,12 @@ fn main() -> ExitCode {
     write_project(python_directory.path());
     let rust_directory = tempfile::tempdir().unwrap();
     write_rust_project(rust_directory.path());
+    let cpp_directory = tempfile::tempdir().unwrap();
+    write_cpp_project(cpp_directory.path());
     let python_met = measure_project("Python", python_directory.path(), "bench.part_3._module_4");
     let rust_met = measure_project("Rust", rust_directory.path(), "bench.part_3.module_4");
-    if python_met && rust_met {
+    let cpp_met = measure_project("C/C++", cpp_directory.path(), "bench::part_3::module_4");
+    if python_met && rust_met && cpp_met {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
