@@ -22,8 +22,13 @@
     "onLanguage:python",
     "onLanguage:cython",
     "onLanguage:rust",
+    "onLanguage:c",
+    "onLanguage:cpp",
     "workspaceContains:pyproject.toml",
-    "workspaceContains:Cargo.toml"
+    "workspaceContains:Cargo.toml",
+    "workspaceContains:CMakeLists.txt",
+    "workspaceContains:meson.build",
+    "workspaceContains:presmod.toml"
   ],
   "main": "./out/extension.cjs",
   "contributes": {
@@ -37,6 +42,9 @@
           },
           {
             "filenamePattern": "*.rs"
+          },
+          {
+            "filenamePattern": "*.{h,hh,hpp,hxx,c,cc,cpp,cxx}"
           }
         ],
         "priority": "option"
@@ -91,20 +99,20 @@
         "command": "presmod.openPoster",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
-        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
       },
       {
         "command": "presmod.openPosterToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
-        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
       }
     ],
     "menus": {
       "editor/title": [
         {
           "command": "presmod.openPosterToSide",
-          "when": "resourceLangId == python || resourceLangId == cython || resourceLangId == rust",
+          "when": "resourceLangId == python || resourceLangId == cython || resourceLangId == rust || resourceLangId == c || resourceLangId == cpp",
           "group": "navigation"
         },
         {
@@ -115,17 +123,17 @@
         {
           "command": "presmod.reportProblem",
           "group": "navigation",
-          "when": "editorLangId == python || editorLangId == rust"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
         }
       ],
       "commandPalette": [
         {
           "command": "presmod.openPoster",
-          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
         },
         {
           "command": "presmod.openPosterToSide",
-          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
         }
       ],
       "scm/resourceState/context": [

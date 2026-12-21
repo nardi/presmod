@@ -106,8 +106,9 @@ blockquote.markdown-alert-note { border-left-color: var(--vscode-editorInfo-fore
 .code .ow { color: var(--operator-word, var(--keyword)); }
 .code .o { color: var(--operator, inherit); }
 .code .p { color: var(--punctuation, inherit); }
-.code .s { color: var(--string); }
-.code .c1 { color: var(--comment); }
+.code .s, .code .sc { color: var(--string); }
+.code .c1, .code .cm { color: var(--comment); }
+.code .cp { color: var(--directive, var(--control)); }
 .code .mi, .code .mf { color: var(--number); }
 .code .nf { color: var(--function); }
 .code .nd { color: var(--decorator, var(--function)); }
