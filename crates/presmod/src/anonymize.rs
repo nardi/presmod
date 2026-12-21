@@ -18,6 +18,7 @@ use ruff_python_ast::token::TokenKind;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use syn::visit::Visit;
 
+use crate::cpp_syntax::{CPP_KEYWORDS, LexemeKind, NESTED_MACROS, is_cpp_float_literal, lex_cpp};
 use crate::cython::is_cython_path;
 use crate::language::Language;
 use crate::sources::SourceFile;
@@ -28,6 +29,49 @@ const CYTHON_KEYWORDS: &[&str] = &[
     "cimport", "cdef", "cpdef", "ctypedef", "extern", "typedef", "public", "readonly", "api",
     "packed", "inline", "nogil", "noexcept", "struct", "union", "enum",
 ];
+
+/// Returns whether `word` must stay as it is in a C/C++ file. These are the keywords of C
+/// and C++, and the names of the test macros that the scanner recognizes.
+fn is_cpp_reserved_word(word: &str) -> bool {
+    CPP_KEYWORDS.contains(&word)
+        || NESTED_MACROS.contains(&word)
+        || matches!(
+            word,
+            "TEST_CASE"
+                | "SCENARIO"
+                | "TEST_CASE_METHOD"
+                | "TEST"
+                | "TEST_F"
+                | "TEST_P"
+                | "TYPED_TEST"
+                | "TYPED_TEST_P"
+                | "BOOST_AUTO_TEST_CASE"
+                | "BOOST_FIXTURE_TEST_CASE"
+                | "BOOST_AUTO_TEST_SUITE"
+                | "BOOST_AUTO_TEST_SUITE_END"
+        )
+}
+
+/// Returns the replacement for a number literal. A floating point literal becomes `0.0`
+/// and any other literal becomes `0`. The suffix is removed.
+fn replace_cpp_number(number: &str) -> &'static str {
+    if is_cpp_float_literal(number) {
+        "0.0"
+    } else {
+        "0"
+    }
+}
+
+/// Returns whether `name` has only uppercase letters, digits and underscores, with at
+/// least two characters and one letter. C and C++ code uses such names for macros and
+/// constants.
+fn is_constant_name(name: &str) -> bool {
+    name.len() >= 2
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        && name.bytes().any(|byte| byte.is_ascii_uppercase())
+}
 
 /// A small random number generator, so that comment text does not need a dependency.
 pub(crate) struct SplitMix64(u64);
@@ -91,6 +135,8 @@ impl Anonymizer {
             name.to_owned()
         } else if name.starts_with('_') {
             format!("_name{number}")
+        } else if is_constant_name(name) {
+            format!("NAME{number}")
         } else if name.chars().next().is_some_and(char::is_uppercase) {
             format!("Name{number}")
         } else {
@@ -201,8 +247,9 @@ impl Anonymizer {
                 };
                 collector.visit_file(&syntax);
             }
-            // The anonymizer does not read C/C++ files, so it refuses them.
-            crate::sources::SyntaxTree::Cpp(_) => return None,
+            crate::sources::SyntaxTree::Cpp(_) => {
+                self.collect_cpp_replacements(text, 0, false, &mut replacements);
+            }
         }
         let mut text = apply_replacements(text, &replacements);
         if language == Language::Rust {
@@ -210,6 +257,176 @@ impl Anonymizer {
             text = apply_replacements(&text, &comments);
         }
         Some(text)
+    }
+
+    /// Collects the replacements for the identifiers, literals and comments in the C/C++
+    /// text `text`. The ranges start at the offset `base` in the file. A word that
+    /// `is_cpp_reserved_word` accepts stays as it is. The identifiers stay as they are
+    /// when `keep_identifiers` is true, as in a `#pragma` directive.
+    fn collect_cpp_replacements(
+        &mut self,
+        text: &str,
+        base: usize,
+        keep_identifiers: bool,
+        replacements: &mut Vec<(TextRange, String)>,
+    ) {
+        let lexemes = lex_cpp(text);
+        for (index, lexeme) in lexemes.iter().enumerate() {
+            let slice = &text[lexeme.start..lexeme.end];
+            let next = lexemes.get(index + 1);
+            let replacement = match lexeme.kind {
+                // The prefix of a character literal, as in `u8'a'`, is part of the literal.
+                LexemeKind::Identifier
+                    if keep_identifiers
+                        || is_cpp_reserved_word(slice)
+                        || (matches!(slice, "L" | "u" | "U" | "u8")
+                            && next.is_some_and(|following| {
+                                following.kind == LexemeKind::Character
+                                    && following.start == lexeme.end
+                            })) =>
+                {
+                    None
+                }
+                LexemeKind::Identifier => Some(self.placeholder(slice)),
+                LexemeKind::Number => Some(replace_cpp_number(slice).to_owned()),
+                // The linkage string of `extern "C"` is a part of the syntax.
+                LexemeKind::String
+                    if matches!(slice, "\"C\"" | "\"C++\"")
+                        && index > 0
+                        && text[lexemes[index - 1].start..lexemes[index - 1].end] == *"extern" =>
+                {
+                    None
+                }
+                LexemeKind::String => Some(self.scramble_cpp_string(slice)),
+                LexemeKind::Character if slice.len() > 1 && slice.ends_with('\'') => {
+                    Some("'a'".to_owned())
+                }
+                LexemeKind::Character | LexemeKind::Comment => Some(self.scramble(slice)),
+                LexemeKind::Directive => {
+                    self.collect_cpp_directive(slice, base + lexeme.start, replacements);
+                    None
+                }
+                LexemeKind::Punctuation => None,
+            };
+            if let Some(replacement) = replacement {
+                let range =
+                    TextRange::new(text_size(base + lexeme.start), text_size(base + lexeme.end));
+                replacements.push((range, replacement));
+            }
+        }
+    }
+
+    /// Collects the replacements for a preprocessor directive that starts at the offset
+    /// `base`. The name of the directive stays. The path of an `#include` is replaced
+    /// by `collect_cpp_include`, and the rest is read as ordinary C/C++ text.
+    fn collect_cpp_directive(
+        &mut self,
+        directive: &str,
+        base: usize,
+        replacements: &mut Vec<(TextRange, String)>,
+    ) {
+        let after_hash = directive.trim_start_matches('#');
+        let name_start = directive.len() - after_hash.trim_start().len();
+        let name_length = after_hash
+            .trim_start()
+            .find(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .unwrap_or(after_hash.trim_start().len());
+        let name_end = name_start + name_length;
+        let name = &directive[name_start..name_end];
+        let body = &directive[name_end..];
+        let is_include = matches!(name, "include" | "include_next" | "import");
+        if is_include && self.collect_cpp_include(body, base + name_end, replacements) {
+            return;
+        }
+        self.collect_cpp_replacements(body, base + name_end, name == "pragma", replacements);
+    }
+
+    /// Collects the replacement for the path in the `#include` body `body`, which starts
+    /// at the offset `base`. Returns false when the body has no quoted or bracketed path,
+    /// as in an include that a macro names. A path in angle brackets without a
+    /// directory, such as `<vector>` or `<stdio.h>`, names a standard header and stays.
+    fn collect_cpp_include(
+        &mut self,
+        body: &str,
+        base: usize,
+        replacements: &mut Vec<(TextRange, String)>,
+    ) -> bool {
+        let trimmed = body.trim_start();
+        let leading = body.len() - trimmed.len();
+        let closing = match trimmed.chars().next() {
+            Some('"') => '"',
+            Some('<') => '>',
+            _ => return false,
+        };
+        let Some(length) = trimmed[1..].find(closing) else {
+            return false;
+        };
+        let path = &trimmed[1..=length];
+        if closing == '"' || path.contains('/') {
+            let start = base + leading + 1;
+            let range = TextRange::new(text_size(start), text_size(start + path.len()));
+            let anonymized = self.anonymize_include_path(path);
+            replacements.push((range, anonymized));
+        }
+        let rest_start = leading + length + 2;
+        self.collect_cpp_replacements(
+            &trimmed[length + 2..],
+            base + rest_start,
+            false,
+            replacements,
+        );
+        true
+    }
+
+    /// Replaces each directory and file name in an include path with its placeholder.
+    /// The extension of the file name stays, because it tells a header from a source file.
+    fn anonymize_include_path(&mut self, path: &str) -> String {
+        let segments: Vec<&str> = path.split('/').collect();
+        let last = segments.len() - 1;
+        let mut anonymized = Vec::with_capacity(segments.len());
+        for (index, segment) in segments.into_iter().enumerate() {
+            let is_special = matches!(segment, "" | "." | "..");
+            anonymized.push(match segment.rsplit_once('.') {
+                Some((stem, extension)) if index == last && !stem.is_empty() && !is_special => {
+                    format!("{}.{extension}", self.placeholder(stem))
+                }
+                _ if is_special => segment.to_owned(),
+                _ => self.placeholder(segment),
+            });
+        }
+        anonymized.join("/")
+    }
+
+    /// Replaces each alphanumeric character in the text of a C/C++ string literal with a
+    /// random letter. The prefix, the quotes, the delimiter of a raw string and the
+    /// character after a backslash stay, so the result is a literal of the same kind.
+    fn scramble_cpp_string(&mut self, literal: &str) -> String {
+        let first_quote = literal.find('"').unwrap_or_default();
+        let is_raw = literal[..first_quote].ends_with('R');
+        let delimiter_end = literal[first_quote + 1..].find('(');
+        let (body_start, closing) = match delimiter_end {
+            Some(offset) if is_raw => (
+                first_quote + 2 + offset,
+                format!("){}\"", &literal[first_quote + 1..first_quote + 1 + offset]),
+            ),
+            _ => (first_quote + 1, "\"".to_owned()),
+        };
+        let has_closing =
+            literal.len() >= body_start + closing.len() && literal.ends_with(&closing);
+        let body_end = if has_closing {
+            literal.len() - closing.len()
+        } else {
+            literal.len()
+        };
+        let mut scrambled = literal[..body_start.min(literal.len())].to_owned();
+        let mut after_backslash = false;
+        for character in literal[body_start.min(body_end)..body_end].chars() {
+            let keeps = after_backslash || !character.is_alphanumeric();
+            scrambled.push(if keeps { character } else { self.rng.letter() });
+            after_backslash = !is_raw && character == '\\' && !after_backslash;
+        }
+        scrambled.push_str(&literal[body_end..]);
+        scrambled
     }
 
     /// Replaces the content of a string token, keeping the prefix and the quotes.
@@ -746,14 +963,156 @@ mod tests {
         assert!(!result.contains("hi"), "{result}");
     }
 
-    /// The anonymizer returns no text for a C/C++ file, because it does not read that language.
+    /// Returns the anonymized text of the C/C++ source `source`.
+    fn anonymize_cpp(source: &str) -> String {
+        Anonymizer::new()
+            .source(Language::Cpp, "demo.cc", source)
+            .unwrap()
+    }
+
+    /// The function `Anonymizer::source` replaces the identifiers, strings, numbers and
+    /// comments in a C/C++ file and keeps the keywords.
     #[test]
-    fn a_cpp_file_is_not_anonymized() {
-        let mut anonymizer = Anonymizer::new();
+    fn cpp_identifiers_literals_and_comments_are_replaced() {
+        let source = "// Secret helper\nint login_user(const char* token) {\n    /* keep */ return 42 + 0x1F;\n}\nconst char* path = \"/etc/secret\";\ndouble ratio = 1.5e3f;\nchar letter = 'x';\n";
+        let result = anonymize_cpp(source);
+        for secret in [
+            "Secret",
+            "login_user",
+            "token",
+            "keep",
+            "42",
+            "0x1F",
+            "etc",
+            "1.5",
+            "'x'",
+        ] {
+            assert!(!result.contains(secret), "{secret} in {result}");
+        }
+        assert!(result.starts_with("// "), "{result}");
         assert!(
-            anonymizer
-                .source(Language::Cpp, "demo.cc", "int secret();\n")
-                .is_none()
+            result.contains("int name1(const char* name2) {"),
+            "{result}"
         );
+        assert!(result.contains("return 0 + 0;"), "{result}");
+        assert!(result.contains("double name4 = 0.0;"), "{result}");
+        assert!(result.contains("char name5 = 'a';"), "{result}");
+        assert_eq!(result.lines().count(), source.lines().count());
+    }
+
+    /// The function `Anonymizer::source` keeps the test macros and the linkage string in
+    /// a C/C++ file, and gives a constant name a constant placeholder.
+    #[test]
+    fn cpp_test_macros_and_linkage_are_kept() {
+        let source = "extern \"C\" int run();\nextern \"C++\" int walk();\nextern \"Fortran\" int jump();\nTEST_CASE(\"words\") { SECTION(\"a\") {} }\n#define MAX_SIZE 10\n";
+        let result = anonymize_cpp(source);
+        assert!(result.starts_with("extern \"C\" int name1();"), "{result}");
+        assert!(result.contains("extern \"C++\" int name2();"), "{result}");
+        assert!(!result.contains("Fortran"), "{result}");
+        assert!(result.contains("TEST_CASE(\""), "{result}");
+        assert!(result.contains("SECTION(\""), "{result}");
+        assert!(result.contains("#define NAME4 0"), "{result}");
+    }
+
+    /// The function `Anonymizer::source` keeps the prefix of a string and the delimiter
+    /// of a raw string in a C/C++ file, and the characters after a backslash.
+    #[test]
+    fn cpp_string_prefixes_raw_strings_and_escapes_are_kept() {
+        let result = anonymize_cpp(
+            "auto a = u8\"secret\\n\";\nauto b = R\"tag(secret \\ text)tag\";\nauto c = L'x';\nauto d = \"open\n",
+        );
+        assert!(result.contains("u8\""), "{result}");
+        assert!(result.contains("\\n\";"), "{result}");
+        assert!(result.contains("R\"tag("), "{result}");
+        assert!(result.contains(" \\ "), "{result}");
+        assert!(result.contains(")tag\";"), "{result}");
+        assert!(result.contains("= L'a';"), "{result}");
+        assert!(
+            !result.contains("secret") && !result.contains("open"),
+            "{result}"
+        );
+    }
+
+    /// The function `Anonymizer::source` replaces a literal that has no closing quote in a
+    /// C/C++ file, up to the end of its line.
+    #[test]
+    fn unterminated_cpp_literals_are_replaced() {
+        let result = anonymize_cpp("char a = 'secret\nauto b = \"secret\nauto c = R\"(secret\n");
+        assert!(!result.contains("secret"), "{result}");
+        assert_eq!(result.lines().count(), 3);
+    }
+
+    /// The function `Anonymizer::source` replaces the paths in the `#include` directives
+    /// of a C/C++ file, and keeps the standard headers and the extensions.
+    #[test]
+    fn cpp_include_paths_are_replaced_except_standard_headers() {
+        let result = anonymize_cpp(
+            "#include <vector>\n#  include <stdio.h>\n#include \"secret.hpp\" // note\n#include <boost/secret/tool.hpp>\n#include \"../up/./x\"\n#include \".hidden\"\n#include MACRO\n#include <broken\n",
+        );
+        assert!(result.contains("#include <vector>\n"), "{result}");
+        assert!(result.contains("#  include <stdio.h>\n"), "{result}");
+        assert!(
+            !result.contains("secret") && !result.contains("boost"),
+            "{result}"
+        );
+        assert!(!result.contains("note"), "{result}");
+        assert!(result.contains(".hpp\" // "), "{result}");
+        assert!(result.contains("\"../name"), "{result}");
+        assert!(result.contains("/./name"), "{result}");
+        assert!(result.contains("#include NAME"), "{result}");
+        assert!(result.contains("#include <name"), "{result}");
+    }
+
+    /// The function `Anonymizer::source` replaces the names in a macro definition and in
+    /// a condition, and keeps the identifiers in a `#pragma`.
+    #[test]
+    fn cpp_directives_are_anonymized_except_pragma_words() {
+        let result = anonymize_cpp(
+            "#ifndef SECRET_H\n#define SECRET_H\n#pragma once\n#pragma comment(lib, \"secret\")\n#define ADD(a, b) \\\n    ((a) + (b))\n#if defined(FEATURE) && 1\n#endif\n#\n",
+        );
+        assert!(
+            result.starts_with("#ifndef NAME1\n#define NAME1\n"),
+            "{result}"
+        );
+        assert!(result.contains("#pragma once\n"), "{result}");
+        assert!(result.contains("#pragma comment(lib, \""), "{result}");
+        assert!(!result.contains("secret"), "{result}");
+        assert!(result.contains("#define NAME"), "{result}");
+        assert!(result.contains("\\\n"), "{result}");
+        assert!(result.contains("#if defined(NAME"), "{result}");
+        assert!(result.ends_with("#endif\n#\n"), "{result}");
+    }
+
+    /// The function `Anonymizer::source` gives a name the same placeholder in code and in an
+    /// include path.
+    #[test]
+    fn cpp_placeholders_are_consistent() {
+        let result =
+            anonymize_cpp("#include \"parser.h\"\nint parser;\nint parser2;\nint parser;\n");
+        assert!(
+            result.starts_with("#include \"name1.h\"\nint name1;\nint name2;\nint name1;\n"),
+            "{result}"
+        );
+    }
+
+    /// The function `Anonymizer::source` makes a number literal an integer or a floating
+    /// point literal, by its form.
+    #[test]
+    fn cpp_numbers_keep_their_kind() {
+        let result = anonymize_cpp("auto n = {7, 0b101, 1'000ul, 0x1p3, 2e5, .5, 0xE};\n");
+        assert_eq!(result, "auto name1 = {0, 0, 0, 0.0, 0.0, 0.0, 0};\n");
+    }
+
+    /// The function `Anonymizer::source` keeps the structure of a C/C++ file, so the
+    /// anonymized file has the same declarations, includes and test macro calls.
+    #[test]
+    fn anonymized_cpp_still_scans_to_the_same_structure() {
+        let source = "#include \"a.h\"\nnamespace secret {\nint add(int x, int y);\nclass Tool {};\n}\nTEST_CASE(\"adds\") { add(1, 2); }\n";
+        let before = crate::cpp_syntax::scan_cpp(source);
+        let after = crate::cpp_syntax::scan_cpp(&anonymize_cpp(source));
+        assert_eq!(before.declarations.len(), after.declarations.len());
+        assert_eq!(before.includes.len(), after.includes.len());
+        assert_eq!(before.macro_calls.len(), after.macro_calls.len());
+        assert_eq!(after.macro_calls[0].name, "TEST_CASE");
     }
 }
