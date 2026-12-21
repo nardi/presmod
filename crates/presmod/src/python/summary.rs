@@ -69,6 +69,11 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     };
     let mut imports = collect_imports(source, base);
     let mut extern_items = Vec::new();
+    let extern_headers = source
+        .cython
+        .as_ref()
+        .map(|cython| cython.extern_headers.clone())
+        .unwrap_or_default();
     if let Some(cython) = &source.cython {
         // The recovered Python parse reads `from m cimport a, b` as `from m import
         // cimport, a, b`, so each import on the line of a `cimport` statement is removed
@@ -141,6 +146,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         extern_items,
         c_interface,
         tests,
+        extern_headers,
         has_macro_items: false,
         test_module: TestModule::Absent,
     }
@@ -447,5 +453,25 @@ mod tests {
         let python =
             summarize_python_file(&python_source, FileRole::SourceModule { package: "demo" });
         assert_eq!(python.c_interface, crate::summaries::CInterface::Empty);
+    }
+
+    /// The summary of a Cython file lists the headers of its `cdef extern from` statements.
+    #[test]
+    fn a_cython_summary_lists_the_extern_headers() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "_ffi.pyx".to_owned(),
+            "cdef extern from \"_ffi.h\":\n    int run()\n".to_owned(),
+        );
+        let summary = summarize_python_file(&source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(summary.extern_headers.len(), 1);
+        assert_eq!(summary.extern_headers[0].header, "_ffi.h");
+        let plain = SourceFile::parse(
+            Language::Python,
+            "plain.py".to_owned(),
+            "x = 1\n".to_owned(),
+        );
+        let summary = summarize_python_file(&plain, FileRole::SourceModule { package: "demo" });
+        assert!(summary.extern_headers.is_empty());
     }
 }
