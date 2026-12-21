@@ -10,6 +10,8 @@ use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use crate::coverage::CoverageReport;
+use crate::cpp::{IncludeScope, resolve_include};
+use crate::cpp_syntax::CppInclude;
 use crate::frontend::report_module_placement;
 use crate::imports::{ImportBinding, ImportSummary, ModuleFile};
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
@@ -18,8 +20,8 @@ use crate::markdown::write_poster_markdown;
 use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
 use crate::rules::Rule;
-use crate::settings::SettingsError;
-use crate::summaries::{AllItems, CInterface};
+use crate::settings::{RuleLevels, SettingsError};
+use crate::summaries::{AllItems, CInterface, ExternHeader};
 use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files for which `check_project` reports rule violations.
@@ -179,18 +181,17 @@ pub fn check_project<'a>(
             companion_levels.push(lint.levels_for(&companion.path)?);
         }
         for import in &index.module(module).summary.imports {
-            let (file, levels) = match import.file {
-                ModuleFile::Primary => (ViolationFile::SourceModule { module }, primary_levels),
-                ModuleFile::Companion(companion) => {
-                    let companion = usize::from(companion);
-                    (
-                        ViolationFile::Companion { module, companion },
-                        companion_levels[companion],
-                    )
-                }
-            };
+            let (file, levels) =
+                select_module_file(module, import.file, primary_levels, &companion_levels);
             let mut sink = ViolationSink::new(levels, levels);
             report_single_import_violation(index, module, import, file, &mut sink);
+            violations.append(&mut sink.violations);
+        }
+        for header in &index.module(module).summary.extern_headers {
+            let (file, levels) =
+                select_module_file(module, header.file, primary_levels, &companion_levels);
+            let mut sink = ViolationSink::new(levels, levels);
+            report_extern_header_violation(index, module, header, file, &mut sink);
             violations.append(&mut sink.violations);
         }
     }
@@ -222,6 +223,25 @@ pub fn check_project<'a>(
     });
     violations.dedup();
     Ok(violations)
+}
+
+/// Returns the violation file and rule levels for `module_file` in `module`.
+fn select_module_file(
+    module: ModuleId,
+    module_file: ModuleFile,
+    primary_levels: RuleLevels,
+    companion_levels: &[RuleLevels],
+) -> (ViolationFile, RuleLevels) {
+    match module_file {
+        ModuleFile::Primary => (ViolationFile::SourceModule { module }, primary_levels),
+        ModuleFile::Companion(companion) => {
+            let companion = usize::from(companion);
+            (
+                ViolationFile::Companion { module, companion },
+                companion_levels[companion],
+            )
+        }
+    }
 }
 
 /// Returns whether the package `ancestor` is the package `package` or contains it.
@@ -295,6 +315,57 @@ fn report_single_import_violation<'a>(
             file,
             location,
             Some(Cow::Owned(index.format_module_path(target_path))),
+        );
+    }
+}
+
+/// Reports `PMS001` for `header` from a `cdef extern from` statement in a file for `module`.
+///
+/// The header is not read, and its path is resolved like an `#include` directive. Only quoted
+/// headers inside a package directory in the project count, so library headers and `<...>`
+/// headers are ignored.
+fn report_extern_header_violation<'a>(
+    index: &ProjectIndex,
+    module: ModuleId,
+    header: &ExternHeader,
+    file: ViolationFile,
+    sink: &mut ViolationSink<'a>,
+) {
+    if header.angle {
+        return;
+    }
+    let own_package = index.containing_package(module);
+    // The resolution takes the directory of the including module from the last component.
+    let module_path = if index.is_package(module) {
+        format!("{}.__init__", index.module_path(module))
+    } else {
+        index.module_path(module).to_owned()
+    };
+    let scope = IncludeScope {
+        package: &index.layout.package,
+        module_path: Some(&module_path),
+    };
+    let include = CppInclude {
+        target: header.header.clone(),
+        angle: false,
+        line: header.line,
+    };
+    let Some(target_path) = resolve_include(&include, &scope) else {
+        return;
+    };
+    // The path always has the package as its first component, so it has a parent.
+    let target_parent = target_path
+        .rsplit_once('.')
+        .map_or("", |(parent, _)| parent);
+    let is_project_package = index
+        .find_module(target_parent)
+        .is_some_and(|parent| index.is_package(parent));
+    if is_project_package && !is_package_or_ancestor(target_parent, own_package) {
+        sink.report(
+            Rule::DownwardImport,
+            file,
+            ViolationLocation::Line(header.line),
+            Some(Cow::Owned(header.header.clone())),
         );
     }
 }
@@ -877,6 +948,48 @@ mod tests {
                     hidden("src/pkg/user.py", "pkg.sub.inner.hidden"),
                 ]
             );
+        }
+
+        /// A header in a `cdef extern from` statement is a downward import when it is in the
+        /// directory of a package that does not contain the module, and other headers are ignored.
+        #[test]
+        fn an_extern_header_in_another_package_is_a_downward_import() {
+            let cython = "\"\"\"Doc.\"\"\"\n\n__all__ = []\n\ncdef extern from \"{header}\":\n    int value()\n";
+            let violations = |header: &str| {
+                find_violations_with(&[("src/pkg/user.pyx", &cython.replace("{header}", header))])
+            };
+            assert_eq!(
+                violations("sub/inner.h"),
+                [downward("src/pkg/user.pyx", "sub/inner.h")]
+            );
+            assert_eq!(
+                violations("pkg/sub/inner.h"),
+                [downward("src/pkg/user.pyx", "pkg/sub/inner.h")]
+            );
+            assert_eq!(violations("loose.h"), []);
+            assert_eq!(violations("numpy/arrayobject.h"), []);
+            assert_eq!(violations("stdlib.h"), []);
+            assert_eq!(violations("sub/data.inc"), []);
+            let angle = cython.replace("\"{header}\"", "<sub/inner.h>");
+            assert_eq!(find_violations_with(&[("src/pkg/user.pyx", &angle)]), []);
+            let package = find_violations_with(&[(
+                "src/pkg/other/__init__.pyx",
+                &cython.replace("{header}", "../sub/inner.h"),
+            )]);
+            assert_eq!(
+                package,
+                [downward("src/pkg/other/__init__.pyx", "../sub/inner.h")]
+            );
+            let own = find_violations_with(&[(
+                "src/pkg/sub/user.pyx",
+                &cython.replace("{header}", "inner.h"),
+            )]);
+            assert_eq!(own, []);
+            let companion = find_violations_with(&[(
+                "src/pkg/__init__.pxd",
+                "cdef extern from \"sub/inner.h\":\n    int value()\n",
+            )]);
+            assert_eq!(companion, [downward("src/pkg/__init__.pxd", "sub/inner.h")]);
         }
 
         /// A test file is checked as its source module, and a test file without one is skipped.

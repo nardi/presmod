@@ -11,5 +11,6 @@ pub mod interface;
 pub mod layout;
 
 pub use demonstrations::{collect_demonstration_anchors, create_cpp_demonstrations_section};
+pub use imports::{IncludeScope, resolve_include};
 pub use interface::{create_cpp_interface_section, read_cpp_module_docstring, summarize_cpp_file};
 pub use layout::discover_cpp_layout;

@@ -19,9 +19,7 @@ use crate::poster_model::{
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
-use crate::summaries::{
-    AllItem, AllItems, CInterface, DefinitionSummary, FileRole, FileSummary,
-};
+use crate::summaries::{AllItem, AllItems, CInterface, DefinitionSummary, FileRole, FileSummary};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Returns the documentation at the start of the file as a docstring.
