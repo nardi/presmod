@@ -696,6 +696,45 @@ mod tests {
         );
     }
 
+    /// The settings of a C/C++ project are in the report with the other languages, and the
+    /// source files are anonymized.
+    #[test]
+    fn cpp_settings_are_reported_and_cpp_files_are_anonymized() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("CMakeLists.txt"), "project(secret_demo)\n").unwrap();
+        fs::write(
+            root.join("presmod.toml"),
+            "[cpp]\n# Secret note.\ntest-root = \"tests\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/secret_parser.h"),
+            "// Secret parser.\nint secret_parse(const char* secret_text);\n",
+        )
+        .unwrap();
+        let report = assemble_report(&ReportOptions {
+            current_directory: root,
+            paths: &[],
+            message: "",
+            attachments: &[],
+            anonymize: true,
+            output: None,
+        })
+        .unwrap();
+        let config = entry_text(&report, "config/presmod.toml");
+        assert!(config.contains("test-root"), "{config}");
+        assert!(!config.contains("Secret"), "{config}");
+        assert!(report.excluded.is_empty(), "{:?}", report.excluded);
+        assert!(report.files.iter().any(|(name, _)| name.ends_with(".h")));
+        for (name, bytes) in &report.files {
+            let text = String::from_utf8_lossy(bytes).to_lowercase();
+            assert!(!name.contains("secret"), "{name}");
+            assert!(!text.contains("secret"), "{name}: {text}");
+        }
+    }
+
     /// A dry run writes nothing and returns a `ReportSummary` without an archive path.
     #[test]
     fn dry_run_writes_nothing() {
