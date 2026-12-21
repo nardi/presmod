@@ -463,6 +463,183 @@ fn lex(text: &str) -> Lexed {
     lexed
 }
 
+/// The keywords of C and C++, and the word `defined` of the preprocessor.
+pub(crate) const CPP_KEYWORDS: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "compl",
+    "concept",
+    "const",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "continue",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "decltype",
+    "default",
+    "defined",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "false",
+    "final",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "while",
+    "xor",
+    "xor_eq",
+    "_Alignas",
+    "_Alignof",
+    "_Atomic",
+    "_Bool",
+    "_Complex",
+    "_Generic",
+    "_Noreturn",
+    "_Static_assert",
+    "_Thread_local",
+];
+
+/// Returns whether the number literal `number` is a floating point literal, which has a
+/// fraction or an exponent. A hexadecimal literal has an exponent after `p` and not `e`.
+pub(crate) fn is_cpp_float_literal(number: &str) -> bool {
+    let lower = number.to_ascii_lowercase();
+    let exponent = if lower.starts_with("0x") { 'p' } else { 'e' };
+    lower.contains('.') || lower.contains(exponent)
+}
+
+/// The kind of a lexeme that `lex_cpp` returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LexemeKind {
+    /// An identifier or a keyword.
+    Identifier,
+    /// A number literal.
+    Number,
+    /// A string literal, which includes the prefix and a raw string.
+    String,
+    /// A character literal.
+    Character,
+    /// A punctuation character, or the pair `::`.
+    Punctuation,
+    /// A preprocessor directive, which spans all of its continuation lines.
+    Directive,
+    /// A `//` or `/* */` comment.
+    Comment,
+}
+
+/// A token or comment with its byte range in the source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lexeme {
+    /// The kind of the lexeme.
+    pub kind: LexemeKind,
+    /// The byte offset at which the lexeme starts.
+    pub start: usize,
+    /// The byte offset after the end of the lexeme.
+    pub end: usize,
+}
+
+/// Returns the tokens and comments of `text` in source order. Whitespace between the
+/// lexemes is not a lexeme. An unterminated string, character or block comment ends at
+/// the end of its line or file.
+pub(crate) fn lex_cpp(text: &str) -> Vec<Lexeme> {
+    let lexed = lex(text);
+    let mut lexemes: Vec<Lexeme> = lexed
+        .tokens
+        .iter()
+        .map(|token| Lexeme {
+            kind: match token.kind {
+                TokenKind::Ident => LexemeKind::Identifier,
+                TokenKind::Number => LexemeKind::Number,
+                TokenKind::Text => LexemeKind::String,
+                TokenKind::Char => LexemeKind::Character,
+                TokenKind::Punct => LexemeKind::Punctuation,
+                TokenKind::Directive => LexemeKind::Directive,
+            },
+            start: token.start as usize,
+            end: token.end as usize,
+        })
+        .collect();
+    lexemes.extend(lexed.comments.iter().map(|comment| Lexeme {
+        kind: LexemeKind::Comment,
+        start: comment.start as usize,
+        end: comment.end as usize,
+    }));
+    lexemes.sort_by_key(|lexeme| lexeme.start);
+    lexemes
+}
+
 /// Returns the offset after the literal that starts with the quote at `start`.
 ///
 /// A backslash escapes the next byte. A line break ends an unterminated literal and sets
@@ -1514,8 +1691,9 @@ impl Parser<'_> {
 mod tests {
     //! Shows which declarations, directives, comments and macro calls the scanner reads.
     use super::{
-        CppDeclaration, CppFile, CppInclude, CppKind, CppMacroCall, CppUsingNamespace,
-        NESTED_MACROS, scan_cpp,
+        CPP_KEYWORDS, CppDeclaration, CppFile, CppInclude, CppKind, CppMacroCall,
+        CppUsingNamespace, Lexeme, LexemeKind, NESTED_MACROS, is_cpp_float_literal, lex_cpp,
+        scan_cpp,
     };
     use crate::summaries::DefinitionKindName;
 
@@ -2091,6 +2269,55 @@ struct stat* lookup(const char* path) { return nullptr; }
             ));
             let nested: Vec<bool> = file.macro_calls.iter().map(|call| call.nested).collect();
             assert_eq!(nested, [false, true], "{name}");
+        }
+    }
+
+    /// `lex_cpp` returns the tokens and the comments in source order, as `Lexeme` values
+    /// with a `LexemeKind`, and does not return the whitespace.
+    #[test]
+    fn lexemes_have_kinds_and_ranges_in_source_order() {
+        let text = "int x = 1; // note\n#define A 2\n";
+        let lexemes = lex_cpp(text);
+        let kinds: Vec<LexemeKind> = lexemes.iter().map(|lexeme| lexeme.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                LexemeKind::Identifier,
+                LexemeKind::Identifier,
+                LexemeKind::Punctuation,
+                LexemeKind::Number,
+                LexemeKind::Punctuation,
+                LexemeKind::Comment,
+                LexemeKind::Directive,
+            ]
+        );
+        assert_eq!(
+            lexemes[5],
+            Lexeme {
+                kind: LexemeKind::Comment,
+                start: 11,
+                end: 18
+            }
+        );
+        let kinds: Vec<LexemeKind> = lex_cpp("\"s\" 'c'")
+            .iter()
+            .map(|lexeme| lexeme.kind)
+            .collect();
+        assert_eq!(kinds, [LexemeKind::String, LexemeKind::Character]);
+    }
+
+    /// `CPP_KEYWORDS` contains the keywords of C and C++, and `is_cpp_float_literal`
+    /// tells a floating point literal from an integer literal by its fraction or exponent.
+    #[test]
+    fn keywords_and_float_literals_are_recognized() {
+        assert!(CPP_KEYWORDS.contains(&"constexpr"));
+        assert!(CPP_KEYWORDS.contains(&"_Bool"));
+        assert!(!CPP_KEYWORDS.contains(&"vector"));
+        for float in ["1.5", "2E5", ".5", "0x1p3", "1.5f"] {
+            assert!(is_cpp_float_literal(float), "{float}");
+        }
+        for integer in ["7", "0xE", "0b101", "1'000ul"] {
+            assert!(!is_cpp_float_literal(integer), "{integer}");
         }
     }
 }
