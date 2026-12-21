@@ -58,9 +58,12 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         .collect();
     let base = match role {
         FileRole::SourceModule { package } => RelativeImportBase::Package(package),
-        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
-            RelativeImportBase::TestFile
-        }
+        FileRole::TestFile
+        | FileRole::RustModule { .. }
+        | FileRole::RustTests { .. }
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => RelativeImportBase::TestFile,
     };
     let mut imports = collect_imports(source, base);
     let mut extern_items = Vec::new();
@@ -101,7 +104,12 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
                 .collect();
             mark_interface_imports(&mut imports, &names, &declaration_names);
         }
-        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
+        FileRole::TestFile
+        | FileRole::RustModule { .. }
+        | FileRole::RustTests { .. }
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => {
             for definition in &definition_nodes {
                 match definition.statement {
                     DefinitionStatement::Function(_) if is_test_function_name(definition.name) => {

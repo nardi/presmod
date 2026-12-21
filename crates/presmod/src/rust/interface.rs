@@ -300,7 +300,11 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
         FileRole::RustModule { module_path } => {
             summarize_module(source, items, module_path, docstring_summary)
         }
-        FileRole::SourceModule { .. } | FileRole::TestFile => FileSummary {
+        FileRole::SourceModule { .. }
+        | FileRole::TestFile
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => FileSummary {
             docstring_summary,
             all_items: AllItems::Undeclared,
             definitions: Vec::new(),

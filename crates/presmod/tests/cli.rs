@@ -289,7 +289,7 @@ fn the_language_option_selects_one_language() {
     }
     let output = run_presmod(directory.path(), &["check", "--language", "c"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(read_stderr(&output).contains("[possible values: python, rust]"));
+    assert!(read_stderr(&output).contains("[possible values: python, rust, cpp]"));
 }
 
 #[test]

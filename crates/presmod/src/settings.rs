@@ -15,7 +15,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::language::{
     Language, LanguageError, SETTINGS_FILE_NAME, detect_language, detect_languages,
-    has_settings_file_table,
+    has_cpp_build_file, has_settings_file_table,
 };
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
@@ -266,17 +266,74 @@ pub fn load_language_settings(
     language: Language,
 ) -> Result<Settings, SettingsError> {
     let text = read_project_file(&project_root, language)?;
-    parse_language_settings(language, project_root, &text)
+    let mut settings = parse_language_settings(language, project_root, &text)?;
+    if language == Language::Cpp && settings.project_name.is_none() {
+        settings.project_name = read_cpp_project_name(&settings.project_root);
+    }
+    Ok(settings)
+}
+
+/// Returns the project name of a C/C++ project, which is the name in the `project` call
+/// of `CMakeLists.txt` or `meson.build`, or else the name of the root directory.
+fn read_cpp_project_name(project_root: &Path) -> Option<String> {
+    ["CMakeLists.txt", "meson.build"]
+        .iter()
+        .filter_map(|name| std::fs::read_to_string(project_root.join(name)).ok())
+        .find_map(|text| find_project_call_name(&text))
+        .or_else(|| {
+            project_root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+}
+
+/// Returns the first argument of the first `project(` call in the text of a CMake or
+/// Meson file, without quotes. A call that has no name returns `None`.
+pub(crate) fn find_project_call_name(text: &str) -> Option<String> {
+    let lowered = text.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(offset) = lowered[start..].find("project") {
+        let after = start + offset + "project".len();
+        let rest = text[after..].trim_start();
+        let is_word_start = lowered[..start + offset]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_alphanumeric() && character != '_');
+        if is_word_start && let Some(arguments) = rest.strip_prefix('(') {
+            let name: String = arguments
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .chars()
+                .take_while(|character| {
+                    !character.is_whitespace() && !matches!(character, ')' | ',' | '\'' | '"')
+                })
+                .collect();
+            return (!name.is_empty()).then_some(name);
+        }
+        start = after;
+    }
+    None
 }
 
 /// Returns the text of the project file of `language` in `project_root`, with the table
 /// from the settings file added as `merge_settings_file` describes.
 pub fn read_project_file(project_root: &Path, language: Language) -> Result<String, SettingsError> {
     let path = project_root.join(language.project_file_name());
-    let text = std::fs::read_to_string(&path).map_err(|error| SettingsError::Unreadable {
-        path: path.clone(),
-        message: error.to_string(),
-    })?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        // A language without a project file reads the settings file only, which is optional.
+        Err(error)
+            if !language.has_project_file() && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            String::new()
+        }
+        Err(error) => {
+            return Err(SettingsError::Unreadable {
+                path,
+                message: error.to_string(),
+            });
+        }
+    };
     let settings_text = std::fs::read_to_string(project_root.join(SETTINGS_FILE_NAME)).ok();
     merge_settings_file(language, project_root, &text, settings_text.as_deref())
 }
@@ -296,7 +353,8 @@ pub fn merge_settings_file(
     project_text: &str,
     settings_text: Option<&str>,
 ) -> Result<String, SettingsError> {
-    let Some(settings_text) = settings_text else {
+    // For a language without a project file, the project text is the settings file.
+    let Some(settings_text) = settings_text.filter(|_| language.has_project_file()) else {
         return Ok(project_text.to_owned());
     };
     let invalid = |message: String| SettingsError::Invalid {
@@ -346,13 +404,17 @@ pub fn merge_settings_file(
 
 /// Returns the keys at which `merge_settings_file` adds the settings. For Rust, the keys
 /// lead to `workspace.metadata` when the file has a workspace and no package.
-fn created_settings_path(language: Language, table: &toml::Table) -> &'static [&'static str] {
+pub(crate) fn created_settings_path(
+    language: Language,
+    table: &toml::Table,
+) -> &'static [&'static str] {
     match language {
         Language::Python => &["tool", "presmod"],
         Language::Rust if !table.contains_key("package") && table.contains_key("workspace") => {
             &["workspace", "metadata", "presmod"]
         }
         Language::Rust => &["package", "metadata", "presmod"],
+        Language::Cpp => &["cpp"],
     }
 }
 
@@ -387,6 +449,7 @@ pub(crate) fn presmod_settings_path(
                 None
             }
         }
+        Language::Cpp => table.contains_key("cpp").then_some(&["cpp"]),
     }
 }
 
@@ -443,7 +506,10 @@ pub fn find_project_languages(
         if let Some(language) = requested {
             let has_settings_file = std::fs::read_to_string(candidate.join(SETTINGS_FILE_NAME))
                 .is_ok_and(|text| has_settings_file_table(language, &text));
-            if candidate.join(language.project_file_name()).is_file() || has_settings_file {
+            let has_project_file = language.has_project_file()
+                && candidate.join(language.project_file_name()).is_file();
+            let has_build_file = language == Language::Cpp && has_cpp_build_file(candidate);
+            if has_project_file || has_build_file || has_settings_file {
                 return Ok((candidate.to_path_buf(), vec![language]));
             }
         } else {
@@ -496,6 +562,7 @@ pub fn parse_language_settings(
     let name_table = match language {
         Language::Python => file.get("project"),
         Language::Rust => file.get("package"),
+        Language::Cpp => None,
     };
     let project_name = name_table
         .and_then(|table| table.get("name"))
@@ -535,7 +602,13 @@ fn create_lint_settings(
             language.source_extensions().join(",")
         )]
     });
-    let exclude = table.exclude.unwrap_or_default();
+    let exclude = table.exclude.unwrap_or_else(|| {
+        language
+            .default_lint_excludes()
+            .iter()
+            .map(|pattern| (*pattern).to_owned())
+            .collect()
+    });
     let scope = LintScope {
         include: compile_patterns(&include)?,
         exclude: compile_patterns(&exclude)?,
@@ -640,12 +713,13 @@ impl LintSettings {
 mod tests {
     //! Shows how the project settings are parsed and checked.
     use super::{
-        LintScope, LintSettings, RuleLevels, Settings, SettingsError, find_project,
-        find_project_languages, find_project_root, load_language_settings, load_settings,
-        merge_settings_file, parse_language_settings, parse_settings, presmod_settings_path,
-        read_lint_table, read_project_file,
+        LintScope, LintSettings, RuleLevels, Settings, SettingsError, created_settings_path,
+        find_project, find_project_call_name, find_project_languages, find_project_root,
+        load_language_settings, load_settings, merge_settings_file, parse_language_settings,
+        parse_settings, presmod_settings_path, read_lint_table, read_project_file,
     };
     use crate::language::Language;
+    use crate::project_testing::write_project_directory;
     use crate::rules::Rule;
     use crate::rules::RuleLevel;
     use crate::rules::Severity;
@@ -833,7 +907,7 @@ PMC001 = "off"
         let missing = load_settings(Path::new("/")).err().unwrap();
         assert_eq!(
             missing.to_string(),
-            "No project file (`pyproject.toml` or `Cargo.toml`) is in `/` or a parent directory."
+            "No project file (`pyproject.toml`, `Cargo.toml` or `presmod.toml`) is in `/` or a parent directory."
         );
     }
 
@@ -848,7 +922,7 @@ PMC001 = "off"
         assert_eq!(
             error.to_string(),
             format!(
-                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml` or `[package.metadata.presmod]` in `Cargo.toml`.",
+                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml`, `[package.metadata.presmod]` in `Cargo.toml` or `[cpp]` in `presmod.toml`.",
                 directory.path().display()
             )
         );
@@ -1137,5 +1211,61 @@ PMC001 = "off"
         let settings =
             load_language_settings(directory.path().to_path_buf(), Language::Rust).unwrap();
         assert_ne!(settings.fingerprint, changed);
+    }
+
+    /// The function `find_project_call_name` reads the first argument of the first
+    /// `project` call, and ignores other names that contain the word.
+    #[test]
+    fn the_project_name_is_the_first_argument_of_the_project_call() {
+        let name = |text: &str| find_project_call_name(text);
+        assert_eq!(name("project(Demo LANGUAGES CXX)"), Some("Demo".to_owned()));
+        assert_eq!(name("PROJECT ( demo )\n"), Some("demo".to_owned()));
+        assert_eq!(
+            name("project('my-lib', 'cpp', version: '1')"),
+            Some("my-lib".to_owned())
+        );
+        assert_eq!(name("project(\"quoted\")"), Some("quoted".to_owned()));
+        assert_eq!(
+            name("add_subproject(a)\nproject_name(b)\nproject\nproject(real)"),
+            Some("real".to_owned())
+        );
+        assert_eq!(name("project()"), None);
+        assert_eq!(name("cmake_minimum_required(VERSION 3.20)"), None);
+    }
+
+    /// A C/C++ project has the name from `CMakeLists.txt`, from `meson.build` or from its
+    /// directory, and the settings file can set the name of the package.
+    #[test]
+    fn a_cpp_project_name_comes_from_the_build_file_or_the_directory() {
+        let load = |files: &[(&str, &str)]| {
+            let directory = write_project_directory(files);
+            let settings =
+                load_language_settings(directory.path().to_owned(), Language::Cpp).unwrap();
+            (settings, directory)
+        };
+        let (settings, _) = load(&[("CMakeLists.txt", "# Header.\nproject(Demo)\n")]);
+        assert_eq!(settings.project_name.as_deref(), Some("Demo"));
+        let (settings, _) = load(&[("meson.build", "project('mesonic', 'cpp')\n")]);
+        assert_eq!(settings.project_name.as_deref(), Some("mesonic"));
+        let (settings, directory) = load(&[("main.cc", "")]);
+        assert_eq!(
+            settings.project_name.as_deref(),
+            directory.path().file_name().and_then(|name| name.to_str())
+        );
+        let (settings, _) = load(&[
+            ("CMakeLists.txt", "project(Demo)\n"),
+            ("presmod.toml", "[cpp]\npackage = \"custom\"\n"),
+        ]);
+        assert_eq!(settings.package.as_deref(), Some("custom"));
+        assert_eq!(settings.project_name.as_deref(), Some("Demo"));
+    }
+
+    /// The function `created_settings_path` returns the `cpp` table for C/C++.
+    #[test]
+    fn the_cpp_settings_are_in_the_cpp_table() {
+        assert_eq!(
+            created_settings_path(Language::Cpp, &toml::Table::new()),
+            ["cpp"]
+        );
     }
 }

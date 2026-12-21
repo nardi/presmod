@@ -372,7 +372,7 @@ pub fn write_violation_message<W: Write>(
         Rule::UnresolvedInterfaceItem => {
             let interface = match language {
                 Language::Python => "`__all__`",
-                Language::Rust => "The interface",
+                Language::Rust | Language::Cpp => "The interface",
             };
             write!(
                 output,
@@ -483,7 +483,12 @@ pub fn write_violation_message<W: Write>(
             output,
             "The `impl {subject}` block is not in the package of the trait or of the type."
         ),
-        Rule::GlobTestImport => output.write_str("The `tests` module imports items with a glob."),
+        Rule::GlobTestImport => match language {
+            Language::Cpp => output.write_str("The test file has a `using namespace` directive."),
+            Language::Python | Language::Rust => {
+                output.write_str("The `tests` module imports items with a glob.")
+            }
+        },
     }
 }
 
@@ -612,6 +617,19 @@ mod tests {
         assert_eq!(
             write_subject_message(Rule::GlobTestImport, None),
             "The `tests` module imports items with a glob."
+        );
+    }
+
+    /// The message for a glob import in a C/C++ test file names the `using namespace` directive.
+    #[test]
+    fn a_cpp_glob_import_message_names_the_directive() {
+        let files = [
+            ("presmod.toml", "[cpp]\npackage = \"demo\"\n"),
+            ("src/a.h", "/// Declares a.\nint a();\n"),
+        ];
+        assert_eq!(
+            write_project_message(&files, Rule::GlobTestImport, None),
+            "The test file has a `using namespace` directive."
         );
     }
 

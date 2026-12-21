@@ -20,7 +20,7 @@ use crate::index::{ModuleId, ProjectIndex, StorylinePosition};
 use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind, Demonstration,
     DemonstrationsSection, EntryOrigin, IndentedCode, InterfaceEntry, InterfaceSection, Numbering,
-    Poster, PosterKind, Signature, SignatureParameter, TestFileItem,
+    Poster, PosterKind, Signature, SignatureParameter, TestFileItem, format_anchor_name,
 };
 use crate::references::{ReferenceNamespace, ReferenceResolution, ReferenceResolver};
 use crate::rules::Rule;
@@ -643,9 +643,9 @@ fn write_demonstration_anchor<W: Write>(
     demonstration: &Demonstration<'_>,
 ) -> fmt::Result {
     if let Some(class_name) = demonstration.anchor.class_name {
-        write!(output, "{class_name}.")?;
+        write!(output, "{}.", format_anchor_name(class_name))?;
     }
-    output.write_str(demonstration.anchor.function_name)
+    output.write_str(&format_anchor_name(demonstration.anchor.function_name))
 }
 
 /// Renders the poster markdown, with a scratch buffer that each docstring reuses.
@@ -1144,7 +1144,7 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                     write!(self.output, "{number}. ")?;
                 }
                 write_title(self.output, *title, name, TitleSource::Class)?;
-                writeln!(self.output, " {{#{name}}}\n")?;
+                writeln!(self.output, " {{#{}}}\n", format_anchor_name(name))?;
                 if let Some(introduction) = introduction {
                     self.write_test_docstring(introduction, 3)?;
                 }

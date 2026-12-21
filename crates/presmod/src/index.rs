@@ -194,6 +194,12 @@ impl ProjectIndex {
         self.layout.source_modules[module.index()].is_package
     }
 
+    /// Returns whether the module has no file. The layout of a C/C++ project creates such a
+    /// module for each directory that has no module of the same name.
+    pub fn is_virtual(&self, module: ModuleId) -> bool {
+        self.module_file(module).ends_with('/')
+    }
+
     /// Returns the module name without the package path.
     pub fn module_name(&self, module: ModuleId) -> &str {
         let path = self.module_path(module);

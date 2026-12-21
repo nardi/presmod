@@ -14,6 +14,7 @@ use crate::frontend::{
 };
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
 use crate::language::Language;
+use crate::layout::ProjectFile;
 use crate::poster_model::{
     CoverageState, DemonstrationsSection, EntryOrigin, InterfaceEntry, InterfaceSection, Poster,
     PosterKind, PosterTestFile,
@@ -52,6 +53,8 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
     let is_rust = source.language() == Language::Rust;
     let overview = read_module_docstring(source);
     match &overview {
+        // A virtual module has no file, so it has nothing to document.
+        None if index.is_virtual(module) => {}
         None => sink.report(Rule::MissingModuleDocs, file, ViolationLocation::File, None),
         Some(docstring) if !is_one_sentence(docstring.split_first_paragraph().0) => sink.report(
             Rule::MultiSentenceSummary,
@@ -169,8 +172,13 @@ fn complete_definitions<'a>(
         let last_line = source.line_number(definition.full_range.end());
         // A definition that a companion file declares, such as a `cdef` in a `.pxd` file,
         // is measured in the companion, so the coverage report is tried for each file
-        // of the logical module.
-        let companions = &inputs.index.layout.source_modules[inputs.module.index()].companions;
+        // of the logical module. The implementation files of a C/C++ module are not tried,
+        // because a declaration in a header is not measured in the implementation file.
+        let companions: &[ProjectFile] = if source.language() == Language::Cpp {
+            &[]
+        } else {
+            &inputs.index.layout.source_modules[inputs.module.index()].companions
+        };
         let measured = companions.iter().map(|companion| &companion.path).fold(
             coverage.measure_lines(&source.path, first_line, last_line, &test_file.source.path),
             |result, path| match result {
@@ -207,6 +215,8 @@ fn complete_definitions<'a>(
 mod tests {
     //! Shows how posters group demonstrations into chapters and report undemonstrated items.
     use super::{PosterInputs, create_poster};
+    use crate::coverage::CoverageReport;
+    use crate::poster_model::CoverageState;
     use crate::poster_model::EntryOrigin;
     use crate::poster_model::InterfaceEntry;
     use crate::poster_model::InterfaceSection;
@@ -263,6 +273,53 @@ mod tests {
                 assert_eq!(poster.demonstrations.demonstrations().count(), 2);
             },
         );
+    }
+
+    /// A header declaration is not measured in the implementation file of its C/C++ module.
+    #[test]
+    fn a_cpp_declaration_is_not_measured_in_the_implementation_file() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[cpp]\npackage = \"demo\"\n"),
+            (
+                "src/parser.h",
+                "/// Parses a number.\nint parse(int number);\n",
+            ),
+            (
+                "src/parser.cc",
+                "#include \"parser.h\"\nint parse(int number) { return number; }\n",
+            ),
+            (
+                "tests/test_parser.cc",
+                "TEST_CASE(\"parses\") {\n    parse(1);\n}\n",
+            ),
+        ]);
+        let module = project.index.find_module("demo.parser").unwrap();
+        let report = CoverageReport::parse(
+            r#"{"files": {"src/parser.cc": {"executed_lines": [2], "missing_lines": []}}}"#,
+        )
+        .unwrap();
+        let inputs = PosterInputs {
+            index: &project.index,
+            module,
+            source: project.module_source(module).unwrap(),
+            test_source: project.test_source(project.index.test_file(module).unwrap()),
+            coverage: Some(&report),
+        };
+        let levels = RuleLevels(Rule::ALL.map(Rule::default_level));
+        let mut sink = ViolationSink::new(levels, levels);
+        let poster = create_poster(&inputs, &mut sink);
+        let is_not_measured = |entry: &InterfaceEntry<'_>| {
+            matches!(
+                &entry.origin,
+                EntryOrigin::Definition(definition)
+                    if definition.coverage == CoverageState::NotMeasured
+            )
+        };
+        assert!(matches!(
+            &poster.interface,
+            InterfaceSection::Declared(entries)
+                if entries.len() == 1 && entries.iter().all(is_not_measured)
+        ));
     }
 
     /// A definition without a demonstration is reported as an undemonstrated item.

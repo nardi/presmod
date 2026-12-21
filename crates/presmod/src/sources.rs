@@ -1,5 +1,5 @@
 //! Contains `SourceStore`, which contains the source text and the syntax tree for each
-//! parsed file, and `SourceFile`, the entry for one file in Python or Rust.
+//! parsed file, and `SourceFile`, the entry for one file in Python, Rust or C/C++.
 //!
 //! The poster types borrow string slices from the files in the store, so the store is
 //! created before the posters and is not changed while they exist.
@@ -8,6 +8,7 @@ use ruff_python_ast::{ModModule, PySourceType, Stmt};
 use ruff_python_parser::{Parsed, parse_unchecked_source};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use crate::cpp_syntax::{CppFile, scan_cpp};
 use crate::cython::{CythonFile, is_cython_path, scan_cython};
 use crate::language::Language;
 use crate::rust_syntax::{RustSyntax, parse_rust_file};
@@ -18,9 +19,11 @@ pub enum SyntaxTree {
     Python(Parsed<ModModule>),
     /// The syntax tree and the documentation for a Rust file.
     Rust(RustSyntax),
+    /// The declarations, includes and documentation comments of a C/C++ file.
+    Cpp(CppFile),
 }
 
-/// The source text and the syntax tree for one Python or Rust file.
+/// The source text and the syntax tree for one Python, Rust or C/C++ file.
 pub struct SourceFile {
     /// The path relative to the project root, with `/` as the separator.
     pub path: String,
@@ -43,7 +46,8 @@ impl SourceFile {
     /// mode with the Cython declarations scanned separately. The Rust parser does not
     /// recover, so a Rust file with an error has an empty syntax tree. An error in the
     /// body of a Rust function outside test code is not found, because `parse_rust_file`
-    /// removes these bodies.
+    /// removes these bodies. The C/C++ scanner reads the declarations without
+    /// preprocessing, as `scan_cpp` describes.
     pub fn parse(language: Language, path: String, text: String) -> SourceFile {
         let line_starts = std::iter::once(0)
             .chain(
@@ -63,6 +67,7 @@ impl SourceFile {
                 SyntaxTree::Python(parse_unchecked_source(&text, source_type))
             }
             Language::Rust => SyntaxTree::Rust(parse_rust_file(&text)),
+            Language::Cpp => SyntaxTree::Cpp(scan_cpp(&text)),
         };
         let cython =
             (language == Language::Python && is_cython_path(&path)).then(|| scan_cython(&text));
@@ -80,6 +85,7 @@ impl SourceFile {
         match self.syntax {
             SyntaxTree::Python(_) => Language::Python,
             SyntaxTree::Rust(_) => Language::Rust,
+            SyntaxTree::Cpp(_) => Language::Cpp,
         }
     }
 
@@ -88,22 +94,31 @@ impl SourceFile {
         match &self.syntax {
             SyntaxTree::Python(parsed) => parsed.has_syntax_errors(),
             SyntaxTree::Rust(syntax) => syntax.has_errors,
+            SyntaxTree::Cpp(file) => file.has_errors,
         }
     }
 
-    /// Returns the module-level statements, which are empty for a Rust file.
+    /// Returns the module-level statements, which are empty for a Rust or C/C++ file.
     pub fn statements(&self) -> &[Stmt] {
         match &self.syntax {
             SyntaxTree::Python(parsed) => &parsed.syntax().body,
-            SyntaxTree::Rust(_) => &[],
+            SyntaxTree::Rust(_) | SyntaxTree::Cpp(_) => &[],
         }
     }
 
     /// Returns the syntax tree of a Rust file, or `None` for a Python file.
     pub fn rust(&self) -> Option<&RustSyntax> {
         match &self.syntax {
-            SyntaxTree::Python(_) => None,
+            SyntaxTree::Python(_) | SyntaxTree::Cpp(_) => None,
             SyntaxTree::Rust(syntax) => Some(syntax),
+        }
+    }
+
+    /// Returns the scanned declarations of a C/C++ file, or `None` for another file.
+    pub fn cpp(&self) -> Option<&CppFile> {
+        match &self.syntax {
+            SyntaxTree::Cpp(file) => Some(file),
+            SyntaxTree::Python(_) | SyntaxTree::Rust(_) => None,
         }
     }
 
@@ -328,6 +343,17 @@ mod tests {
         assert!(broken.has_syntax_errors());
         assert!(broken.statements().is_empty());
         let valid = SourceFile::parse(Language::Rust, "b.rs".to_owned(), "fn f() {}\n".to_owned());
+        assert!(!valid.has_syntax_errors());
+    }
+
+    /// A C/C++ file reports its syntax errors and has no module-level statements.
+    #[test]
+    fn cpp_files_have_no_statements() {
+        let broken = SourceFile::parse(Language::Cpp, "a.cc".to_owned(), "}\n".to_owned());
+        assert_eq!(broken.language(), Language::Cpp);
+        assert!(broken.has_syntax_errors());
+        assert!(broken.statements().is_empty());
+        let valid = SourceFile::parse(Language::Cpp, "b.cc".to_owned(), "void f() {}\n".to_owned());
         assert!(!valid.has_syntax_errors());
     }
 

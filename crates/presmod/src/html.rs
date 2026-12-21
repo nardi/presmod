@@ -17,7 +17,9 @@ use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlig
 use crate::imports::ImportBinding;
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::markdown::markdown_options;
-use crate::poster_model::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
+use crate::poster_model::{
+    ChapterHeading, EntryOrigin, InterfaceSection, Poster, format_anchor_name,
+};
 use crate::summaries::{DefinitionKindName, FileSummary};
 
 /// The stylesheet for the poster pages.
@@ -106,14 +108,14 @@ fn collect_heading_sources(
     insert_test_heading("demonstrations".to_owned(), 1);
     for chapter in poster.demonstrations.chapters() {
         if let ChapterHeading::TestClass { name, line, .. } = chapter.heading {
-            insert_test_heading(name.to_owned(), line);
+            insert_test_heading(format_anchor_name(name).into_owned(), line);
         }
         for demonstration in chapter.demonstrations() {
             let anchor = match demonstration.anchor.class_name {
                 Some(class_name) => format!("{class_name}.{}", demonstration.anchor.function_name),
                 None => demonstration.anchor.function_name.to_owned(),
             };
-            insert_test_heading(anchor, demonstration.line);
+            insert_test_heading(format_anchor_name(&anchor).into_owned(), demonstration.line);
         }
     }
     sources

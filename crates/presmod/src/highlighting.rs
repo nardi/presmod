@@ -31,7 +31,7 @@ pub fn write_highlighted_code<W: Write>(
     match Language::from_code_fence_tag(tag) {
         Some(Language::Python) => write_highlighted_python(output, code, names),
         Some(Language::Rust) => write_highlighted_rust(output, code, names),
-        None => write_escaped_html(output, code),
+        Some(Language::Cpp) | None => write_escaped_html(output, code),
     }
 }
 
