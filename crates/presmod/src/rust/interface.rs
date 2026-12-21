@@ -312,6 +312,7 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
             extern_items: Vec::new(),
             c_interface: CInterface::Empty,
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
         },
     }
@@ -382,6 +383,7 @@ fn summarize_module(
         extern_items: Vec::new(),
         c_interface: CInterface::Empty,
         tests: Vec::new(),
+        extern_headers: Vec::new(),
         has_macro_items: items.iter().any(|item| matches!(item, Item::Macro(_))),
     }
 }
@@ -430,6 +432,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
         extern_items: Vec::new(),
         c_interface: CInterface::Empty,
         tests,
+        extern_headers: Vec::new(),
         has_macro_items: false,
     }
 }

@@ -75,6 +75,22 @@ pub struct ExternItem {
     pub header: Option<String>,
 }
 
+/// The header that a `cdef extern from` statement names, with the line of the statement.
+///
+/// The statement is the link from a Cython module to a C/C++ header, as `#include` is for
+/// C/C++ and `cimport` is for Cython.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternHeader {
+    /// The name between the quotes or the angle brackets.
+    pub header: String,
+    /// Whether the name is between angle brackets.
+    pub angle: bool,
+    /// Which file in the logical module contains the statement.
+    pub file: ModuleFile,
+    /// The line, counted from 1.
+    pub line: u32,
+}
+
 /// The Cython C interface that a `.pxd` file declares for a module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CInterface {
@@ -108,6 +124,9 @@ pub struct FileSummary {
     /// the summary does not list, so the checks for imported names skip such a module.
     #[serde(default)]
     pub has_macro_items: bool,
+    /// The headers that `cdef extern from` statements name in a Cython file. The index does
+    /// not resolve them, because the headers are modules of another language.
+    pub extern_headers: Vec<ExternHeader>,
 }
 
 /// Merges the summary of a companion file, such as a `.pxd` or `.pyi` file, into the
@@ -163,6 +182,10 @@ pub fn merge_companion_summary(
         module.imports.push(import);
     }
     module.extern_items.extend(companion.extern_items);
+    for mut header in companion.extern_headers {
+        header.file = file;
+        module.extern_headers.push(header);
+    }
 }
 
 /// The role of a file in the project, which sets the base for relative imports.
@@ -190,8 +213,8 @@ pub enum FileRole<'p> {
 mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
-        AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternItem, FileRole,
-        FileSummary, merge_companion_summary,
+        AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternHeader,
+        ExternItem, FileRole, FileSummary, merge_companion_summary,
     };
     use crate::imports::{ImportBinding, ImportLocation, ImportSummary, ModuleFile};
     use crate::language::Language;
@@ -213,6 +236,7 @@ mod tests {
             extern_items: Vec::new(),
             c_interface: CInterface::Empty,
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
         };
         let companion = FileSummary {
@@ -254,6 +278,7 @@ mod tests {
                 "read_clock".to_owned(),
             ]),
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
         };
         merge_companion_summary(&mut module, "src/demo/_native.pxd", 0, companion);
@@ -294,6 +319,7 @@ mod tests {
             extern_items: Vec::new(),
             c_interface: CInterface::Empty,
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
         };
         let companion = FileSummary {
@@ -307,6 +333,7 @@ mod tests {
             extern_items: Vec::new(),
             c_interface: CInterface::Declared(vec!["ignored".to_owned()]),
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
         };
         merge_companion_summary(&mut module, "src/demo/_native.pyi", 0, companion);
@@ -442,5 +469,42 @@ mod tests {
         );
         assert_eq!(tests_summary.tests, ["run_starts"]);
         assert!(tests_summary.definitions.is_empty());
+    }
+
+    /// The function `merge_companion_summary` adds the extern headers of a `.pxd` companion
+    /// to the headers of the module.
+    #[test]
+    fn a_companion_adds_its_extern_headers() {
+        let header = |name: &str, file: ModuleFile| ExternHeader {
+            header: name.to_owned(),
+            angle: false,
+            file,
+            line: 1,
+        };
+        let create = |headers: Vec<ExternHeader>| FileSummary {
+            docstring_summary: None,
+            all_items: AllItems::Undeclared,
+            definitions: Vec::new(),
+            imports: Vec::new(),
+            extern_items: Vec::new(),
+            c_interface: CInterface::Empty,
+            tests: Vec::new(),
+            extern_headers: headers,
+            has_macro_items: false,
+        };
+        let mut module = create(vec![header("a.h", ModuleFile::Primary)]);
+        merge_companion_summary(
+            &mut module,
+            "src/demo/_native.pxd",
+            0,
+            create(vec![header("b.h", ModuleFile::Primary)]),
+        );
+        assert_eq!(
+            module.extern_headers,
+            [
+                header("a.h", ModuleFile::Primary),
+                header("b.h", ModuleFile::Companion(0)),
+            ]
+        );
     }
 }
