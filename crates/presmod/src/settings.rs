@@ -1,6 +1,6 @@
 //! Contains `Settings` and `load_settings`, which reads the `[tool.presmod]` table in
-//! `pyproject.toml` or the `[package.metadata.presmod]` table in `Cargo.toml`, and
-//! `LintScope`, which matches the `include` and `exclude` patterns.
+//! `pyproject.toml`, the `[package.metadata.presmod]` table in `Cargo.toml` or a table in
+//! the settings file, and `LintScope`, which matches the `include` and `exclude` patterns.
 //!
 //! The settings are read once for each command. All other modules receive them as a
 //! reference, so this module is the only place that knows the table layout.
@@ -20,7 +20,7 @@ use crate::language::{
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
 
-/// The settings for one project, from `pyproject.toml` or `Cargo.toml`.
+/// The settings for one project, from its project file or the settings file.
 pub struct Settings {
     /// The language of the project.
     pub language: Language,
