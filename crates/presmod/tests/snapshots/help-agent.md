@@ -45,32 +45,32 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ## Rules
 
-- `PM001` A source module has no module docs. Languages: Python, Rust.
-- `PM002` A source module has no `__all__`. Languages: Python.
-- `PM003` A source module assigns a value to `__all__` that is not a list or tuple with only string literals. Languages: Python.
-- `PM004` The public interface contains an item that the module does not define or import. Languages: Python, Rust.
-- `PM005` A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. Languages: Python, Rust.
-- `PM006` A test file has no source module. Languages: Python.
-- `PM007` Two source modules map to the same test file name. Languages: Python.
-- `PM008` A test module has no module docs. Languages: Python, Rust.
-- `PM009` A test or a chapter has no docs. Languages: Python, Rust.
-- `PM010` The first paragraph of the docs for a test or a chapter is not one sentence. Languages: Python, Rust.
-- `PM011` A chapter contains another chapter. Languages: Python, Rust.
-- `PM012` A defined item in the public interface has no demonstration that refers to it. Languages: Python, Rust.
-- `PM013` A reference link label or code span does not resolve. Languages: Python, Rust.
-- `PM014` Modules in one package form an import cycle that the removal steps do not remove. Languages: Python, Rust.
-- `PM015` No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. Languages: Python, Rust.
-- `PM016` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Languages: Python.
-- `PM017` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust.
-- `PM018` A defined item in the public interface has no item docs. Languages: Python, Rust.
-- `PM019` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Languages: Python.
-- `PM020` A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. Languages: Python, Rust.
-- `PM021` A project import takes an item that is not part of the public interface of the module that it imports from. Languages: Python, Rust.
-- `PM022` A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. Languages: Rust.
-- `PM023` A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. Languages: Rust.
-- `PM024` A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. Languages: Rust.
-- `PM025` An inherent `impl` block is in another module than the type that it extends. Languages: Rust.
-- `PM026` A trait `impl` block is not directly in the package of its trait or of its type. Languages: Rust.
-- `PM027` The `tests` module of a Rust file, or a module in it, imports items with a glob, as in `use super::*`. Languages: Rust.
+- `PMD001` A source module has no module docs. Languages: Python, Rust.
+- `PMD002` A defined item in the public interface has no item docs. Languages: Python, Rust.
+- `PMD003` A test module has no module docs. Languages: Python, Rust.
+- `PMD004` A test or a chapter has no docs. Languages: Python, Rust.
+- `PMD005` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust.
+- `PMD006` The first paragraph of the docs for a test or a chapter is not one sentence. Languages: Python, Rust.
+- `PMD007` A reference link label or code span does not resolve. Languages: Python, Rust.
+- `PMD008` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Languages: Python.
+- `PMI001` A source module has no `__all__`. Languages: Python.
+- `PMI002` A source module assigns a value to `__all__` that is not a list or tuple with only string literals. Languages: Python.
+- `PMI003` The public interface contains an item that the module does not define or import. Languages: Python, Rust.
+- `PMI004` A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. Languages: Rust.
+- `PMT001` A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. Languages: Python, Rust.
+- `PMT002` A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. Languages: Rust.
+- `PMT003` A test file has no source module. Languages: Python.
+- `PMT004` Two source modules map to the same test file name. Languages: Python.
+- `PMT005` A chapter contains another chapter. Languages: Python, Rust.
+- `PMT006` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Languages: Python.
+- `PMT007` The `tests` module of a Rust file, or a module in it, imports items with a glob, as in `use super::*`. Languages: Rust.
+- `PMC001` A defined item in the public interface has no demonstration that refers to it. Languages: Python, Rust.
+- `PMC002` No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. Languages: Python, Rust.
+- `PMS001` A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. Languages: Python, Rust.
+- `PMS002` A project import takes an item that is not part of the public interface of the module that it imports from. Languages: Python, Rust.
+- `PMS003` Modules in one package form an import cycle that the removal steps do not remove. Languages: Python, Rust.
+- `PMS004` A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. Languages: Rust.
+- `PMS005` An inherent `impl` block is in another module than the type that it extends. Languages: Rust.
+- `PMS006` A trait `impl` block is not directly in the package of its trait or of its type. Languages: Rust.
 
 Run `presmod explain CODE` for the full text of a rule.

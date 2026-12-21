@@ -67,7 +67,7 @@ A module that goes away.
 ## Public interface
 
 > [!NOTE]
-> **PM002** This module has no `__all__`, so the poster has no public interface.
+> **PMI001** This module has no `__all__`, so the poster has no public interface.
 
 # `added`
 
@@ -98,7 +98,7 @@ A value.
 ## Demonstrations {#demonstrations}
 
 > [!NOTE]
-> **PM005** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.
+> **PMT001** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.
 
 # `moved`
 

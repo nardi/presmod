@@ -75,8 +75,8 @@ pub fn create_interface_section<'a>(
     }
 }
 
-/// Creates the demonstrations section for a test file and reports `PM008` to `PM011` and
-/// `PM019`.
+/// Creates the demonstrations section for a test file and reports `PMD003` to `PMT005` and
+/// `PMT006`.
 pub fn create_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,

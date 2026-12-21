@@ -148,7 +148,7 @@ macro_rules! define_rules {
             /// All rules, in the order of their codes.
             pub const ALL: [Rule; Rule::COUNT] = [$(Rule::$variant),*];
 
-            /// Returns the rule code, such as `PM001`.
+            /// Returns the rule code, such as `PMD001`.
             pub fn code(self) -> &'static str {
                 const CODES: [&str; Rule::COUNT] = [$($code),*];
                 CODES[self.index()]
@@ -179,7 +179,7 @@ macro_rules! define_rules {
 
 define_rules! {
     MissingModuleDocs {
-        code: "PM001",
+        code: "PMD001",
         name: "missing-module-docs",
         summary: "A source module has no module docs.",
         explanation: "The module docs are the overview on the poster. Their first paragraph is also \
@@ -199,102 +199,27 @@ define_rules! {
             },
         },
     },
-    MissingAll {
-        code: "PM002",
-        name: "missing-all",
-        summary: "A source module has no `__all__`.",
-        explanation: "`__all__` is the public interface of the module. The poster shows an entry for each item in `__all__`, in the same order. A module without public items has the value `[]`.",
+    MissingItemDocs {
+        code: "PMD002",
+        name: "missing-item-docs",
+        summary: "A defined item in the public interface has no item docs.",
+        explanation: "The item docs of a defined item are the text of its entry on the poster. An item that the module only re-exports does not count, because its docs are in the module that \
+                      defines it.",
         profiles: {
             Python: {
-                fix: "Add `__all__ = [\"name\", ...]` after the imports, with the items that other modules use.",
-            },
-        },
-    },
-    NonLiteralAll {
-        code: "PM003",
-        name: "non-literal-all",
-        summary: "A source module assigns a value to `__all__` that is not a list or tuple with only \
-                  string literals.",
-        explanation: "`presmod` reads the code and does not run it. It can therefore read `__all__` only \
-                      when the value is a list or tuple of string literals. A computed value, or a later \
-                      change with `+=` or `extend`, is not visible.",
-        profiles: {
-            Python: {
-                fix: "Write the names as string literals in one list, such as \
-                      `__all__ = [\"parse\", \"tokenize\"]`.",
-            },
-        },
-    },
-    UnresolvedInterfaceItem {
-        code: "PM004",
-        name: "unresolved-interface-item",
-        summary: "The public interface contains an item that the module does not define or import.",
-        explanation: "The poster shows an entry for each item in the public interface. The entry for an item that the module does not define or import shows only the name.",
-        profiles: {
-            Python: {
-                details: "An item in `__all__` that the module does not define or import also causes an \
-                          error in `from module import *`.",
-                fix: "Remove the item from `__all__`, or define or import it in the module. Check the \
-                      spelling of the name.",
+                details: "A class or function has its docstring in its body. A module-level attribute \
+                          has it as a string on the line below its assignment.",
+                fix: "Add a docstring that says what the object is and what its purpose is. For an \
+                      attribute, add a string on the line below the assignment.",
             },
             Rust: {
-                details: "A `pub mod` item with an inline body has no file, so its name does not \
-                          resolve.",
-                fix: "Move the body of the module into its own file, and declare the module with \
-                      `pub mod name;`.",
-            },
-        },
-    },
-    MissingTestModule {
-        code: "PM005",
-        name: "missing-test-module",
-        summary: "A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count.",
-        explanation: "The tests in the test module are the demonstrations on the poster.",
-        profiles: {
-            Python: {
-                details: "The test module is a test file in the mirrored location under the test root, \
-                          or next to the module. The message gives the expected path.",
-                fix: "Create the test file at the expected path. Add a module docstring and one test for \
-                      each behavior that a reader must know.",
-            },
-            Rust: {
-                details: "The test module is the `tests` module at the end of the file.",
-                fix: "Add `#[cfg(test)] mod tests { ... }` at the end of the file. Add `//!` comments \
-                      and one `#[test]` function for each behavior that a reader must know.",
-            },
-        },
-    },
-    OrphanTestFile {
-        code: "PM006",
-        name: "orphan-test-file",
-        summary: "A test file has no source module.",
-        explanation: "A test file maps to the source module with the same name, in the mirrored location \
-                      or next to it. A test file without a source module is not on a poster. This often \
-                      occurs after a module is renamed or moved.",
-        profiles: {
-            Python: {
-                fix: "Rename or move the test file so that it matches its source module, as in \
-                      `src/demo/tokens.py` and `tests/demo/test_tokens.py`. Exclude the file in \
-                      `[tool.presmod.lint]` if it is not a test file for one module, such as an \
-                      integration test.",
-            },
-        },
-    },
-    SharedTestFile {
-        code: "PM007",
-        name: "shared-test-file",
-        summary: "Two source modules map to the same test file name.",
-        explanation: "The modules `_tokens.py` and `tokens.py` both map to `test_tokens.py`, because the test \
-                      file name does not contain the leading underscore. The test file then cannot belong to \
-                      one poster, so neither poster has demonstrations.",
-        profiles: {
-            Python: {
-                fix: "Rename one of the modules.",
+                details: "The item docs are the `///` comments above the item.",
+                fix: "Add `///` comments that say what the item is and what its purpose is.",
             },
         },
     },
     MissingTestModuleDocs {
-        code: "PM008",
+        code: "PMD003",
         name: "missing-test-module-docs",
         summary: "A test module has no module docs.",
         explanation: "The module docs of the test module are the introduction to the demonstrations on \
@@ -311,7 +236,7 @@ define_rules! {
         },
     },
     MissingTestDocs {
-        code: "PM009",
+        code: "PMD004",
         name: "missing-test-docs",
         summary: "A test or a chapter has no docs.",
         explanation: "The first paragraph of the docs is the title of the demonstration or the chapter. \
@@ -333,8 +258,27 @@ define_rules! {
             },
         },
     },
+    MultiSentenceSummary {
+        code: "PMD005",
+        name: "multi-sentence-summary",
+        summary: "The first paragraph of the module docs of a source module is not one sentence.",
+        explanation: "The first paragraph of the module docs is the summary of the module. The table of \
+                      contents and the navigation show the summary without the rest of the module docs. \
+                      A paragraph is one sentence when it ends with `.`, `?` or `!` and has no other \
+                      sentence end outside code spans.",
+        profiles: {
+            Python: {
+                fix: "Start the module docstring with one sentence that says what the module contains, \
+                      and put the details in the next paragraphs.",
+            },
+            Rust: {
+                fix: "Start the `//!` comments with one sentence that says what the module contains, \
+                      and put the details in the next paragraphs.",
+            },
+        },
+    },
     GeneratedTitle {
-        code: "PM010",
+        code: "PMD006",
         name: "generated-title",
         summary: "The first paragraph of the docs for a test or a chapter is not one sentence.",
         explanation: "The title of a demonstration is the first paragraph of its docs when it is one \
@@ -350,8 +294,165 @@ define_rules! {
             },
         },
     },
+    UnresolvedReference {
+        code: "PMD007",
+        name: "unresolved-reference",
+        summary: "A reference link label or code span does not resolve.",
+        explanation: "Docs can refer to an item with a reference link, such as `[parse][]`, or with a \
+                      code span that contains a module path in the project. The poster shows the link \
+                      only when the name resolves. A reference link label is a name in the namespace of \
+                      the module or a full module path.",
+        profiles: {
+            Python: {
+                details: "A module path is a dotted path, such as `` `demo.parse` ``. A label that starts \
+                          with `.` does not resolve.",
+                fix: "Correct the name, or write the path from the top-level package.",
+            },
+            Rust: {
+                details: "A module path has `::` as the separator and starts with `crate`, `self`, \
+                          `super` or the crate name, such as `` `crate::parse` ``.",
+                fix: "Correct the name, or write the path from `crate`.",
+            },
+        },
+    },
+    EscapedMath {
+        code: "PMD008",
+        name: "escaped-math",
+        summary: "A docstring that is not a raw string contains math with a control character from an \
+                  escape sequence, such as `\\f` in `\\frac`.",
+        explanation: "In a docstring that is not a raw string, Python reads `\\f` as a form feed and `\\b` as \
+                      a backspace. The math on the poster then contains a control character in place of the \
+                      LaTeX command.",
+        profiles: {
+            Python: {
+                fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
+            },
+        },
+    },
+    MissingAll {
+        code: "PMI001",
+        name: "missing-all",
+        summary: "A source module has no `__all__`.",
+        explanation: "`__all__` is the public interface of the module. The poster shows an entry for each item in `__all__`, in the same order. A module without public items has the value `[]`.",
+        profiles: {
+            Python: {
+                fix: "Add `__all__ = [\"name\", ...]` after the imports, with the items that other modules use.",
+            },
+        },
+    },
+    NonLiteralAll {
+        code: "PMI002",
+        name: "non-literal-all",
+        summary: "A source module assigns a value to `__all__` that is not a list or tuple with only \
+                  string literals.",
+        explanation: "`presmod` reads the code and does not run it. It can therefore read `__all__` only \
+                      when the value is a list or tuple of string literals. A computed value, or a later \
+                      change with `+=` or `extend`, is not visible.",
+        profiles: {
+            Python: {
+                fix: "Write the names as string literals in one list, such as \
+                      `__all__ = [\"parse\", \"tokenize\"]`.",
+            },
+        },
+    },
+    UnresolvedInterfaceItem {
+        code: "PMI003",
+        name: "unresolved-interface-item",
+        summary: "The public interface contains an item that the module does not define or import.",
+        explanation: "The poster shows an entry for each item in the public interface. The entry for an item that the module does not define or import shows only the name.",
+        profiles: {
+            Python: {
+                details: "An item in `__all__` that the module does not define or import also causes an \
+                          error in `from module import *`.",
+                fix: "Remove the item from `__all__`, or define or import it in the module. Check the \
+                      spelling of the name.",
+            },
+            Rust: {
+                details: "A `pub mod` item with an inline body has no file, so its name does not \
+                          resolve.",
+                fix: "Move the body of the module into its own file, and declare the module with \
+                      `pub mod name;`.",
+            },
+        },
+    },
+    GlobReexport {
+        code: "PMI004",
+        name: "glob-reexport",
+        summary: "A Rust file re-exports the items of a module with a glob, as in `pub use path::*`.",
+        explanation: "A re-export with a glob adds items to the interface that the file does not list. \
+                      The poster and the checks for imports then cannot show which items the file exports. A `use` item with a glob and with private visibility does not violate the \
+                      rule.",
+        profiles: {
+            Rust: {
+                fix: "Name each item in the `pub use` item, as in `pub use path::{first, second}`.",
+            },
+        },
+    },
+    MissingTestModule {
+        code: "PMT001",
+        name: "missing-test-module",
+        summary: "A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count.",
+        explanation: "The tests in the test module are the demonstrations on the poster.",
+        profiles: {
+            Python: {
+                details: "The test module is a test file in the mirrored location under the test root, \
+                          or next to the module. The message gives the expected path.",
+                fix: "Create the test file at the expected path. Add a module docstring and one test for \
+                      each behavior that a reader must know.",
+            },
+            Rust: {
+                details: "The test module is the `tests` module at the end of the file.",
+                fix: "Add `#[cfg(test)] mod tests { ... }` at the end of the file. Add `//!` comments \
+                      and one `#[test]` function for each behavior that a reader must know.",
+            },
+        },
+    },
+    MisplacedTestModule {
+        code: "PMT002",
+        name: "misplaced-test-module",
+        summary: "A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end \
+                  of the file.",
+        explanation: "The `tests` module of a file contains its demonstrations, and the poster reads it \
+                      as the test module of the file. The module must have a body in the same file, the \
+                      attribute `#[cfg(test)]` and the last position in the file, so that the \
+                      demonstrations follow the code that they show.",
+        profiles: {
+            Rust: {
+                fix: "Write `#[cfg(test)] mod tests { ... }` as the last item of the file.",
+            },
+        },
+    },
+    OrphanTestFile {
+        code: "PMT003",
+        name: "orphan-test-file",
+        summary: "A test file has no source module.",
+        explanation: "A test file maps to the source module with the same name, in the mirrored location \
+                      or next to it. A test file without a source module is not on a poster. This often \
+                      occurs after a module is renamed or moved.",
+        profiles: {
+            Python: {
+                fix: "Rename or move the test file so that it matches its source module, as in \
+                      `src/demo/tokens.py` and `tests/demo/test_tokens.py`. Exclude the file in \
+                      `[tool.presmod.lint]` if it is not a test file for one module, such as an \
+                      integration test.",
+            },
+        },
+    },
+    SharedTestFile {
+        code: "PMT004",
+        name: "shared-test-file",
+        summary: "Two source modules map to the same test file name.",
+        explanation: "The modules `_tokens.py` and `tokens.py` both map to `test_tokens.py`, because the test \
+                      file name does not contain the leading underscore. The test file then cannot belong to \
+                      one poster, so neither poster has demonstrations.",
+        profiles: {
+            Python: {
+                fix: "Rename one of the modules.",
+            },
+        },
+    },
     NestedChapter {
-        code: "PM011",
+        code: "PMT005",
         name: "nested-chapter",
         summary: "A chapter contains another chapter.",
         explanation: "A chapter on the poster cannot contain another chapter. The poster shows the \
@@ -367,8 +468,38 @@ define_rules! {
             },
         },
     },
-    UndemonstratedItem {
-        code: "PM012",
+    LateTestDefinition {
+        code: "PMT006",
+        name: "late-test-definition",
+        summary: "A test, fixture or helper in a test file uses a module-level name that the file defines \
+                  further down.",
+        explanation: "A test file reads from top to bottom, and its helpers and fixtures are part of the \
+                      demonstrations at their positions in the file. A use is a name in the body, the \
+                      decorators or the default values of a top-level function or class. A parameter of a \
+                      test or fixture is also a use when a module-level fixture has its name. The first \
+                      binding of each module-level name counts.",
+        profiles: {
+            Python: {
+                fix: "Move the definition above the first test, fixture or helper that uses it.",
+            },
+        },
+    },
+    GlobTestImport {
+        code: "PMT007",
+        name: "glob-test-import",
+        summary: "The `tests` module of a Rust file, or a module in it, imports items with a glob, as in \
+                  `use super::*`.",
+        explanation: "A glob import does not show which items of the module under test the \
+                      demonstrations use, and each chapter repeats it. A `use` item that names the \
+                      module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
+                      imports in other modules do not violate the rule.",
+        profiles: {
+            Rust: {
+                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of each item, as in `tokens::tokenize`. You can also import each item that the tests use.",
+            },
+        },
+    },    UndemonstratedItem {
+        code: "PMC001",
         name: "undemonstrated-item",
         summary: "A defined item in the public interface has no demonstration that refers to it.",
         explanation: "Each interface entry links to the demonstrations that refer to the item. A use in \
@@ -391,51 +522,8 @@ define_rules! {
             },
         },
     },
-    UnresolvedReference {
-        code: "PM013",
-        name: "unresolved-reference",
-        summary: "A reference link label or code span does not resolve.",
-        explanation: "Docs can refer to an item with a reference link, such as `[parse][]`, or with a \
-                      code span that contains a module path in the project. The poster shows the link \
-                      only when the name resolves. A reference link label is a name in the namespace of \
-                      the module or a full module path.",
-        profiles: {
-            Python: {
-                details: "A module path is a dotted path, such as `` `demo.parse` ``. A label that starts \
-                          with `.` does not resolve.",
-                fix: "Correct the name, or write the path from the top-level package.",
-            },
-            Rust: {
-                details: "A module path has `::` as the separator and starts with `crate`, `self`, \
-                          `super` or the crate name, such as `` `crate::parse` ``.",
-                fix: "Correct the name, or write the path from `crate`.",
-            },
-        },
-    },
-    ImportCycle {
-        code: "PM014",
-        name: "import-cycle",
-        summary: "Modules in one package form an import cycle that the removal steps do not remove.",
-        explanation: "The storyline orders the modules in a package so that each module comes after the \
-                      modules that it imports. In a cycle, the removal steps first remove each dependency \
-                      whose imported items the interface declarations do not use. The modules in a cycle \
-                      that remains have no order in the storyline.",
-        profiles: {
-            Python: {
-                details: "An import inside a function does not count. A second removal step removes each \
-                          dependency whose imports are only in an `if TYPE_CHECKING:` block.",
-                fix: "Move the shared code into a new module that both modules import, or move one \
-                      import into the function that uses it.",
-            },
-            Rust: {
-                details: "Only the `use` items at the top level of the file count.",
-                fix: "Move the shared code into a new module that both modules import, or move one \
-                      `use` item into the function that uses it.",
-            },
-        },
-    },
     UncoveredItem {
-        code: "PM015",
+        code: "PMC002",
         name: "uncovered-item",
         summary: "No test in the module's own test module executes a defined item in the public \
                   interface. This check needs a coverage report.",
@@ -455,76 +543,8 @@ define_rules! {
             },
         },
     },
-    EscapedMath {
-        code: "PM016",
-        name: "escaped-math",
-        summary: "A docstring that is not a raw string contains math with a control character from an \
-                  escape sequence, such as `\\f` in `\\frac`.",
-        explanation: "In a docstring that is not a raw string, Python reads `\\f` as a form feed and `\\b` as \
-                      a backspace. The math on the poster then contains a control character in place of the \
-                      LaTeX command.",
-        profiles: {
-            Python: {
-                fix: "Add the prefix `r` to the docstring, as in `r\"\"\"...\"\"\"`.",
-            },
-        },
-    },
-    MultiSentenceSummary {
-        code: "PM017",
-        name: "multi-sentence-summary",
-        summary: "The first paragraph of the module docs of a source module is not one sentence.",
-        explanation: "The first paragraph of the module docs is the summary of the module. The table of \
-                      contents and the navigation show the summary without the rest of the module docs. \
-                      A paragraph is one sentence when it ends with `.`, `?` or `!` and has no other \
-                      sentence end outside code spans.",
-        profiles: {
-            Python: {
-                fix: "Start the module docstring with one sentence that says what the module contains, \
-                      and put the details in the next paragraphs.",
-            },
-            Rust: {
-                fix: "Start the `//!` comments with one sentence that says what the module contains, \
-                      and put the details in the next paragraphs.",
-            },
-        },
-    },
-    MissingItemDocs {
-        code: "PM018",
-        name: "missing-item-docs",
-        summary: "A defined item in the public interface has no item docs.",
-        explanation: "The item docs of a defined item are the text of its entry on the poster. An item that the module only re-exports does not count, because its docs are in the module that \
-                      defines it.",
-        profiles: {
-            Python: {
-                details: "A class or function has its docstring in its body. A module-level attribute \
-                          has it as a string on the line below its assignment.",
-                fix: "Add a docstring that says what the object is and what its purpose is. For an \
-                      attribute, add a string on the line below the assignment.",
-            },
-            Rust: {
-                details: "The item docs are the `///` comments above the item.",
-                fix: "Add `///` comments that say what the item is and what its purpose is.",
-            },
-        },
-    },
-    LateTestDefinition {
-        code: "PM019",
-        name: "late-test-definition",
-        summary: "A test, fixture or helper in a test file uses a module-level name that the file defines \
-                  further down.",
-        explanation: "A test file reads from top to bottom, and its helpers and fixtures are part of the \
-                      demonstrations at their positions in the file. A use is a name in the body, the \
-                      decorators or the default values of a top-level function or class. A parameter of a \
-                      test or fixture is also a use when a module-level fixture has its name. The first \
-                      binding of each module-level name counts.",
-        profiles: {
-            Python: {
-                fix: "Move the definition above the first test, fixture or helper that uses it.",
-            },
-        },
-    },
     DownwardImport {
-        code: "PM020",
+        code: "PMS001",
         name: "downward-import",
         summary: "A module imports a module that does not belong to the package of the importing module \
                   or to an ancestor of that package.",
@@ -549,7 +569,7 @@ define_rules! {
         },
     },
     HiddenItemImport {
-        code: "PM021",
+        code: "PMS002",
         name: "hidden-item-import",
         summary: "A project import takes an item that is not part of the public interface of the module that \
                   it imports from.",
@@ -558,8 +578,8 @@ define_rules! {
         profiles: {
             Python: {
                 details: "Only `from m import n` is checked, and a star import does not violate the \
-                          rule. A module without a literal `__all__` is skipped, because `PM002` or \
-                          `PM003` reports it. A test file also violates the rule when it imports an item from its own source module that is not in `__all__`, because a demonstration \
+                          rule. A module without a literal `__all__` is skipped, because `PMI001` or \
+                          `PMI002` reports it. A test file also violates the rule when it imports an item from its own source module that is not in `__all__`, because a demonstration \
                           shows the interface.",
                 fix: "Import an item that is in `__all__`, or add the item to the `__all__` of the module \
                       that defines it.",
@@ -572,8 +592,30 @@ define_rules! {
             },
         },
     },
+    ImportCycle {
+        code: "PMS003",
+        name: "import-cycle",
+        summary: "Modules in one package form an import cycle that the removal steps do not remove.",
+        explanation: "The storyline orders the modules in a package so that each module comes after the \
+                      modules that it imports. In a cycle, the removal steps first remove each dependency \
+                      whose imported items the interface declarations do not use. The modules in a cycle \
+                      that remains have no order in the storyline.",
+        profiles: {
+            Python: {
+                details: "An import inside a function does not count. A second removal step removes each \
+                          dependency whose imports are only in an `if TYPE_CHECKING:` block.",
+                fix: "Move the shared code into a new module that both modules import, or move one \
+                      import into the function that uses it.",
+            },
+            Rust: {
+                details: "Only the `use` items at the top level of the file count.",
+                fix: "Move the shared code into a new module that both modules import, or move one \
+                      `use` item into the function that uses it.",
+            },
+        },
+    },
     InlineModule {
-        code: "PM022",
+        code: "PMS004",
         name: "inline-module",
         summary: "A Rust file declares a module with an inline body or a `#[path]` attribute, and the module \
                   is not the `tests` module.",
@@ -589,36 +631,8 @@ define_rules! {
             },
         },
     },
-    MisplacedTestModule {
-        code: "PM023",
-        name: "misplaced-test-module",
-        summary: "A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end \
-                  of the file.",
-        explanation: "The `tests` module of a file contains its demonstrations, and the poster reads it \
-                      as the test module of the file. The module must have a body in the same file, the \
-                      attribute `#[cfg(test)]` and the last position in the file, so that the \
-                      demonstrations follow the code that they show.",
-        profiles: {
-            Rust: {
-                fix: "Write `#[cfg(test)] mod tests { ... }` as the last item of the file.",
-            },
-        },
-    },
-    GlobReexport {
-        code: "PM024",
-        name: "glob-reexport",
-        summary: "A Rust file re-exports the items of a module with a glob, as in `pub use path::*`.",
-        explanation: "A re-export with a glob adds items to the interface that the file does not list. \
-                      The poster and the checks for imports then cannot show which items the file exports. A `use` item with a glob and with private visibility does not violate the \
-                      rule.",
-        profiles: {
-            Rust: {
-                fix: "Name each item in the `pub use` item, as in `pub use path::{first, second}`.",
-            },
-        },
-    },
     DisplacedInherentImpl {
-        code: "PM025",
+        code: "PMS005",
         name: "displaced-inherent-impl",
         summary: "An inherent `impl` block is in another module than the type that it extends.",
         explanation: "The methods of a type are part of its definition, and a reader looks for them \
@@ -632,7 +646,7 @@ define_rules! {
         },
     },
     DisplacedTraitImpl {
-        code: "PM026",
+        code: "PMS006",
         name: "displaced-trait-impl",
         summary: "A trait `impl` block is not directly in the package of its trait or of its type.",
         explanation: "A trait implementation is in the module that defines the trait, in the module that \
@@ -646,21 +660,7 @@ define_rules! {
             },
         },
     },
-    GlobTestImport {
-        code: "PM027",
-        name: "glob-test-import",
-        summary: "The `tests` module of a Rust file, or a module in it, imports items with a glob, as in \
-                  `use super::*`.",
-        explanation: "A glob import does not show which items of the module under test the \
-                      demonstrations use, and each chapter repeats it. A `use` item that names the \
-                      module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
-                      imports in other modules do not violate the rule.",
-        profiles: {
-            Rust: {
-                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of each item, as in `tokens::tokenize`. You can also import each item that the tests use.",
-            },
-        },
-    },
+
 }
 
 impl Rule {
@@ -671,7 +671,7 @@ impl Rule {
 
     /// Returns the rule with the code `code`, if a rule has this code.
     ///
-    /// The comparison ignores the letter case, so `pm001` is also a code.
+    /// The comparison ignores the letter case, so `pmd001` is also a code.
     pub fn from_code(code: &str) -> Option<Rule> {
         Rule::ALL
             .into_iter()
@@ -969,8 +969,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            output
-                .starts_with("# PM005 (missing-test-module)\n\nA source module has a defined item")
+            output.starts_with(
+                "# PMT001 (missing-test-module)\n\nA source module has a defined item"
+            )
         );
         assert!(
             output.contains("Default level: error. Level in this project: off.\n\n## Explanation")
@@ -1006,7 +1007,7 @@ mod tests {
         let mut output = String::new();
         write_rule_list(&mut output).unwrap();
         assert_eq!(output.lines().count(), 2 + Rule::COUNT);
-        assert!(output.contains("| `PM021` | `hidden-item-import` |"));
+        assert!(output.contains("| `PMS002` | `hidden-item-import` |"));
         assert!(output.contains(" | Python, Rust | error |\n"));
     }
 

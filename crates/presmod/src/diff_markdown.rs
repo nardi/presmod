@@ -551,9 +551,9 @@ mod tests {
     fn a_note_keeps_its_first_line() {
         let quote = create_quote(
             "Kept.",
-            "Kept.\n\n> [!NOTE]\n> **PM002** No `__all__`.\n\n1. first\n2.\n\nnot a list",
+            "Kept.\n\n> [!NOTE]\n> **PMI001** No `__all__`.\n\n1. first\n2.\n\nnot a list",
         );
-        let expected = "> > [!NOTE]\n> > <ins>**PM002** No `__all__`.</ins>\n>\n\
+        let expected = "> > [!NOTE]\n> > <ins>**PMI001** No `__all__`.</ins>\n>\n\
                         > 1. <ins>first</ins>\n> 2.\n>\n> <ins>not a list</ins>";
         assert_eq!(quote, expected);
     }

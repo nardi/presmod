@@ -91,7 +91,7 @@ impl<'a> TestFileReader<'a, '_> {
         self.source.line_end(statement.range().end())
     }
 
-    /// Returns the title and the description from a docstring and reports `PM009` or `PM010`.
+    /// Returns the title and the description from a docstring and reports `PMD004` or `PMD006`.
     fn select_reported_title(
         &mut self,
         body: &'a [Stmt],
@@ -168,7 +168,7 @@ impl<'a> TestFileReader<'a, '_> {
         }
     }
 
-    /// Creates the chapter for a test class and reports `PM011` for each nested test class.
+    /// Creates the chapter for a test class and reports `PMT005` for each nested test class.
     fn create_class_chapter(&mut self, class: &'a StmtClassDef) -> Chapter<'a> {
         let name = class.name.as_str();
         let line = self.source.line_number(class.name.range().start());
@@ -223,8 +223,8 @@ impl<'a> TestFileReader<'a, '_> {
     }
 }
 
-/// Creates the demonstrations section for a test file and reports `PM008` to `PM011` and
-/// `PM019`.
+/// Creates the demonstrations section for a test file and reports `PMD003` to `PMT005` and
+/// `PMT006`.
 pub fn create_python_demonstrations_section<'a>(
     test_file: PosterTestFile<'a>,
     sink: &mut ViolationSink<'a>,

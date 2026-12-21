@@ -69,7 +69,7 @@
         "name": "added",
         "path": "demo.added"
       },
-      "poster": "# `added`\n\n`demo.added`\\\n`src/demo/added.py`\n\nA new module.\n\n## Not a heading\n\n```python\n# A comment\nx = 1\n```\n\n## Public interface\n\n### `VALUE` {#VALUE}\n\n```python\nVALUE: int\n```\n\nA value.\n\n## Demonstrations {#demonstrations}\n\n> [!NOTE]\n> **PM005** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.\n"
+      "poster": "# `added`\n\n`demo.added`\\\n`src/demo/added.py`\n\nA new module.\n\n## Not a heading\n\n```python\n# A comment\nx = 1\n```\n\n## Public interface\n\n### `VALUE` {#VALUE}\n\n```python\nVALUE: int\n```\n\nA value.\n\n## Demonstrations {#demonstrations}\n\n> [!NOTE]\n> **PMT001** This module has no test file, so the poster has no demonstrations. The expected path is `tests/test_added.py`.\n"
     },
     {
       "change": "moved",
@@ -565,63 +565,63 @@
   "violations": [
     {
       "change": "introduced",
-      "code": "PM005",
+      "code": "PMT001",
       "module": "demo.added",
       "severity": "error",
       "subject": null
     },
     {
       "change": "introduced",
-      "code": "PM012",
+      "code": "PMC001",
       "module": "demo.tokens",
       "severity": "warning",
       "subject": "new_name"
     },
     {
       "change": "introduced",
-      "code": "PM006",
+      "code": "PMT003",
       "module": "tests/test_orphan.py",
       "severity": "error",
       "subject": null
     },
     {
       "change": "introduced",
-      "code": "PM009",
+      "code": "PMD004",
       "module": "demo.parse",
       "severity": "warning",
       "subject": "test_empty"
     },
     {
       "change": "introduced",
-      "code": "PM009",
+      "code": "PMD004",
       "module": "demo.tokens",
       "severity": "warning",
       "subject": "test_renamed"
     },
     {
       "change": "introduced",
-      "code": "PM009",
+      "code": "PMD004",
       "module": "demo.tokens",
       "severity": "warning",
       "subject": "TestAdded"
     },
     {
       "change": "resolved",
-      "code": "PM002",
+      "code": "PMI001",
       "module": "demo.removed",
       "severity": "error",
       "subject": null
     },
     {
       "change": "resolved",
-      "code": "PM012",
+      "code": "PMC001",
       "module": "demo.tokens",
       "severity": "warning",
       "subject": "old_name"
     },
     {
       "change": "resolved",
-      "code": "PM009",
+      "code": "PMD004",
       "module": "demo.tokens",
       "severity": "warning",
       "subject": "test_unnamed"

@@ -1,4 +1,4 @@
-# PM009 (missing-test-docs)
+# PMD004 (missing-test-docs)
 
 A test or a chapter has no docs.
 

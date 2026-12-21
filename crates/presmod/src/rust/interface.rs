@@ -423,7 +423,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
     }
 }
 
-/// Creates the interface section for a Rust module and reports `PM018` and `PM022`.
+/// Creates the interface section for a Rust module and reports `PMD002` and `PMS004`.
 ///
 /// The entries for defined items have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
@@ -568,7 +568,7 @@ mod tests {
         assert!(!markdown.contains("fn helper"), "{markdown}");
     }
 
-    /// An item without a doc comment violates `PM018`, and a documented item does not.
+    /// An item without a doc comment violates `PMD002`, and a documented item does not.
     #[test]
     fn an_undocumented_item_is_reported() {
         let (_, violations) = render_markdown_poster(FILES, "demo.words");
@@ -667,7 +667,7 @@ mod tests {
         );
     }
 
-    /// An inline `pub mod` has no file, so its entry is unresolved and `PM004` is reported.
+    /// An inline `pub mod` has no file, so its entry is unresolved and `PMI003` is reported.
     #[test]
     fn an_inline_public_module_is_an_unresolved_entry() {
         let files: &[(&str, &str)] = &[
@@ -831,7 +831,7 @@ mod tests {
         assert!(find_test_module(&without_attribute.rust().unwrap().file.items).is_none());
     }
 
-    /// The interface section of a module has an entry for each public item and reports `PM018`.
+    /// The interface section of a module has an entry for each public item and reports `PMD002`.
     #[test]
     fn the_interface_section_has_an_entry_for_each_public_item() {
         let project = load_memory_project(FILES);

@@ -57,7 +57,7 @@ fn is_module_or_package_of(index: &ProjectIndex, module: ModuleId, target: Modul
     module == target || index.module_path(module) == index.containing_package(target)
 }
 
-/// Reports `PM022` to `PM027` for the items of a Rust file.
+/// Reports `PMS004` to `PMT007` for the items of a Rust file.
 pub fn report_placement_violations<'a>(
     index: &ProjectIndex,
     module: ModuleId,
@@ -90,7 +90,7 @@ pub fn report_placement_violations<'a>(
     }
 }
 
-/// Reports `PM022` and `PM023` for a module item.
+/// Reports `PMS004` and `PMT002` for a module item.
 fn report_module_violations<'a>(
     item: &ItemMod,
     is_last: bool,
@@ -119,7 +119,7 @@ fn report_module_violations<'a>(
     }
 }
 
-/// Reports `PM027` for each private `use` item with a glob in `items`, and in the modules
+/// Reports `PMT007` for each private `use` item with a glob in `items`, and in the modules
 /// that `items` declare with a body.
 fn report_glob_imports<'a>(items: &[Item], file: ViolationFile, sink: &mut ViolationSink<'a>) {
     for item in items {
@@ -140,7 +140,7 @@ fn report_glob_imports<'a>(items: &[Item], file: ViolationFile, sink: &mut Viola
     }
 }
 
-/// Reports `PM025` or `PM026` for an `impl` block.
+/// Reports `PMS005` or `PMS006` for an `impl` block.
 fn report_implementation_violations<'a>(
     index: &ProjectIndex,
     module: ModuleId,
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(find_violations(&files), []);
     }
 
-    /// An inline module and a module with a `#[path]` attribute violate `PM022`.
+    /// An inline module and a module with a `#[path]` attribute violate `PMS004`.
     #[test]
     fn inline_and_path_modules_are_reported() {
         let files = crate_files(
@@ -280,7 +280,7 @@ mod tests {
         );
     }
 
-    /// A `tests` module that is not last, has no body or has no `cfg(test)` violates `PM023`.
+    /// A `tests` module that is not last, has no body or has no `cfg(test)` violates `PMT002`.
     #[test]
     fn a_misplaced_tests_module_is_reported() {
         let not_last = crate_files(
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(find_violations(&no_attribute).len(), 1);
     }
 
-    /// A public glob re-export violates `PM024`, and a named re-export does not.
+    /// A public glob re-export violates `PMI004`, and a named re-export does not.
     #[test]
     fn a_public_glob_reexport_is_reported() {
         let files = crate_files(
@@ -312,7 +312,7 @@ mod tests {
         );
     }
 
-    /// A glob import in the tests violates `PM027`.
+    /// A glob import in the tests violates `PMT007`.
     ///
     /// A glob import outside the tests and an import with names do not violate the rule.
     #[test]
@@ -330,7 +330,7 @@ mod tests {
         );
     }
 
-    /// An inherent `impl` block outside the module of its type violates `PM025`.
+    /// An inherent `impl` block outside the module of its type violates `PMS005`.
     #[test]
     fn an_inherent_impl_stands_with_its_type() {
         let files = crate_files(

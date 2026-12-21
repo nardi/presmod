@@ -1,1 +1,1 @@
-src/tokens.rs:54: warning[PM009] The test `token` has no `///` comments.
+src/tokens.rs:54: warning[PMD004] The test `token` has no `///` comments.

@@ -568,12 +568,12 @@ cache-dir = "build/cache"
 exclude = ["src/demo/_vendor/**"]
 
 [tool.presmod.lint.rules]
-PM010 = "error"
-PM012 = "off"
+PMD006 = "error"
+PMC001 = "off"
 
 [tool.presmod.lint.per-path-rules]
-"src/demo/_version.py" = { PM005 = "off" }
-"src/demo/legacy/**" = { PM001 = "warning" }
+"src/demo/_version.py" = { PMT001 = "off" }
+"src/demo/legacy/**" = { PMD001 = "warning" }
 "#,
         )
         .unwrap();
@@ -610,9 +610,9 @@ PM012 = "off"
         let settings = settings_from(
             r#"
 [tool.presmod.lint.per-path-rules]
-"src/**" = { PM001 = "off" }
-"src/demo/*.py" = { PM001 = "warning" }
-"tests/**" = { PM001 = "warning" }
+"src/**" = { PMD001 = "off" }
+"src/demo/*.py" = { PMD001 = "warning" }
+"tests/**" = { PMD001 = "warning" }
 "#,
         )
         .unwrap();
@@ -620,7 +620,7 @@ PM012 = "off"
         assert_eq!(
             error.to_string(),
             "The patterns `src/**` and `src/demo/*.py` in `[tool.presmod.lint.per-path-rules]` \
-             set different levels for PM001 in `src/demo/a.py`."
+             set different levels for PMD001 in `src/demo/a.py`."
         );
         assert!(settings.lint.levels_for("tests/a.py").is_ok());
     }
@@ -631,8 +631,8 @@ PM012 = "off"
         let settings = settings_from(
             r#"
 [tool.presmod.lint.per-path-rules]
-"src/**" = { PM001 = "off" }
-"src/demo/*.py" = { PM001 = "off" }
+"src/**" = { PMD001 = "off" }
+"src/demo/*.py" = { PMD001 = "off" }
 "#,
         )
         .unwrap();
@@ -664,7 +664,7 @@ PM012 = "off"
                 .starts_with("The pattern `a[` is not valid:")
         );
         let per_path =
-            settings_from("[tool.presmod.lint.per-path-rules]\n\"a[\" = { PM001 = \"off\" }\n");
+            settings_from("[tool.presmod.lint.per-path-rules]\n\"a[\" = { PMD001 = \"off\" }\n");
         assert!(per_path.is_err());
     }
 

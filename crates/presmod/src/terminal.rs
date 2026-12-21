@@ -175,7 +175,7 @@ impl PathDisplay {
 }
 
 /// Writes the rule violations as text, one line each, such as
-/// `src/demo/tokens.py:12: error[PM004] message`.
+/// `src/demo/tokens.py:12: error[PMI003] message`.
 pub fn write_violations_text<S: RawStream + AsLockedWrite>(
     stream: &mut AutoStream<S>,
     index: &ProjectIndex,
@@ -572,8 +572,8 @@ mod tests {
         assert_eq!(
             String::from_utf8(stream.into_inner()).unwrap(),
             format!(
-                "{module_path}:6: error[PM004] `__all__` contains `missing`, which the module does not define or import.\n\
-                 tests/test_tokens.py:1: warning[PM008] The test file has no docstring.\n"
+                "{module_path}:6: error[PMI003] `__all__` contains `missing`, which the module does not define or import.\n\
+                 tests/test_tokens.py:1: warning[PMD003] The test file has no docstring.\n"
             )
         );
     }
@@ -592,7 +592,7 @@ mod tests {
         };
         write_violations_json(&mut output, &[group]).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(value[1]["code"], "PM008");
+        assert_eq!(value[1]["code"], "PMD003");
         assert_eq!(value[1]["severity"], "warning");
         assert_eq!(value[1]["path"], "tests/test_tokens.py");
         assert_eq!(value[1]["line"], 1);
@@ -613,7 +613,7 @@ mod tests {
         write_violations_json(&mut output, &groups).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value.as_array().unwrap().len(), 3);
-        assert_eq!(value[2]["code"], "PM004");
+        assert_eq!(value[2]["code"], "PMI003");
     }
 
     /// A spinner stops when it finishes or when it is dropped, with or without a delay.

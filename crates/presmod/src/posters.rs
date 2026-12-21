@@ -38,7 +38,7 @@ pub struct PosterInputs<'a> {
 
 /// Creates the poster for a module and reports the rule violations in its files.
 ///
-/// The rule violations that depend on the rendered docstrings, `PM013` and `PM016`, are
+/// The rule violations that depend on the rendered docstrings, `PMD007` and `PMD008`, are
 /// reported by the markdown renderer.
 pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>) -> Poster<'a> {
     let PosterInputs {
@@ -128,9 +128,9 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
 }
 
 /// Adds the demonstrations and the coverage to the entries for defined items, and
-/// reports `PM012` and `PM015`.
+/// reports `PMC001` and `PMC002`.
 ///
-/// `PM012` and `PM015` need the module's own test file. Without one, `PM005` or `PM007`
+/// `PMC001` and `PMC002` need the module's own test file. Without one, `PMT001` or `PMT004`
 /// already explains the missing demonstrations.
 fn complete_definitions<'a>(
     inputs: &PosterInputs<'a>,

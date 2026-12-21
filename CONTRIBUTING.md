@@ -195,7 +195,7 @@ to GitHub Pages. A rustdoc warning, such as a broken intra-doc link, fails the w
 The deployment needs the Pages source "GitHub Actions" in the repository settings.
 
 The crate page contains the README. Rustdoc reads each rule code in brackets, such as
-[`PM001`], as an intra-doc link, so `lib.rs` defines a link from each code to its `Rule`
+[`PMD001`], as an intra-doc link, so `lib.rs` defines a link from each code to its `Rule`
 variant. A new rule code in the README needs a new link definition.
 
 ## Release process

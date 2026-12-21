@@ -1,4 +1,4 @@
-//! Contains `report_late_definitions`, which reports `PM019` for each use of a
+//! Contains `report_late_definitions`, which reports `PMT006` for each use of a
 //! module-level name in a test file above the definition of the name.
 //!
 //! A test file reads from top to bottom. The check is separate from the demonstrations
@@ -146,7 +146,7 @@ fn find_fixture_users(statement: &Stmt) -> Vec<&StmtFunctionDef> {
     }
 }
 
-/// Reports `PM019` for each module-level name that a top-level function or class in a
+/// Reports `PMT006` for each module-level name that a top-level function or class in a
 /// test file uses above the first binding of the name.
 ///
 /// A use is a name that the function or class loads and does not bind itself, or a
@@ -225,7 +225,7 @@ mod tests {
     use crate::sources::SourceFile;
     use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
-    /// Returns the `PM019` subjects for `demo.tokens` with `test_file` as its test file.
+    /// Returns the `PMT006` subjects for `demo.tokens` with `test_file` as its test file.
     fn find_late_names(test_file: &str) -> Vec<String> {
         let mut files = DEMO_FILES.to_vec();
         files.retain(|(path, _)| *path != "tests/test_tokens.py");
@@ -238,7 +238,7 @@ mod tests {
             .collect()
     }
 
-    /// A test file name used above its definition is reported under `PM019`.
+    /// A test file name used above its definition is reported under `PMT006`.
     #[test]
     fn names_used_above_their_definition_are_reported() {
         let late_names = find_late_names(
@@ -250,7 +250,7 @@ mod tests {
         );
     }
 
-    /// Local names and names defined before their use are not reported under `PM019`.
+    /// Local names and names defined before their use are not reported under `PMT006`.
     #[test]
     fn local_names_and_earlier_definitions_are_not_reported() {
         let late_names = find_late_names(

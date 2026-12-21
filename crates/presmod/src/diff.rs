@@ -956,7 +956,7 @@ fn select_unmatched_violations(
 /// Returns the rule violations that exist in only one revision.
 ///
 /// The rule violations are compared without a coverage report, because a report exists
-/// only for the new revision. `PM015` is therefore not compared.
+/// only for the new revision. `PMC002` is therefore not compared.
 fn compare_violations(
     old: &mut RevisionProject,
     new: &mut RevisionProject,

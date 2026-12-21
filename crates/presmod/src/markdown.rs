@@ -103,7 +103,7 @@ fn create_destination(
     Some(destination)
 }
 
-/// Returns whether a broken link with this label is reported as `PM013`.
+/// Returns whether a broken link with this label is reported as `PMD007`.
 ///
 /// A shortcut link, as in `[text]`, is reported only when its label is a path with a
 /// separator, because square brackets in prose are often not meant as a link.
@@ -160,7 +160,7 @@ fn find_line(text: &str, first_line: u32, position: usize) -> u32 {
 /// Writes a markdown text from a docstring, changed for its place on the poster.
 ///
 /// `text` is the cleaned docstring text, and `first_line` is its line in the file. The
-/// function reports `PM013` for each reference that does not resolve and `PM016` for
+/// function reports `PMD007` for each reference that does not resolve and `PMD008` for
 /// math with an escape sequence in a string that is not raw.
 pub fn write_markdown_text<'a, W: Write>(
     output: &mut W,
@@ -328,7 +328,7 @@ pub fn write_markdown_text<'a, W: Write>(
 ///
 /// Python decodes these escape sequences in the docstring value, so a docstring that is
 /// not raw contains `\\` where the markdown needs one backslash. The other escape
-/// sequences stay as they are. In math, `PM016` reports them.
+/// sequences stay as they are. In math, `PMD008` reports them.
 fn push_docstring_text(output: &mut String, text: &str, kind: StringKind) {
     if kind == StringKind::Raw {
         output.push_str(text);
@@ -1217,7 +1217,7 @@ impl<W: Write> Write for TrimmedWriter<'_, W> {
     }
 }
 
-/// Writes the poster markdown and reports `PM013` and `PM016` for the docstrings on it.
+/// Writes the poster markdown and reports `PMD007` and `PMD008` for the docstrings on it.
 pub fn write_poster_markdown<'a, W: Write>(
     output: &mut W,
     index: &'a ProjectIndex,
@@ -1294,7 +1294,7 @@ mod tests {
         ];
         let (markdown, _) = render_markdown_poster(files, "demo");
         assert!(
-            markdown.contains("**PM001** This module has no `//!` comments, so the poster"),
+            markdown.contains("**PMD001** This module has no `//!` comments, so the poster"),
             "{markdown}"
         );
         assert!(
@@ -1348,32 +1348,32 @@ mod tests {
     fn notes_explain_missing_sections() {
         let (bare, _) = render_with(NOTE_FILES, "demo.bare");
         assert!(
-            bare.contains("> [!NOTE]\n> **PM001** This module has no docstring"),
+            bare.contains("> [!NOTE]\n> **PMD001** This module has no docstring"),
             "{bare}"
         );
         assert!(
-            bare.contains("## Public interface\n\n> [!NOTE]\n> **PM002**"),
+            bare.contains("## Public interface\n\n> [!NOTE]\n> **PMI001**"),
             "{bare}"
         );
         let (parse, _) = render_with(NOTE_FILES, "demo.parse");
         assert!(
-            parse.contains("## Demonstrations {#demonstrations}\n\n> [!NOTE]\n> **PM005**"),
+            parse.contains("## Demonstrations {#demonstrations}\n\n> [!NOTE]\n> **PMT001**"),
             "{parse}"
         );
         let (computed, _) = render_with(NOTE_FILES, "demo.computed");
         assert!(
-            computed.contains("> **PM003** The value of `__all__` on line 3"),
+            computed.contains("> **PMI002** The value of `__all__` on line 3"),
             "{computed}"
         );
         let (unknown, _) = render_with(NOTE_FILES, "demo.unknown");
         assert!(
-            unknown.contains("> **PM004** This module does not define or import `missing`."),
+            unknown.contains("> **PMI003** This module does not define or import `missing`."),
             "{unknown}"
         );
         let (shared, _) = render_with(NOTE_FILES, "demo.tokens");
         assert!(
             shared.contains(
-                "> **PM007** The modules `demo.tokens`, `demo.__tokens` and `demo._tokens` map to the same test file name `test_tokens.py`"
+                "> **PMT004** The modules `demo.tokens`, `demo.__tokens` and `demo._tokens` map to the same test file name `test_tokens.py`"
             ),
             "{shared}"
         );
@@ -1385,7 +1385,7 @@ mod tests {
         let mut files = NOTE_FILES.to_vec();
         files.push((
             "pyproject.toml",
-            "[project]\nname = \"demo\"\n\n[tool.presmod.lint.rules]\nPM001 = \"off\"\nPM002 = \"off\"\nPM003 = \"off\"\nPM004 = \"off\"\nPM005 = \"off\"\nPM007 = \"off\"\n",
+            "[project]\nname = \"demo\"\n\n[tool.presmod.lint.rules]\nPMD001 = \"off\"\nPMI001 = \"off\"\nPMI002 = \"off\"\nPMI003 = \"off\"\nPMT001 = \"off\"\nPMT004 = \"off\"\n",
         ));
         for module_path in [
             "demo.bare",
