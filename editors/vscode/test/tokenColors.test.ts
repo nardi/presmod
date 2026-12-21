@@ -128,3 +128,20 @@ test("the Rust code has the colors for the scopes of the Rust grammar", () => {
   assert.equal(colors?.["--builtin"], undefined);
   assert.equal(createPosterTokenColors(theme, "python")?.["--import"], "#444444");
 });
+
+test("the C/C++ code has the colors for the scopes of the C++ grammar", () => {
+  const theme: ThemeTokenColors = {
+    rules: [
+      { settings: { foreground: "#ffffff" } },
+      { scope: "keyword.control", settings: { foreground: "#111111" } },
+      { scope: "storage.type.built-in", settings: { foreground: "#222222" } },
+      { scope: "keyword.control.directive.cpp", settings: { foreground: "#333333" } },
+    ],
+    semanticColors: {},
+    colors: {},
+  };
+  const colors = createPosterTokenColors(theme, "cpp");
+  assert.equal(colors?.["--control"], "#111111");
+  assert.equal(colors?.["--primitive-type"], "#222222");
+  assert.equal(colors?.["--directive"], "#333333");
+});
