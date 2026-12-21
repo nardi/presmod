@@ -29,6 +29,14 @@ This project follows the presentable modules convention. `presmod` checks the co
 - Each module is in its own file. An `impl` block is in the module of its type, or for a trait `impl`, in the package of the trait or of the type.
 - The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in `Cargo.toml`.
 
+### C/C++
+
+- The module docs are the first comment block in the header, and the item docs are the comment blocks above a declaration.
+- The public interface contains the declarations at namespace level that are not `static`, not in an anonymous namespace and not in a `detail` or `internal` namespace, in the order of their declarations.
+- The test module is a test file in the mirrored location under the test root. A test case is a demonstration, and a suite is a chapter.
+- A header and the implementation files with the same name are one module.
+- The settings are in `[cpp]` in `presmod.toml`.
+
 ## Workflow
 
 1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a module path or a file path. The poster contains the interface, the docs and the tests, so you do not need to read the full source and test module.

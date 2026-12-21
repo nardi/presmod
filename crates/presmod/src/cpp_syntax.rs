@@ -50,6 +50,9 @@ pub struct CppDeclaration {
     pub signature: String,
     /// The text of the documentation comment above the declaration.
     pub docs: Option<String>,
+    /// The line of the first line of the documentation comment, counted from 1, or 0
+    /// when the declaration has no documentation comment.
+    pub docs_line: u32,
     /// The enclosing namespaces joined with `::`, or an empty string.
     pub namespace: String,
     /// The qualifier of an out-of-line definition, as in `Parser` for `Parser::run`.
@@ -101,6 +104,9 @@ pub struct CppMacroCall {
     pub arguments: Vec<String>,
     /// The docs above the call.
     pub docs: Option<String>,
+    /// The line of the first line of the docs, counted from 1, or 0 when the call has no
+    /// docs.
+    pub docs_line: u32,
     /// The line of the macro name, counted from 1.
     pub line: u32,
     /// The line of the closing brace, or of the closing parenthesis for a call without a
@@ -116,6 +122,10 @@ pub struct CppFile {
     /// The text of the first comment block that is not a license header and not the
     /// documentation of the first declaration.
     pub module_docs: Option<String>,
+    /// The first line of the module docs, counted from 1, or 0 without module docs.
+    pub module_docs_line: u32,
+    /// The last line of the module docs, counted from 1, or 0 without module docs.
+    pub module_docs_end_line: u32,
     /// The declarations at namespace level, in source order.
     pub declarations: Vec<CppDeclaration>,
     /// The `#include` directives, in source order.
@@ -125,14 +135,14 @@ pub struct CppFile {
     /// The macro calls that can be test cases, in source order.
     pub macro_calls: Vec<CppMacroCall>,
     /// The byte ranges of the identifiers outside comments, strings and directives, in
-    /// source order. The list is empty unless the scan collects identifiers.
+    /// source order. The list is empty unless the file has a macro call.
     pub identifiers: Vec<(u32, u32)>,
     /// Whether the file has an unterminated comment or string, or an unmatched `}`.
     pub has_errors: bool,
 }
 
 /// The macros that open a test section inside a test case.
-const NESTED_MACROS: [&str; 6] = ["SECTION", "SUBCASE", "GIVEN", "WHEN", "THEN", "AND_THEN"];
+pub const NESTED_MACROS: [&str; 6] = ["SECTION", "SUBCASE", "GIVEN", "WHEN", "THEN", "AND_THEN"];
 
 /// The words before a `(` that do not name a function.
 const NOT_FUNCTION_NAMES: [&str; 9] = [
@@ -641,12 +651,11 @@ impl<'t> Parser<'t> {
     }
 
     /// Returns the documentation comment of the code that starts on `line`.
-    fn find_docs(&self, line: u32) -> Option<String> {
+    fn find_docs(&self, line: u32) -> Option<&CommentBlock> {
         self.blocks
             .iter()
             .find(|block| block.end_line + 1 == line)
-            .map(|block| block.text.clone())
-            .filter(|text| !text.is_empty())
+            .filter(|block| !block.text.is_empty())
     }
 
     /// Returns the namespaces of the open scopes joined with `::`.
@@ -726,10 +735,14 @@ impl<'t> Parser<'t> {
         // The call is stored before its body is read, so that the calls in the body
         // follow it in source order.
         let slot = self.file.macro_calls.len();
+        let docs = self.find_docs(line);
+        let docs_line = docs.map_or(0, |block| block.line);
+        let docs = docs.map(|block| block.text.clone());
         self.file.macro_calls.push(CppMacroCall {
             name: self.token_text(name).to_owned(),
             arguments,
-            docs: self.find_docs(line),
+            docs,
+            docs_line,
             line,
             end_line: self.tokens[close].line,
             nested,
@@ -745,9 +758,9 @@ impl<'t> Parser<'t> {
 
 /// Returns the declarations, includes and comments of the C/C++ source `text`.
 ///
-/// The scan collects the byte ranges of all identifiers when `collect_identifiers` is
-/// true, which a test file needs for the names that its demonstrations use.
-pub fn scan_cpp(text: &str, collect_identifiers: bool) -> CppFile {
+/// The scan collects the byte ranges of the identifiers when the file has a macro call,
+/// because a test file needs them for the names that its demonstrations use.
+pub fn scan_cpp(text: &str) -> CppFile {
     let lexed = lex(text);
     let blocks = collect_comment_blocks(text, &lexed.comments);
     let mut parser = Parser {
@@ -761,7 +774,9 @@ pub fn scan_cpp(text: &str, collect_identifiers: bool) -> CppFile {
             ..CppFile::default()
         },
     };
-    if collect_identifiers {
+    parser.read_namespace_level();
+    parser.assign_module_docs();
+    if !parser.file.macro_calls.is_empty() {
         parser.file.identifiers = parser
             .tokens
             .iter()
@@ -769,8 +784,6 @@ pub fn scan_cpp(text: &str, collect_identifiers: bool) -> CppFile {
             .map(|token| (token.start, token.end))
             .collect();
     }
-    parser.read_namespace_level();
-    parser.assign_module_docs();
     parser.file
 }
 
@@ -1236,11 +1249,15 @@ impl Parser<'_> {
             .iter()
             .take_while(|token| self.token_text(**token) != name)
             .any(|token| self.is_word(*token, "static"));
+        let docs = self.find_docs(first.line);
+        let docs_line = docs.map_or(0, |block| block.line);
+        let docs = docs.map(|block| block.text.clone());
         let declaration = CppDeclaration {
             name,
             kind,
             signature: collapse_whitespace(&self.text[first.start as usize..stop as usize]),
-            docs: self.find_docs(first.line),
+            docs,
+            docs_line,
             namespace: self.current_namespace(),
             owner,
             private: before_name || self.in_private_scope(),
@@ -1479,14 +1496,17 @@ impl Parser<'_> {
             .chain(first_include)
             .min()
             .unwrap_or(u32::MAX);
-        self.file.module_docs = self
+        let found = self
             .blocks
             .iter()
             .filter(|block| block.line < limit)
             .filter(|block| first_declaration != Some(block.end_line + 1))
-            .map(|block| block.text.as_str())
-            .find(|text| !text.is_empty() && !is_license_block(text))
-            .map(str::to_owned);
+            .find(|block| !block.text.is_empty() && !is_license_block(&block.text));
+        if let Some(block) = found {
+            self.file.module_docs = Some(block.text.clone());
+            self.file.module_docs_line = block.line;
+            self.file.module_docs_end_line = block.end_line;
+        }
     }
 }
 
@@ -1494,13 +1514,14 @@ impl Parser<'_> {
 mod tests {
     //! Shows which declarations, directives, comments and macro calls the scanner reads.
     use super::{
-        CppDeclaration, CppFile, CppInclude, CppKind, CppMacroCall, CppUsingNamespace, scan_cpp,
+        CppDeclaration, CppFile, CppInclude, CppKind, CppMacroCall, CppUsingNamespace,
+        NESTED_MACROS, scan_cpp,
     };
     use crate::summaries::DefinitionKindName;
 
     /// Returns the names and kinds of the declarations that `scan_cpp` finds in `text`.
     fn scan_names(text: &str) -> Vec<(String, CppKind)> {
-        scan_cpp(text, false)
+        scan_cpp(text)
             .declarations
             .into_iter()
             .map(|declaration| (declaration.name, declaration.kind))
@@ -1582,7 +1603,7 @@ inline T add(T left,
 
 int declared(int);
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let function: &CppDeclaration = &file.declarations[0];
         assert_eq!(function.name, "add");
         assert_eq!(
@@ -1618,7 +1639,7 @@ inline namespace v1 { void versioned(); }
 }
 void top();
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let found: Vec<(&str, &str, bool)> = file
             .declarations
             .iter()
@@ -1658,7 +1679,7 @@ int c_function(int);
 extern \"C\" int single(void);
 extern \"C++\" { void other(); }
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let names: Vec<&str> = file.declarations.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, vec!["c_function", "single", "other"]);
         assert!(!file.has_errors);
@@ -1679,7 +1700,7 @@ void inside();
 }
 void outside();
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         assert_eq!(file.declarations[0].namespace, "third");
         assert_eq!(file.declarations[1].namespace, "");
         assert!(!file.has_errors);
@@ -1698,7 +1719,7 @@ int Parser::operator()(int) { return 1; }
 Parser::operator bool() const { return true; }
 std::vector<int> Outer<int>::Inner::make() { return {}; }
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let found: Vec<(&str, Option<&str>)> = file
             .declarations
             .iter()
@@ -1736,7 +1757,7 @@ public:
 void second();
 "#;
         assert_eq!(scan_name_list(text), vec!["first", "Widget", "second"]);
-        assert!(!scan_cpp(text, false).has_errors);
+        assert!(!scan_cpp(text).has_errors);
     }
 
     /// `scan_cpp` ignores forward declarations, `friend`, `static_assert` and aliases of
@@ -1762,7 +1783,7 @@ foo(1);
     #[test]
     fn scan_cpp_finds_using_namespace() {
         let text = "using namespace std::literals;\nusing namespace\n    other;\n";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let usings: &[CppUsingNamespace] = &file.using_namespaces;
         let found: Vec<(&str, u32)> = usings
             .iter()
@@ -1787,7 +1808,7 @@ foo(1);
   lines */ 1
 #include \"after.h\"
 ";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let includes: &[CppInclude] = &file.includes;
         let found: Vec<(&str, bool, u32)> = includes
             .iter()
@@ -1820,7 +1841,7 @@ foo(1);
 /// Parses one number.
 int parse(const std::string& text);
 ";
-        let file: CppFile = scan_cpp(text, false);
+        let file: CppFile = scan_cpp(text);
         assert_eq!(
             file.module_docs.as_deref(),
             Some("Parses numbers.\n\n  Indented text.")
@@ -1829,33 +1850,32 @@ int parse(const std::string& text);
             file.declarations[0].docs.as_deref(),
             Some("Parses one number.")
         );
+        assert_eq!((file.module_docs_line, file.module_docs_end_line), (4, 8));
+        assert_eq!(file.declarations[0].docs_line, 11);
     }
 
     /// `scan_cpp` does not take the docs of the first declaration as module docs.
     #[test]
     fn scan_cpp_keeps_declaration_docs_apart() {
         let adjacent = "// The function.\nvoid run();\n";
-        let file = scan_cpp(adjacent, false);
+        let file = scan_cpp(adjacent);
         assert_eq!(file.module_docs, None);
         assert_eq!(file.declarations[0].docs.as_deref(), Some("The function."));
         let separate = "//! The module.\n\n// The function.\nvoid run();\n";
-        let file = scan_cpp(separate, false);
+        let file = scan_cpp(separate);
         assert_eq!(file.module_docs.as_deref(), Some("The module."));
         assert_eq!(file.declarations[0].docs.as_deref(), Some("The function."));
         let license = "// SPDX-License-Identifier: MIT\n";
-        assert_eq!(scan_cpp(license, false).module_docs, None);
+        assert_eq!(scan_cpp(license).module_docs, None);
         let divider = "// ------\n// Title\n// ------\n\nvoid run();\n";
-        assert_eq!(
-            scan_cpp(divider, false).module_docs.as_deref(),
-            Some("Title")
-        );
+        assert_eq!(scan_cpp(divider).module_docs.as_deref(), Some("Title"));
     }
 
     /// `scan_cpp` does not use a comment at the end of a line as documentation.
     #[test]
     fn scan_cpp_ignores_trailing_comments_as_docs() {
         let text = "int first; // trailing\nint second;\n";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         assert_eq!(file.declarations[1].docs, None);
         assert_eq!(file.module_docs, None);
     }
@@ -1877,7 +1897,7 @@ BOOST_AUTO_TEST_SUITE(group)
 BOOST_AUTO_TEST_CASE(case_one) { }
 BOOST_AUTO_TEST_SUITE_END()
 "#;
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let calls: &[CppMacroCall] = &file.macro_calls;
         let found: Vec<(&str, Vec<&str>, bool)> = calls
             .iter()
@@ -1909,6 +1929,7 @@ BOOST_AUTO_TEST_SUITE_END()
             .unwrap();
         assert_eq!(case.docs.as_deref(), Some("Checks the sum."));
         assert_eq!((case.line, case.end_line), (3, 8));
+        assert_eq!(case.docs_line, 2);
         assert!(file.declarations.is_empty());
     }
 
@@ -1917,7 +1938,7 @@ BOOST_AUTO_TEST_SUITE_END()
     fn scan_cpp_reads_macro_declarations() {
         let text =
             "DECLARE_THING(first)\nint after();\nREGISTER(second);\nEXPORT_API void tagged();\n";
-        let file = scan_cpp(text, false);
+        let file = scan_cpp(text);
         let macros: Vec<&str> = file
             .macro_calls
             .iter()
@@ -1927,30 +1948,31 @@ BOOST_AUTO_TEST_SUITE_END()
         assert_eq!(scan_name_list(text), vec!["after", "tagged"]);
     }
 
-    /// `scan_cpp` collects identifiers only when it is asked to.
+    /// `scan_cpp` collects identifiers only when the file has a macro call.
     #[test]
-    fn scan_cpp_collects_identifiers_on_request() {
+    fn scan_cpp_collects_identifiers_for_macro_calls() {
         let text = "int value = other(1.5e+3, 0x1'F) + \"str\"[0]; // note\n";
-        assert!(scan_cpp(text, false).identifiers.is_empty());
-        let file = scan_cpp(text, true);
+        assert!(scan_cpp(text).identifiers.is_empty());
+        let text = "CASE(\"a\") { int value = other(1.5e+3, 0x1'F) + \"str\"[0]; } // note\n";
+        let file = scan_cpp(text);
         let words: Vec<&str> = file
             .identifiers
             .iter()
             .map(|(start, end)| &text[*start as usize..*end as usize])
             .collect();
-        assert_eq!(words, vec!["int", "value", "other"]);
+        assert_eq!(words, vec!["CASE", "int", "value", "other"]);
     }
 
     /// `scan_cpp` reports an unterminated comment, string and unmatched brace.
     #[test]
     fn scan_cpp_reports_errors() {
-        assert!(scan_cpp("/* open", false).has_errors);
-        assert!(scan_cpp("const char* text = \"open;\nint after;\n", false).has_errors);
-        assert!(scan_cpp("char c = 'x\n", false).has_errors);
-        assert!(scan_cpp("}\n", false).has_errors);
-        assert!(scan_cpp("auto s = R\"x(open", false).has_errors);
+        assert!(scan_cpp("/* open").has_errors);
+        assert!(scan_cpp("const char* text = \"open;\nint after;\n").has_errors);
+        assert!(scan_cpp("char c = 'x\n").has_errors);
+        assert!(scan_cpp("}\n").has_errors);
+        assert!(scan_cpp("auto s = R\"x(open").has_errors);
         // The unterminated string ends at the line break, so the declaration continues.
-        let file = scan_cpp("const char* text = \"open;\nint after;\n", false);
+        let file = scan_cpp("const char* text = \"open;\nint after;\n");
         assert_eq!(file.declarations.last().unwrap().name, "text");
     }
 
@@ -1980,7 +2002,7 @@ int after;
             scan_name_list("TEST_CASE(f(1), x) { }"),
             Vec::<String>::new()
         );
-        let call = &scan_cpp("CHECK_THAT(call(1), x);", false).macro_calls[0];
+        let call = &scan_cpp("CHECK_THAT(call(1), x);").macro_calls[0];
         assert_eq!(call.arguments, vec!["call(1)", "x"]);
     }
 
@@ -2058,5 +2080,17 @@ struct stat* lookup(const char* path) { return nullptr; }
         );
         // A function pointer variable is not a declaration that the scanner reads.
         assert_eq!(scan_name_list("int (*pointer)(int);"), Vec::<String>::new());
+    }
+
+    /// A block macro in `NESTED_MACROS` is a nested call, and the other macros are not.
+    #[test]
+    fn nested_macros_are_marked_as_nested() {
+        for name in NESTED_MACROS {
+            let file = scan_cpp(&format!(
+                "TEST_CASE(\"a\") {{\n    {name}(\"b\") {{}}\n}}\n"
+            ));
+            let nested: Vec<bool> = file.macro_calls.iter().map(|call| call.nested).collect();
+            assert_eq!(nested, [false, true], "{name}");
+        }
     }
 }

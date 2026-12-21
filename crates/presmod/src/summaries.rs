@@ -197,6 +197,13 @@ pub enum FileRole<'p> {
     /// The tests module in the file of a Rust source module, with the dotted module
     /// path of the source module.
     RustTests { module_path: &'p str },
+    /// The primary file of a C/C++ module, with its dotted module path.
+    CppModule { module_path: &'p str },
+    /// A companion file of a C/C++ module, such as the implementation file of a header.
+    /// It contributes its includes to the module, and no definitions.
+    CppCompanion { module_path: &'p str },
+    /// A C/C++ test file, with the name of the top-level package.
+    CppTests { package: &'p str },
 }
 
 #[cfg(test)]

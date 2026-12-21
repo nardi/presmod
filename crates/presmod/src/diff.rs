@@ -142,10 +142,15 @@ fn load_commit(
     let project_root = &repository.directory;
     let files = repository.list_files(commit).map_err(CommandError::Git)?;
     let mut reader = CommitReader::new(&files, repository.open_blob_reader());
-    let project_text = reader
-        .read_file(language.project_file_name())
-        .map_err(|error| create_settings_error(project_root, language, &error))?;
     let settings_text = reader.read_file(SETTINGS_FILE_NAME).ok();
+    // A language without a project file reads its settings from the settings file.
+    let project_text = if language.has_project_file() {
+        reader
+            .read_file(language.project_file_name())
+            .map_err(|error| create_settings_error(project_root, language, &error))?
+    } else {
+        settings_text.clone().unwrap_or_default()
+    };
     let text = merge_settings_file(
         language,
         project_root,
@@ -1183,6 +1188,7 @@ mod tests {
     use crate::diff_model::PosterContent;
     use crate::git::RevisionRange;
     use crate::git_testing::{commit_all, create_repository, run_git, write_files};
+    use crate::language::Language;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::rules::Severity;
@@ -1439,6 +1445,34 @@ mod tests {
         assert_eq!(diff.modules[2], removed);
         assert!(diff.has_poster_change(old_index, new_index));
         assert!(!diff.lint_changed);
+    }
+
+    /// A C/C++ project reads its settings from `presmod.toml` in each revision.
+    #[test]
+    fn a_cpp_project_diff_reads_the_settings_file() {
+        let directory = create_repository(&[
+            ("presmod.toml", "[cpp]\npackage = \"demo\"\n"),
+            ("src/a.h", "/// Declares a.\n\n/// Returns one.\nint a();\n"),
+        ]);
+        write_files(
+            directory.path(),
+            &[(
+                "src/a.h",
+                "/// Declares a number.\n\n/// Returns one.\nint a();\n",
+            )],
+        );
+        commit_all(directory.path(), "Change the docs");
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let mut loaded = load_revisions(RevisionOptions {
+            current_directory: directory.path(),
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        })
+        .unwrap();
+        let diff = create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
+        assert_eq!(loaded.new.project.settings.language, Language::Cpp);
+        assert!(diff.has_poster_change(&loaded.old.project.index, &loaded.new.project.index));
     }
 
     /// The storyline of a package lists the added module, the moved module and the removed module.

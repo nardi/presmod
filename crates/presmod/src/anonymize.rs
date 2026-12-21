@@ -201,6 +201,8 @@ impl Anonymizer {
                 };
                 collector.visit_file(&syntax);
             }
+            // The anonymizer does not read C/C++ files, so it refuses them.
+            crate::sources::SyntaxTree::Cpp(_) => return None,
         }
         let mut text = apply_replacements(text, &replacements);
         if language == Language::Rust {
@@ -742,5 +744,16 @@ mod tests {
         assert!(!result.contains("42"), "{result}");
         assert!(!result.contains("1.5"), "{result}");
         assert!(!result.contains("hi"), "{result}");
+    }
+
+    /// The anonymizer returns no text for a C/C++ file, because it does not read that language.
+    #[test]
+    fn a_cpp_file_is_not_anonymized() {
+        let mut anonymizer = Anonymizer::new();
+        assert!(
+            anonymizer
+                .source(Language::Cpp, "demo.cc", "int secret();\n")
+                .is_none()
+        );
     }
 }

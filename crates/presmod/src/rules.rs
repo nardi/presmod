@@ -881,6 +881,19 @@ trait `impl`, in the package of the trait or of the type.
 `Cargo.toml`.
 "
         }
+        Language::Cpp => {
+            "\
+- The module docs are the first comment block in the header, and the item docs are the \
+comment blocks above a declaration.
+- The public interface contains the declarations at namespace level that are not `static`, \
+not in an anonymous namespace and not in a `detail` or `internal` namespace, in the order \
+of their declarations.
+- The test module is a test file in the mirrored location under the test root. A test \
+case is a demonstration, and a suite is a chapter.
+- A header and the implementation files with the same name are one module.
+- The settings are in `[cpp]` in `presmod.toml`.
+"
+        }
     }
 }
 

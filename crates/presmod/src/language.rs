@@ -16,17 +16,20 @@ pub enum Language {
     Python,
     /// Rust, with the settings in `Cargo.toml`.
     Rust,
+    /// C and C++, with the settings in the settings file only.
+    Cpp,
 }
 
 impl Language {
     /// All languages, in the order in which `presmod` lists them.
-    pub const ALL: [Language; 2] = [Language::Python, Language::Rust];
+    pub const ALL: [Language; 3] = [Language::Python, Language::Rust, Language::Cpp];
 
     /// Returns the name of the language, as in "Rust".
     pub const fn name(self) -> &'static str {
         match self {
             Language::Python => "Python",
             Language::Rust => "Rust",
+            Language::Cpp => "C/C++",
         }
     }
 
@@ -36,6 +39,7 @@ impl Language {
         match self {
             Language::Python => "python",
             Language::Rust => "rust",
+            Language::Cpp => "cpp",
         }
     }
 
@@ -49,22 +53,53 @@ impl Language {
 
     /// Returns the name of the project file that contains the settings. `presmod.toml` can
     /// contain them as well, as `merge_settings_file` describes.
+    ///
+    /// C/C++ has no project file that every project has. Its settings are in
+    /// `presmod.toml` only, so the name is the name of that file.
     pub const fn project_file_name(self) -> &'static str {
         match self {
             Language::Python => "pyproject.toml",
             Language::Rust => "Cargo.toml",
+            Language::Cpp => SETTINGS_FILE_NAME,
         }
+    }
+
+    /// Returns the glob patterns that the linter excludes when the settings have no
+    /// `exclude` list. The patterns match directories with build output and code from
+    /// other projects.
+    pub const fn default_lint_excludes(self) -> &'static [&'static str] {
+        match self {
+            Language::Cpp => &[
+                "build*/**",
+                "cmake-build-*/**",
+                "third_party/**",
+                "vendor/**",
+                "external/**",
+                "extern/**",
+                "subprojects/**",
+                "**/_deps/**",
+            ],
+            Language::Python | Language::Rust => &[],
+        }
+    }
+
+    /// Returns whether the language has a project file of its own, which selects the
+    /// language when it is the only project file in the directory.
+    pub const fn has_project_file(self) -> bool {
+        !matches!(self, Language::Cpp)
     }
 
     /// Returns the file extensions of the source files, without the dot.
     ///
     /// Python projects contain Cython files next to the `.py` files. A `.pyx` file is a
     /// source module, and a `.pxd` or `.pyi` file is the declaration or stub companion of
-    /// the module with the same name.
+    /// the module with the same name. In a C/C++ project, a header is the interface of a
+    /// module and an implementation file is its companion.
     pub const fn source_extensions(self) -> &'static [&'static str] {
         match self {
             Language::Python => &["py", "pyx", "pxd", "pyi"],
             Language::Rust => &["rs"],
+            Language::Cpp => &["h", "hh", "hpp", "hxx", "c", "cc", "cpp", "cxx"],
         }
     }
 
@@ -93,6 +128,7 @@ impl Language {
         match self {
             Language::Python => "python",
             Language::Rust => "rust",
+            Language::Cpp => "cpp",
         }
     }
 
@@ -100,7 +136,7 @@ impl Language {
     pub const fn path_separator(self) -> &'static str {
         match self {
             Language::Python => ".",
-            Language::Rust => "::",
+            Language::Rust | Language::Cpp => "::",
         }
     }
 
@@ -109,6 +145,7 @@ impl Language {
         match self {
             Language::Python => "[tool.presmod]",
             Language::Rust => "[package.metadata.presmod]",
+            Language::Cpp => "[cpp]",
         }
     }
 
@@ -117,6 +154,7 @@ impl Language {
         match self {
             Language::Python => "docstring",
             Language::Rust => "`//!` comments",
+            Language::Cpp => "comment block above the first declaration",
         }
     }
 
@@ -126,6 +164,7 @@ impl Language {
         match self {
             Language::Python => "docstring",
             Language::Rust => "`///` comments",
+            Language::Cpp => "comment block",
         }
     }
 
@@ -135,6 +174,7 @@ impl Language {
         match self {
             Language::Python => "test file",
             Language::Rust => "`tests` module",
+            Language::Cpp => "test file",
         }
     }
 
@@ -143,7 +183,7 @@ impl Language {
     pub const fn interface_term(self) -> &'static str {
         match self {
             Language::Python => "`__all__`",
-            Language::Rust => "interface",
+            Language::Rust | Language::Cpp => "interface",
         }
     }
 
@@ -210,8 +250,18 @@ pub enum LanguageError {
 /// The name of the optional settings file that can contain the settings of any language.
 pub const SETTINGS_FILE_NAME: &str = "presmod.toml";
 
+/// The names of the build files that select C/C++ for a directory without another
+/// project file.
+pub const CPP_BUILD_FILES: [&str; 5] = [
+    "CMakeLists.txt",
+    "meson.build",
+    "compile_commands.json",
+    "Makefile",
+    "configure.ac",
+];
+
 /// Returns whether a project file contains the table with the `presmod` settings.
-fn has_settings_table(language: Language, text: &str) -> bool {
+pub(crate) fn has_settings_table(language: Language, text: &str) -> bool {
     let Ok(table) = text.parse::<toml::Table>() else {
         return false;
     };
@@ -220,6 +270,8 @@ fn has_settings_table(language: Language, text: &str) -> bool {
             .get("tool")
             .and_then(|tool| tool.get("presmod"))
             .is_some(),
+        // The settings of this language are in the settings file only.
+        Language::Cpp => false,
         Language::Rust => ["package", "workspace"].iter().any(|section| {
             table
                 .get(*section)
@@ -247,9 +299,14 @@ pub fn has_settings_file_table(language: Language, text: &str) -> bool {
 /// file, only the languages with a table are the result. This lets a Rust project that a
 /// build tool packages for Python have a `pyproject.toml` without settings. When no
 /// language has a table, the languages are ambiguous.
+///
+/// C/C++ has no project file. It is selected by its table in the settings file. It is also
+/// selected when `has_build_file` is true and no other language is selected, which lets a
+/// standalone C/C++ project work without settings.
 pub fn choose_languages(
     project_files: &[(Language, &str)],
     presmod_file: Option<&str>,
+    has_build_file: bool,
 ) -> Result<Vec<Language>, LanguageError> {
     let has_table = |language: Language| {
         presmod_file.is_some_and(|text| has_settings_file_table(language, text))
@@ -257,17 +314,19 @@ pub fn choose_languages(
                 *candidate == language && has_settings_table(language, text)
             })
     };
-    let selected: Vec<Language> = Language::ALL
+    let mut selected: Vec<Language> = Language::ALL
         .into_iter()
         .filter(|language| {
             has_table(*language) || (project_files.len() == 1 && project_files[0].0 == *language)
         })
         .collect();
     if selected.is_empty() && project_files.len() > 1 {
-        Err(LanguageError::Ambiguous)
-    } else {
-        Ok(selected)
+        return Err(LanguageError::Ambiguous);
     }
+    if selected.is_empty() && project_files.is_empty() && has_build_file {
+        selected.push(Language::Cpp);
+    }
+    Ok(selected)
 }
 
 /// Returns the languages of the project in `directory`, as `choose_languages` describes.
@@ -275,6 +334,7 @@ pub fn choose_languages(
 pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError> {
     let texts: Vec<(Language, String)> = Language::ALL
         .into_iter()
+        .filter(|language| language.has_project_file())
         .filter_map(|language| {
             let path = directory.join(language.project_file_name());
             path.is_file()
@@ -286,7 +346,18 @@ pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError
         .map(|(language, text)| (*language, text.as_str()))
         .collect();
     let presmod_file = std::fs::read_to_string(directory.join(SETTINGS_FILE_NAME)).ok();
-    choose_languages(&project_files, presmod_file.as_deref())
+    choose_languages(
+        &project_files,
+        presmod_file.as_deref(),
+        has_cpp_build_file(directory),
+    )
+}
+
+/// Returns whether `directory` contains a file that is named in `CPP_BUILD_FILES`.
+pub fn has_cpp_build_file(directory: &Path) -> bool {
+    CPP_BUILD_FILES
+        .iter()
+        .any(|name| directory.join(name).is_file())
 }
 
 /// Returns the language of the project in `directory`, or `None` if the directory has no
@@ -306,8 +377,9 @@ pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageErr
 mod tests {
     //! Shows how the project language is detected and how each language formats its names.
     use super::{
-        Language, LanguageError, SETTINGS_FILE_NAME, choose_languages, detect_language,
-        detect_languages, has_settings_file_table,
+        CPP_BUILD_FILES, Language, LanguageError, SETTINGS_FILE_NAME, choose_languages,
+        detect_language, detect_languages, has_cpp_build_file, has_settings_file_table,
+        has_settings_table,
     };
     use std::borrow::Cow;
 
@@ -361,12 +433,15 @@ mod tests {
     fn project_file_texts_select_the_languages() {
         let table = "[workspace.metadata.presmod]\n";
         let files = [(Language::Python, ""), (Language::Rust, table)];
-        assert_eq!(choose_languages(&files, None), Ok(vec![Language::Rust]));
         assert_eq!(
-            choose_languages(&files[..1], None),
+            choose_languages(&files, None, false),
+            Ok(vec![Language::Rust])
+        );
+        assert_eq!(
+            choose_languages(&files[..1], None, false),
             Ok(vec![Language::Python])
         );
-        assert_eq!(choose_languages(&[], None), Ok(Vec::new()));
+        assert_eq!(choose_languages(&[], None, false), Ok(Vec::new()));
     }
 
     /// `has_settings_file_table` is true for the table of a language, and `SETTINGS_FILE_NAME`
@@ -386,22 +461,59 @@ mod tests {
         let rust = (Language::Rust, "");
         let file = Some("[rust.lint]\ninclude = []\n");
         assert_eq!(
-            choose_languages(&[python, rust], file),
+            choose_languages(&[python, rust], file, false),
             Ok(vec![Language::Rust])
         );
-        assert_eq!(choose_languages(&[], file), Ok(vec![Language::Rust]));
+        assert_eq!(choose_languages(&[], file, false), Ok(vec![Language::Rust]));
         assert_eq!(
-            choose_languages(&[python], file),
+            choose_languages(&[python], file, false),
             Ok(vec![Language::Python, Language::Rust])
         );
         assert_eq!(
-            choose_languages(&[python, rust], Some("[unrelated]\n")),
+            choose_languages(&[python, rust], Some("[unrelated]\n"), false),
             Err(LanguageError::Ambiguous)
         );
         assert_eq!(
-            choose_languages(&[python, rust], Some("[rust\n")),
+            choose_languages(&[python, rust], Some("[rust\n"), false),
             Err(LanguageError::Ambiguous)
         );
+    }
+
+    /// A build file selects C/C++ when no other language is selected, and a `[cpp]` table
+    /// selects it next to another language.
+    #[test]
+    fn a_build_file_selects_cpp_without_another_language() {
+        assert_eq!(choose_languages(&[], None, true), Ok(vec![Language::Cpp]));
+        assert_eq!(choose_languages(&[], None, false), Ok(Vec::new()));
+        let rust = (Language::Rust, "");
+        assert_eq!(
+            choose_languages(&[rust], None, true),
+            Ok(vec![Language::Rust])
+        );
+        assert_eq!(
+            choose_languages(&[rust], Some("[cpp]\n"), false),
+            Ok(vec![Language::Rust, Language::Cpp])
+        );
+        let directory = tempfile::tempdir().unwrap();
+        assert!(!has_cpp_build_file(directory.path()));
+        std::fs::write(directory.path().join("meson.build"), "").unwrap();
+        assert!(has_cpp_build_file(directory.path()));
+        assert_eq!(detect_languages(directory.path()), Ok(vec![Language::Cpp]));
+    }
+
+    /// C/C++ has no project file, so its settings are in `presmod.toml`.
+    #[test]
+    fn cpp_has_no_project_file() {
+        assert!(!Language::Cpp.has_project_file());
+        assert!(Language::Python.has_project_file());
+        assert_eq!(Language::Cpp.project_file_name(), SETTINGS_FILE_NAME);
+        assert_eq!(Language::Cpp.name(), "C/C++");
+        assert_eq!(Language::from_identifier("cpp"), Some(Language::Cpp));
+        assert_eq!(Language::from_path("src/a.hpp"), Some(Language::Cpp));
+        assert_eq!(Language::from_code_fence_tag("cpp"), Some(Language::Cpp));
+        assert_eq!(Language::Cpp.format_module_path("a.b"), "a::b");
+        assert!(Language::Cpp.default_lint_excludes().contains(&"build*/**"));
+        assert!(Language::Rust.default_lint_excludes().is_empty());
     }
 
     /// `detect_languages` returns every language whose project file has a settings table.
@@ -517,5 +629,32 @@ mod tests {
             );
         }
         assert_eq!(Language::from_identifier("Rust"), None);
+    }
+
+    /// Each name in `CPP_BUILD_FILES` selects C/C++ when the file is in the directory.
+    #[test]
+    fn every_build_file_selects_cpp() {
+        for name in CPP_BUILD_FILES {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(directory.path().join(name), "").unwrap();
+            assert_eq!(detect_languages(directory.path()), Ok(vec![Language::Cpp]));
+        }
+    }
+
+    /// Each language has a term for its module docs and its item docs, and C/C++ has no
+    /// settings table in a project file.
+    #[test]
+    fn each_language_names_its_docs() {
+        assert_eq!(Language::Python.module_docs_term(), "docstring");
+        assert_eq!(Language::Rust.module_docs_term(), "`//!` comments");
+        assert_eq!(
+            Language::Cpp.module_docs_term(),
+            "comment block above the first declaration"
+        );
+        assert_eq!(Language::Python.item_docs_term(), "docstring");
+        assert_eq!(Language::Rust.item_docs_term(), "`///` comments");
+        assert_eq!(Language::Cpp.item_docs_term(), "comment block");
+        assert!(!has_settings_table(Language::Cpp, "[cpp]\n"));
+        assert!(!has_settings_table(Language::Python, "["));
     }
 }

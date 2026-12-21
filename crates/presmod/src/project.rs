@@ -139,9 +139,17 @@ impl Project {
                 Language::Rust => FileRole::RustModule {
                     module_path: &module.module_path,
                 },
+                Language::Cpp => FileRole::CppModule {
+                    module_path: &module.module_path,
+                },
             };
             let (mut summary, file) =
                 summarize_project_file(&module.file, role, None, reader, cache, &mut sources)?;
+            // The implementation files of a C/C++ module contribute only their includes.
+            let role = match role {
+                FileRole::CppModule { module_path } => FileRole::CppCompanion { module_path },
+                other => other,
+            };
             let mut companions = Vec::with_capacity(module.companions.len());
             for (companion_index, companion) in module.companions.iter().enumerate() {
                 let (companion_summary, companion_file) =
@@ -186,6 +194,12 @@ impl Project {
         for (position, test_file) in layout.test_files.iter().enumerate() {
             let (role, parsed) = match settings.language {
                 Language::Python => (FileRole::TestFile, None),
+                Language::Cpp => (
+                    FileRole::CppTests {
+                        package: &layout.package,
+                    },
+                    None,
+                ),
                 // The tests of a Rust module are in the file of the module, so the file
                 // is parsed at most once.
                 Language::Rust => (
@@ -279,12 +293,17 @@ fn parse_file<R: FileReader>(
     reader: &mut R,
     sources: &mut SourceStore,
 ) -> Result<FileId, ProjectError> {
-    let text = reader
-        .read_file(&path)
-        .map_err(|error| ProjectError::Unreadable {
-            path: path.clone(),
-            message: error.to_string(),
-        })?;
+    // A path that ends with `/` is a virtual module, which has no file.
+    let text = if path.ends_with('/') {
+        String::new()
+    } else {
+        reader
+            .read_file(&path)
+            .map_err(|error| ProjectError::Unreadable {
+                path: path.clone(),
+                message: error.to_string(),
+            })?
+    };
     Ok(sources.add(path, text))
 }
 

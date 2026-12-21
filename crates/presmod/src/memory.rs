@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::command_error::CommandError;
-use crate::language::{Language, SETTINGS_FILE_NAME, choose_languages};
+use crate::language::{CPP_BUILD_FILES, Language, SETTINGS_FILE_NAME, choose_languages};
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, Project, SummaryKey};
 use crate::settings::{merge_settings_file, parse_language_settings};
@@ -54,6 +54,7 @@ fn find_file_text<'a>(files: &'a [(String, String)], path: &str) -> Option<&'a s
 pub fn detect_memory_language(files: &[(String, String)]) -> Language {
     let project_files: Vec<(Language, &str)> = Language::ALL
         .into_iter()
+        .filter(|language| language.has_project_file())
         .filter_map(|language| {
             files
                 .iter()
@@ -62,7 +63,10 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
         })
         .collect();
     let presmod_file = find_file_text(files, SETTINGS_FILE_NAME);
-    match choose_languages(&project_files, presmod_file).as_deref() {
+    let has_build_file = files
+        .iter()
+        .any(|(path, _)| CPP_BUILD_FILES.contains(&path.as_str()));
+    match choose_languages(&project_files, presmod_file, has_build_file).as_deref() {
         Ok([first, ..]) => *first,
         _ => Language::Python,
     }
