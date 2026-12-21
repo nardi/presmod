@@ -628,7 +628,9 @@ define_rules! {
             Python: {
                 details: "The package module is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
                           inside functions also count. A test file is checked as if it were its source \
-                          module.",
+                          module. A quoted header in a `cdef extern from` statement counts when its path \
+                          is in the directory of a package of the project. The check does not read the \
+                          header.",
                 fix: "Import the item from the package that contains the module, and re-export the item \
                       in the `__init__.py` file of that package.",
             },
