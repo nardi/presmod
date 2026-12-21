@@ -2,7 +2,7 @@
   "name": "presmod",
   "displayName": "presmod",
   "description": "Shows module posters and their changes next to the editor and reports presmod rule violations.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "nardi",
   "icon": "media/icon.png",
   "license": "SEE LICENSE IN LICENSE.md",
