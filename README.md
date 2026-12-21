@@ -7,7 +7,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
 
-The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages and Rust crates.
+The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages, Rust crates and C/C++ projects.
 
 The convention sets guidelines around how a module should be documented, how it should be tested, and how it should relate to other modules. If these are followed, a module (or package) can be effectively summarized into a document called a *poster*, which introduces the module, presents its public interface, and demonstrates its behavior. The hoped-for side effect is that the compilation of this poster as one document encourages developers to tie description, interface and tests together into a *storyline* that provides a better way for an unfamiliar reader to familiarize themselves with the code.
 
@@ -702,7 +702,7 @@ assert_eq!(token.text, "a");
 
 A project root can have a `presmod` table in more than one configuration file. For example, a Python package with a Rust extension has a `pyproject.toml` and a `Cargo.toml` in the same directory. In that case, `presmod check` will check the files for each language and print all rule violations in one list. The exit status is 1 when the check finds an error in any language.
 
-Each table has its own `package` setting, which selects the Python package or the Rust crate to check. To limit the check to one language, use `--language python` or `--language rust`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
+Each table has its own `package` setting, which selects the top-level package or the crate to check. To limit the check to one language, use `--language python`, `--language rust` or `--language cpp`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
 
 All other commands are single-language. They'll raise an error if no language is selected and the project root has a `presmod` table for more than one language.
 
@@ -751,10 +751,11 @@ Settings are defined in a `presmod` table in a TOML configuration file. There is
 | --- | --- | --- |
 | Python | `pyproject.toml` | `[tool.presmod]` |
 | Rust | `Cargo.toml` | `[package.metadata.presmod]` or `[workspace.metadata.presmod]` |
+| C/C++ | `presmod.toml` | `[cpp]` |
 
-Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]` or `[rust]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
+Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]`, `[rust]` or `[cpp]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
 
-`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files.
+`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files. A C/C++ project has no project file, so `presmod` also selects C/C++ when the project root contains a build file and no other language is selected. The [C/C++ profile](#cc) lists the build files.
 
 The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
 
@@ -910,23 +911,23 @@ Module docs and item docs are CommonMark markdown, with tables, task lists, stri
 
 A language profile maps the terms of the convention to one language. It also adds the requirements that only apply to that language. This table has a row for each term above that depends on the language. The poster, the storyline and a sentence are the same for each language:
 
-| Term | Python | Rust |
-| --- | --- | --- |
-| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file |
-| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module |
-| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file |
-| Test module | Test file | Inline `#[cfg(test)] mod tests` |
-| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules |
-| Top-level package | The package that the `package` setting selects | The crate |
-| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` |
-| Module path | `demo.tokens` | `demo::tokens` |
-| Module docs | Module docstring | `//!` comments |
-| Item docs | Docstring | `///` comments |
-| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level |
-| Re-exported item | Item that an import binds | Item that a `pub use` item binds |
-| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order |
-| Demonstration | Test function | `#[test]` function |
-| Chapter | Test class | Module in the `tests` module |
+| Term | Python | Rust | C/C++ |
+| --- | --- | --- | --- |
+| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file | The directory with a build file, such as `CMakeLists.txt` |
+| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module | Header with its implementation files, or a source file without a header |
+| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file | Module that is not a test file |
+| Test module | Test file | Inline `#[cfg(test)] mod tests` | Test file |
+| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules | Directory that contains modules |
+| Top-level package | The package that the `package` setting selects | The crate | The package that the `package` setting selects |
+| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` | Header `x.h` next to the directory `x/`, or a virtual module without a file |
+| Module path | `demo.tokens` | `demo::tokens` | `demo::tokens` |
+| Module docs | Module docstring | `//!` comments | First comment block in the header |
+| Item docs | Docstring | `///` comments | Comment block above the declaration |
+| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level | Function, class, struct, enum, variable or other declaration at namespace level |
+| Re-exported item | Item that an import binds | Item that a `pub use` item binds | None, because `presmod` does not read `using` declarations as re-exports |
+| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order | The declarations in the header at namespace level that have external linkage, in declaration order |
+| Demonstration | Test function | `#[test]` function | Test case |
+| Chapter | Test class | Module in the `tests` module | Test case with sections, or a test suite |
 
 #### Python
 
@@ -984,6 +985,31 @@ The Rust profile has these limits:
 - A demonstration uses a defined item when the body of the test contains the item name as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
 - Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
 - [`PMC002`](#pmc002) reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
+
+#### C/C++
+
+A C/C++ module is a header and the implementation files that have the same name in the same directory, such as `parser.h`, `parser.cc` and `parser.cpp`. The header is the primary file of the module. The implementation files are companions, and they have no test file of their own. A source file without a header is a module on its own. The module path follows from the file path, as in `src/parser/lexer.h` for the module `demo::parser::lexer` in the project `demo`. A leading `include/` or `src/` directory is not part of the path.
+
+A directory that contains modules is a package, and the header `parser.h` next to the directory `parser/` is the package module of `parser/`. A package without a package module gets a virtual module, so that each module has a parent. A virtual module has no source file and no test file.
+
+A project is a C/C++ project when no other language is selected and the project root contains one of these build files: `CMakeLists.txt`, `meson.build`, `compile_commands.json`, `Makefile` or `configure.ac`. The project name is the first argument of `project(` in `CMakeLists.txt` or `meson.build`, or else the name of the project root directory. The default `include` pattern is `**/*.{h,hh,hpp,hxx,c,cc,cpp,cxx}`. The default `exclude` patterns are `build*/**`, `cmake-build-*/**`, `third_party/**`, `vendor/**`, `external/**`, `extern/**`, `subprojects/**` and `**/_deps/**`. These directories are in the layout of the project, so a project with vendored sources has modules for them.
+
+The test root is the `test-root` setting, or else the first of the directories `tests`, `test` and `unittests`. The test layout is mirrored, as for Python. A test file is a file below the test root. Its name is `test_<name>`, `<name>_test`, `<name>_tests` or `<name>.test` with an extension, or the name of a module. A test file next to its source file, such as `src/parser_test.cc`, is not a test file for `presmod`.
+
+The module docs are the first comment block of the header, before its first declaration. A license header does not count. The item docs are the comment block above a declaration. A comment block can use `//`, `///` or `/* */` comments. The public interface contains the declarations at namespace level, also in `extern "C"` blocks. A declaration with internal linkage is private. This means a `static` declaration, or a declaration in an anonymous namespace or in a namespace named `detail` or `internal`. A class is one entry, and its members are not entries. A name with several declarations, such as the overloads of a function, is one entry.
+
+A test case is a demonstration. `presmod` reads the test macros of Catch2, doctest, GoogleTest and Boost.Test. A `TEST_CASE` or `SCENARIO` with `SECTION`, `SUBCASE`, `GIVEN`, `WHEN` or `THEN` blocks at its top level is a chapter, and each block is a demonstration. The tests of one GoogleTest suite are one chapter, and a Boost.Test suite is a chapter. The docs of a demonstration are the comment above its macro.
+
+A project import is an `#include` directive that names a header of the project. A quoted name without `/` is relative to the directory of the file that contains the directive. Any other name is relative to the project root, with a leading `include/` or `src/` directory removed. A header of the standard library or of another project is not an import. For the storyline, the declaration of a function is its signature. The declaration of another item is the text up to its first `;` or `{`.
+
+1. Each test file is the test file of a source module. [`PMT003`](#pmt003)
+2. A test file has no `using namespace` directive. A `using` declaration of one name is allowed. [`PMT007`](#pmt007)
+
+The C/C++ profile has these limits:
+
+- `presmod` does not preprocess. A declaration that a macro defines is not in the public interface, and a macro that opens a scope can cause a misread.
+- `presmod` does not read the include paths of the build system. A quoted name without `/`, such as `"parser.h"`, is always relative to the directory of the file that contains it.
+- `PMI003`, `PMC002` and `PMS002` have no C/C++ profile. A coverage report for C/C++ is not supported.
 
 ### Rule index
 
