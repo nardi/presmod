@@ -62,6 +62,27 @@ fn replace_cpp_number(number: &str) -> &'static str {
     }
 }
 
+/// Replaces each occurrence of `needle` in `text` that has no letter or digit directly
+/// before or after it. A short `needle` is left alone, because it can be a part of a word.
+fn replace_delimited(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.len() < 4 {
+        return text.to_owned();
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(needle) {
+        let (before, from) = rest.split_at(index);
+        let after = &from[needle.len()..];
+        let delimited =
+            !before.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric);
+        result.push_str(before);
+        result.push_str(if delimited { replacement } else { needle });
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
 /// Returns whether `name` has only uppercase letters, digits and underscores, with at
 /// least two characters and one letter. C and C++ code uses such names for macros and
 /// constants.
@@ -162,6 +183,19 @@ impl Anonymizer {
         let mut text = text.to_owned();
         for (path, archive_path) in paths {
             text = text.replace(path.as_str(), archive_path);
+        }
+        // The expected path of a test file contains the stem of its module, as in
+        // `tests/test_parser.cc`. No registered path matches it, so the stems are replaced too.
+        for (path, archive_path) in &self.paths {
+            let stem_of = |path: &str| {
+                std::path::Path::new(path)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned)
+            };
+            if let (Some(stem), Some(archive_stem)) = (stem_of(path), stem_of(archive_path)) {
+                text = replace_delimited(&text, &stem, &archive_stem);
+            }
         }
         let mut result = String::with_capacity(text.len());
         let mut rest = text.as_str();
@@ -853,6 +887,22 @@ mod tests {
         let archive_path = anonymizer.archive_path("src/acme_billing/ledger.py");
         let scrubbed = anonymizer.scrub_text("src/acme_billing/ledger.py:3 acme_billing");
         assert_eq!(scrubbed, format!("{archive_path}:3 name1"));
+    }
+
+    /// The stem of a module is replaced in the expected path of its test file, but only
+    /// where no letter or digit touches it, and never for a stem of fewer than four letters.
+    #[test]
+    fn scrub_text_replaces_module_stems() {
+        let mut anonymizer = Anonymizer::new();
+        let archive_path = anonymizer.archive_path("src/secret_parser.h");
+        anonymizer.archive_path("src/io.h");
+        let archive_stem = archive_path.trim_end_matches(".h");
+        let scrubbed = anonymizer
+            .scrub_text("tests/test_secret_parser.cc and secret_parsers and io and my_io_test");
+        assert_eq!(
+            scrubbed,
+            format!("tests/test_{archive_stem}.cc and secret_parsers and io and my_io_test"),
+        );
     }
 
     /// The Cython keywords stay in a Cython file but not in a Python file.
