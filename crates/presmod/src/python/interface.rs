@@ -1,4 +1,4 @@
-//! Contains `read_all_names`, which reads `__all__` from the syntax tree,
+//! Contains `read_all_items`, which reads `__all__` from the syntax tree,
 //! `collect_definitions`, which finds the module-level definitions, and
 //! `create_python_interface_section`, which applies the interface rules to a module.
 //!
@@ -21,11 +21,11 @@ use crate::poster_model::{
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
-use crate::summaries::{AllName, AllNames};
+use crate::summaries::{AllItem, AllItems};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Returns the string literals in a list or tuple, or `None` if the value is not such a literal.
-fn read_string_list(source: &SourceFile, value: &Expr) -> Option<Vec<AllName>> {
+fn read_string_list(source: &SourceFile, value: &Expr) -> Option<Vec<AllItem>> {
     let elements = match value {
         Expr::List(list) => &list.elts,
         Expr::Tuple(tuple) => &tuple.elts,
@@ -34,7 +34,7 @@ fn read_string_list(source: &SourceFile, value: &Expr) -> Option<Vec<AllName>> {
     elements
         .iter()
         .map(|element| match element {
-            Expr::StringLiteral(string) => Some(AllName {
+            Expr::StringLiteral(string) => Some(AllItem {
                 name: string.value.to_str().to_owned(),
                 line: source.line_number(string.range().start()),
             }),
@@ -52,9 +52,9 @@ fn is_all_target(target: &Expr) -> bool {
 ///
 /// An assignment or annotated assignment sets the names, and `+=` with a literal adds
 /// names. Any other value, and any other statement that changes `__all__` at module
-/// level, makes the result `AllNames::NotLiteral`.
-pub fn read_all_names(source: &SourceFile) -> AllNames {
-    let mut result = AllNames::Undeclared;
+/// level, makes the result `AllItems::NotLiteral`.
+pub fn read_all_items(source: &SourceFile) -> AllItems {
+    let mut result = AllItems::Undeclared;
     for statement in source.statements() {
         let (value, extends) = match statement {
             Stmt::Assign(assign) if assign.targets.iter().any(is_all_target) => {
@@ -72,13 +72,13 @@ pub fn read_all_names(source: &SourceFile) -> AllNames {
         let line = source.line_number(statement.range().start());
         let names = value.and_then(|value| read_string_list(source, value));
         result = match (result, names, extends) {
-            (AllNames::NotLiteral { line }, _, true) => AllNames::NotLiteral { line },
-            (AllNames::Declared(mut existing), Some(names), true) => {
+            (AllItems::NotLiteral { line }, _, true) => AllItems::NotLiteral { line },
+            (AllItems::Declared(mut existing), Some(names), true) => {
                 existing.extend(names);
-                AllNames::Declared(existing)
+                AllItems::Declared(existing)
             }
-            (_, Some(names), false) => AllNames::Declared(names),
-            _ => AllNames::NotLiteral { line },
+            (_, Some(names), false) => AllItems::Declared(names),
+            _ => AllItems::NotLiteral { line },
         };
     }
     result
@@ -111,7 +111,7 @@ pub enum DefinitionStatement<'a> {
 /// A name that the module defines, with the statement that defines it.
 #[derive(Clone, Copy)]
 pub struct DefinitionNode<'a> {
-    /// The defined name.
+    /// The defined item.
     pub name: &'a str,
     /// The statement that defines the name.
     pub statement: DefinitionStatement<'a>,
@@ -136,7 +136,7 @@ impl<'a> DefinitionNode<'a> {
         }
     }
 
-    /// Returns the offset where the defined name starts, after the decorators.
+    /// Returns the offset where the defined item starts, after the decorators.
     pub fn name_start(&self) -> TextSize {
         match self.statement {
             DefinitionStatement::Class(class) => class.name.range().start(),
@@ -393,20 +393,20 @@ fn is_public_member(name: &str) -> bool {
     !name.starts_with('_') || (name.starts_with("__") && name.ends_with("__"))
 }
 
-/// Returns the names that the declarations for the names in `__all__` use.
+/// Returns the names that the declarations for the items in `__all__` use.
 ///
 /// A declaration contains the annotations, base classes, decorators and default values
 /// for the name and for its public members. Strings in annotations count as well.
 pub fn collect_declaration_names(
     source: &SourceFile,
     definitions: &[DefinitionNode<'_>],
-    all_names: &AllNames,
+    all_items: &AllItems,
 ) -> HashSet<String> {
     let mut names = HashSet::new();
     let text = source.text.as_str();
     for definition in definitions
         .iter()
-        .filter(|definition| all_names.contains(definition.name))
+        .filter(|definition| all_items.contains(definition.name))
     {
         match definition.statement {
             DefinitionStatement::Function(function) => {
@@ -607,7 +607,7 @@ fn create_definition<'a>(
 /// Creates the public interface section for a module and reports `PM002` to `PM004` and
 /// `PM018`.
 ///
-/// The entries for defined names have no demonstrations and no coverage yet, because
+/// The entries for defined items have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
 pub fn create_python_interface_section<'a>(
     index: &'a ProjectIndex,
@@ -617,12 +617,12 @@ pub fn create_python_interface_section<'a>(
 ) -> InterfaceSection<'a> {
     let file = ViolationFile::SourceModule { module };
     let summary = &index.module(module).summary;
-    let names = match &summary.all_names {
-        AllNames::Undeclared => {
+    let names = match &summary.all_items {
+        AllItems::Undeclared => {
             sink.report(Rule::MissingAll, file, ViolationLocation::File, None);
             return InterfaceSection::Undeclared;
         }
-        AllNames::NotLiteral { line } => {
+        AllItems::NotLiteral { line } => {
             sink.report(
                 Rule::NonLiteralAll,
                 file,
@@ -631,7 +631,7 @@ pub fn create_python_interface_section<'a>(
             );
             return InterfaceSection::NotLiteral { line: *line };
         }
-        AllNames::Declared(names) => names,
+        AllItems::Declared(names) => names,
     };
     let definitions = collect_definitions(source.statements());
     let all_definitions = collect_all_definitions(source.statements());
@@ -652,7 +652,7 @@ pub fn create_python_interface_section<'a>(
                         .unwrap_or(node);
                     if last_node.docstring(source).is_none() {
                         sink.report(
-                            Rule::MissingEntryDocs,
+                            Rule::MissingItemDocs,
                             file,
                             ViolationLocation::Line(source.line_number(last_node.name_start())),
                             Some(name.into()),
@@ -678,7 +678,7 @@ pub fn create_python_interface_section<'a>(
             };
             if origin == EntryOrigin::Unresolved {
                 sink.report(
-                    Rule::UnresolvedInterfaceName,
+                    Rule::UnresolvedInterfaceItem,
                     file,
                     ViolationLocation::Line(entry.line),
                     Some(name.into()),
@@ -699,7 +699,7 @@ mod tests {
     //! Shows how the interface of a module is read and reported.
     use super::{
         DefinitionNode, DefinitionStatement, collect_declaration_names, collect_definitions,
-        create_python_interface_section, create_signature, read_all_names,
+        create_python_interface_section, create_signature, read_all_items,
     };
     use crate::language::Language;
     use crate::poster_model::{InterfaceSection, Signature, SignatureParameter};
@@ -707,13 +707,13 @@ mod tests {
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
     use crate::sources::SourceFile;
-    use crate::summaries::AllName;
-    use crate::summaries::AllNames;
+    use crate::summaries::AllItem;
+    use crate::summaries::AllItems;
     use crate::violations::ViolationSink;
 
     /// Returns `__all__` for the module source `text`.
-    fn read_all(text: &str) -> AllNames {
-        read_all_names(&SourceFile::parse(
+    fn read_all(text: &str) -> AllItems {
+        read_all_items(&SourceFile::parse(
             Language::Python,
             "a.py".to_owned(),
             text.to_owned(),
@@ -725,23 +725,23 @@ mod tests {
     fn all_is_a_literal_list_or_tuple_of_strings() {
         assert_eq!(
             read_all("__all__ = (\"a\",)\n"),
-            AllNames::Declared(vec![AllName {
+            AllItems::Declared(vec![AllItem {
                 name: "a".to_owned(),
                 line: 1
             }])
         );
         assert_eq!(
             read_all("__all__ = [\"a\", 1]\n"),
-            AllNames::NotLiteral { line: 1 }
+            AllItems::NotLiteral { line: 1 }
         );
         // An extension does not make a value that is not a literal into a literal.
         assert_eq!(
             read_all("__all__ = names()\n__all__ += [\"b\"]\n"),
-            AllNames::NotLiteral { line: 1 }
+            AllItems::NotLiteral { line: 1 }
         );
         assert_eq!(
             read_all("__all__ = [\"a\"]\nprint(1)\n__all__.extend([\"b\"])\n"),
-            AllNames::NotLiteral { line: 3 }
+            AllItems::NotLiteral { line: 3 }
         );
     }
 
@@ -751,8 +751,8 @@ mod tests {
         let text = "__all__ = [\"Outer\", \"Alias\"]\n\nclass Outer(Base):\n    class Inner:\n        pass\n\n    class Other(Mixin):\n        pass\n\n    type Member = Thing\n\n\ntype Alias = Value\n";
         let source = SourceFile::parse(Language::Python, "a.py".to_owned(), text.to_owned());
         let definitions = collect_definitions(source.statements());
-        let all_names = read_all_names(&source);
-        let mut names: Vec<String> = collect_declaration_names(&source, &definitions, &all_names)
+        let all_items = read_all_items(&source);
+        let mut names: Vec<String> = collect_declaration_names(&source, &definitions, &all_items)
             .into_iter()
             .collect();
         names.sort();
@@ -783,7 +783,7 @@ mod tests {
         let (_, violations) = render_markdown_poster(&files, "demo.tokens");
         violations
             .into_iter()
-            .filter(|(rule, _)| *rule == Rule::MissingEntryDocs)
+            .filter(|(rule, _)| *rule == Rule::MissingItemDocs)
             .filter_map(|(_, subject)| subject)
             .collect()
     }
@@ -864,7 +864,7 @@ mod tests {
         );
     }
 
-    /// A module with `__all__` has an entry for each name in it, and a missing name violates `PM004`.
+    /// A module with `__all__` has an entry for each item in it, and a missing item violates `PM004`.
     #[test]
     fn the_interface_section_has_an_entry_for_each_name_in_all() {
         let mut files = DEMO_FILES.to_vec();
@@ -890,6 +890,6 @@ mod tests {
             .iter()
             .map(|violation| (violation.rule, violation.subject.as_deref()))
             .collect();
-        assert_eq!(reported, [(Rule::UnresolvedInterfaceName, Some("missing"))]);
+        assert_eq!(reported, [(Rule::UnresolvedInterfaceItem, Some("missing"))]);
     }
 }

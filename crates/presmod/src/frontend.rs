@@ -11,14 +11,14 @@ use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
 use crate::layout::{LayoutError, ProjectFile, ProjectLayout};
-use crate::poster_model::{DemonstrationsSection, InterfaceSection, NameUse, PosterTestFile};
+use crate::poster_model::{DemonstrationsSection, InterfaceSection, ItemUse, PosterTestFile};
 use crate::python::{
     create_python_demonstrations_section, create_python_interface_section, discover_python_layout,
-    find_python_demonstrated_names, summarize_python_file,
+    find_python_demonstrated_items, summarize_python_file,
 };
 use crate::rust::{
     create_rust_demonstrations_section, create_rust_interface_section, discover_rust_layout,
-    find_rust_demonstrated_names, find_test_module, read_rust_module_docstring,
+    find_rust_demonstrated_items, find_test_module, read_rust_module_docstring,
     report_placement_violations, summarize_rust_file,
 };
 use crate::settings::Settings;
@@ -88,15 +88,15 @@ pub fn create_demonstrations_section<'a>(
 }
 
 /// Returns where the demonstrations section uses each definition in `module`.
-pub fn find_demonstrated_names<'i>(
+pub fn find_demonstrated_items<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
     test_file: usize,
     section: &DemonstrationsSection<'_>,
-) -> HashMap<&'i str, NameUse> {
+) -> HashMap<&'i str, ItemUse> {
     match index.layout.language {
-        Language::Python => find_python_demonstrated_names(index, module, test_file, section),
-        Language::Rust => find_rust_demonstrated_names(index, module, section),
+        Language::Python => find_python_demonstrated_items(index, module, test_file, section),
+        Language::Rust => find_rust_demonstrated_items(index, module, section),
     }
 }
 
@@ -118,13 +118,13 @@ mod tests {
     //! Shows that each function selects the frontend for the language of the file.
     use super::{
         create_demonstrations_section, create_interface_section, discover_layout,
-        find_demonstrated_names, has_inline_tests, read_module_docstring, report_module_placement,
+        find_demonstrated_items, has_inline_tests, read_module_docstring, report_module_placement,
         summarize_file,
     };
     use crate::language::Language;
     use crate::layout::ProjectFile;
     use crate::layout::TestLayout;
-    use crate::poster_model::{InterfaceSection, NameUse, PosterTestFile};
+    use crate::poster_model::{InterfaceSection, ItemUse, PosterTestFile};
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
@@ -251,10 +251,10 @@ mod tests {
                 &mut sink,
             );
             assert_eq!(section.demonstrations().count(), 1);
-            let demonstrated = find_demonstrated_names(&project.index, module, test_file, &section);
+            let demonstrated = find_demonstrated_items(&project.index, module, test_file, &section);
             assert_eq!(
                 demonstrated[name],
-                NameUse {
+                ItemUse {
                     demonstrations: vec![0],
                     in_setup_code: false
                 }

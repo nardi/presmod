@@ -10,7 +10,7 @@ use crate::imports::ImportSummary;
 
 /// A name in `__all__`, with the line on which it is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllName {
+pub struct AllItem {
     /// The name.
     pub name: String,
     /// The line, counted from 1.
@@ -19,27 +19,27 @@ pub struct AllName {
 
 /// The `__all__` assignment in a module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AllNames {
+pub enum AllItems {
     /// The module has no `__all__`.
     Undeclared,
     /// The `__all__` value is not a list or tuple with only string literals.
     NotLiteral { line: u32 },
-    /// The names in `__all__` order.
-    Declared(Vec<AllName>),
+    /// The items in `__all__` order.
+    Declared(Vec<AllItem>),
 }
 
-impl AllNames {
-    /// Returns the names, which is an empty slice unless `__all__` is a literal.
-    pub fn names(&self) -> &[AllName] {
+impl AllItems {
+    /// Returns the items, which is an empty slice unless `__all__` is a literal.
+    pub fn items(&self) -> &[AllItem] {
         match self {
-            AllNames::Declared(names) => names,
+            AllItems::Declared(names) => names,
             _ => &[],
         }
     }
 
     /// Returns whether `__all__` contains `name`.
     pub fn contains(&self, name: &str) -> bool {
-        self.names().iter().any(|entry| entry.name == name)
+        self.items().iter().any(|entry| entry.name == name)
     }
 }
 
@@ -54,7 +54,7 @@ pub enum DefinitionKindName {
 /// A module-level definition, as other posters need it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefinitionSummary {
-    /// The defined name.
+    /// The defined item.
     pub name: String,
     /// The kind of definition.
     pub kind: DefinitionKindName,
@@ -68,7 +68,7 @@ pub struct FileSummary {
     /// The first paragraph of the module docstring, with collapsed whitespace.
     pub docstring_summary: Option<String>,
     /// The `__all__` assignment.
-    pub all_names: AllNames,
+    pub all_items: AllItems,
     /// The module-level definitions.
     pub definitions: Vec<DefinitionSummary>,
     /// The names that the imports bind.
@@ -97,23 +97,23 @@ pub enum FileRole<'p> {
 
 #[cfg(test)]
 mod tests {
-    //! Shows how the names in `__all__` are read.
-    use super::{AllName, AllNames, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
+    //! Shows how the items in `__all__` are read.
+    use super::{AllItem, AllItems, DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
     use crate::language::Language;
 
-    /// `AllNames::names` is empty unless `__all__` is a literal, and `contains` reads it.
+    /// `AllItems::items` is empty unless `__all__` is a literal, and `contains` reads it.
     #[test]
     fn only_a_literal_all_has_names() {
-        let declared = AllNames::Declared(vec![AllName {
+        let declared = AllItems::Declared(vec![AllItem {
             name: "run".to_owned(),
             line: 3,
         }]);
-        assert_eq!(declared.names().len(), 1);
+        assert_eq!(declared.items().len(), 1);
         assert!(declared.contains("run"));
         assert!(!declared.contains("stop"));
-        assert!(AllNames::Undeclared.names().is_empty());
-        assert!(AllNames::NotLiteral { line: 1 }.names().is_empty());
-        assert!(!AllNames::NotLiteral { line: 1 }.contains("run"));
+        assert!(AllItems::Undeclared.items().is_empty());
+        assert!(AllItems::NotLiteral { line: 1 }.items().is_empty());
+        assert!(!AllItems::NotLiteral { line: 1 }.contains("run"));
     }
 
     /// A `FileSummary` for a Python source module lists the definitions with their kind and summary.

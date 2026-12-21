@@ -812,9 +812,9 @@ A project follows the convention when it meets each numbered *requirement* below
 - A *package* is a group of source modules and nested packages, which are its *subpackages*. The *top-level package* is the root package that the current project distributes. A *package module* is the source module that defines the docs and public interface for the package.
 - A module *belongs to* the package that contains it. A package module belongs to the package that it defines. A test module belongs to the package of its source module.
 - A *module path* is the name of a module in the syntax of the language, as in `demo.tokens` in Python and `demo::tokens` in Rust.
-- *Module docs* are the documentation for a module as a whole. *Name docs* are the documentation for one defined name. The docs for a demonstration or a chapter are also name docs.
-- A *defined name* is a name that a module defines at the top level, such as a function, class, type or constant. A *re-exported name* is a name that a module imports from another module.
-- The *public interface* of a module is a list of the names that it exposes, in a fixed order. It contains only the top-level names themselves, so even if a class is part of the interface, its attributes and methods are not.
+- *Module docs* are the documentation for a module as a whole. *Item docs* are the documentation for one defined item. The docs for a demonstration or a chapter are also item docs.
+- A *defined item* is an object that a module defines at the top level, such as a function, class, type or constant. A *re-exported item* is an item that a module imports from another module.
+- The *public interface* of a module is a list of the items that it exposes, in a fixed order. It contains only the top-level items themselves, so even if a class is part of the interface, its attributes and methods are not.
 - A *demonstration* is a test in a test module, and demonstrations can be divided into groups called *chapters*.
 - The *poster* of a source module is a document that combines its module docs, its public interface, and the demonstrations in its test module.
 - The *storyline* of a package is the path a reader takes through the subpackages, modules and code.
@@ -833,29 +833,29 @@ Recommendations:
 
 ### Public interface
 
-1. Each source module lists each name in its public interface explicitly, so that `presmod` can read the list from the module itself. [Python: [`PM002`](#pm002), [`PM003`](#pm003). Rust: [`PM024`](#pm024)]
-2. Each name in the public interface is defined in the module or imported into it. [`PM004`](#pm004)
-3. Each defined name in the public interface has name docs. [`PM018`](#pm018)
+1. Each source module lists each item in its public interface explicitly, so that `presmod` can read the list from the module itself. [Python: [`PM002`](#pm002), [`PM003`](#pm003). Rust: [`PM024`](#pm024)]
+2. Each item in the public interface is defined in the module or imported into it. [`PM004`](#pm004)
+3. Each defined item in the public interface has item docs. [`PM018`](#pm018)
 
 Recommendations:
 
-- Put the main names (i.e. those most important for a user) first in the public interface, and the names that support them after.
-- Let the name docs for each name state what the object is and what its purpose is, and motivate its existence.
+- Put the main items (i.e. those most important for a user) first in the public interface, and the items that support them after.
+- Let the item docs for each item state what the object is and what its purpose is, and motivate its existence.
 
 ### Imports
 
 A *project import* is an import of a source module in the current project. A test module belongs to the package of its source module, so a test module can import what its source module can import.
 
 1. A module imports only modules that belong to the package of the importing module or to an ancestor of that package. In other words, an import goes up or sideways in the package tree, never down. [`PM020`](#pm020)
-2. A name imported from a source module in the current project, as in `from demo.tokens import tokenize` or `use crate::tokens::tokenize`, is part of the public interface of that module. An import of a module, as in `from demo import tokens` or `use crate::tokens`, has no such limit. [`PM021`](#pm021)
+2. An item imported from a source module in the current project, as in `from demo.tokens import tokenize` or `use crate::tokens::tokenize`, is part of the public interface of that module. An import of a module, as in `from demo import tokens` or `use crate::tokens`, has no such limit. [`PM021`](#pm021)
 
 Recommendations:
 
-- When code in another package uses a name, the package module of the package that contains the defining module re-exports the name.
+- When code in another package uses an item, the package module of the package that contains the defining module re-exports the item.
 
 ### Test module location
 
-1. Each source module with at least one defined name in its public interface has a test module. A module whose public interface contains only re-exported names needs no test module. [`PM005`](#pm005)
+1. Each source module with at least one defined item in its public interface has a test module. A module whose public interface contains only re-exported items needs no test module. [`PM005`](#pm005)
 2. Each test module has the location that the language profile requires. [Python: [`PM006`](#pm006), [`PM007`](#pm007). Rust: [`PM023`](#pm023)]
 
 Recommendations:
@@ -868,8 +868,8 @@ The paragraphs after the title in the docs for a demonstration are the *descript
 
 1. Each test module has module docs, which introduce the demonstrations. [`PM008`](#pm008)
 2. Chapters are not nested. [`PM011`](#pm011)
-3. Each demonstration and each chapter has name docs. [`PM009`](#pm009)
-4. The first paragraph of the name docs for a demonstration or a chapter is one sentence, which is the *title*. [`PM010`](#pm010)
+3. Each demonstration and each chapter has item docs. [`PM009`](#pm009)
+4. The first paragraph of the item docs for a demonstration or a chapter is one sentence, which is the *title*. [`PM010`](#pm010)
 
 Recommendations:
 
@@ -879,8 +879,8 @@ Recommendations:
 
 ### Coverage of the interface
 
-1. Each defined name in the public interface is used by at least one demonstration in the module's own test module. A use in the code between the demonstrations, such as a helper in the same test module, also counts. A use in another file does not count, because the poster does not show that file. [`PM012`](#pm012)
-2. Together, the demonstrations in the module's own test module execute the code of each defined name in the public interface. This can be validated by running the tests in the module's own test module while measuring line coverage of only the source module. [`PM015`](#pm015)
+1. Each defined item in the public interface is used by at least one demonstration in the module's own test module. A use in the code between the demonstrations, such as a helper in the same test module, also counts. A use in another file does not count, because the poster does not show that file. [`PM012`](#pm012)
+2. Together, the demonstrations in the module's own test module execute the code of each defined item in the public interface. This can be validated by running the tests in the module's own test module while measuring line coverage of only the source module. [`PM015`](#pm015)
 
 ### Storyline
 
@@ -889,19 +889,19 @@ The storyline has four levels:
 | Level | Order |
 | --- | --- |
 | The modules and subpackages of a package | Dependencies before dependents, and alphabetical where the imports set no order |
-| The names in a module | The order of the public interface |
+| The items in a module | The order of the public interface |
 | The chapters in a test module | The order of the chapters in the file |
 | The demonstrations in a chapter | The order of the demonstrations in the file |
 
-The order of the modules follows from the imports at the top level of each module. An import inside a function does not count. When the imports form a cycle, each dependency in the cycle whose imported names the declarations of the public interface do not use is removed. The language profile defines the declarations, and it can add more removal steps.
+The order of the modules follows from the imports at the top level of each module. An import inside a function does not count. When the imports form a cycle, each dependency in the cycle whose imported items the declarations of the public interface do not use is removed. The language profile defines the declarations, and it can add more removal steps.
 
 1. No import cycle remains after the removal steps, so that the storyline has an order for every module. [`PM014`](#pm014)
 
 ### Documentation format
 
-Module docs and name docs are CommonMark markdown, with tables, task lists, strikethrough and heading attributes. A reference link label is a path in the syntax of the project language, as in `[the parser][demo.parse]` in Python and `[the parser][crate::parse]` in Rust. A code span refers to a name when it contains a name in the module's namespace or a path in the project, such as `` `tokenize` ``, `` `demo.parse` `` or `` `crate::parse` ``. Math is written as `$...$` inline and as `$$...$$` for a display.
+Module docs and item docs are CommonMark markdown, with tables, task lists, strikethrough and heading attributes. A reference link label is a path in the syntax of the project language, as in `[the parser][demo.parse]` in Python and `[the parser][crate::parse]` in Rust. A code span refers to a name when it contains a name in the module's namespace or a path in the project, such as `` `tokenize` ``, `` `demo.parse` `` or `` `crate::parse` ``. Math is written as `$...$` inline and as `$$...$$` for a display.
 
-1. Each reference link label and each path in a code span resolves to a module or a name in the project. [`PM013`](#pm013)
+1. Each reference link label and each path in a code span resolves to a module or an item in the project. [`PM013`](#pm013)
 
 ### Language profiles
 
@@ -918,10 +918,10 @@ A language profile maps the terms of the convention to one language. It also add
 | Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` |
 | Module path | `demo.tokens` | `demo::tokens` |
 | Module docs | Module docstring | `//!` comments |
-| Name docs | Docstring | `///` comments |
-| Defined name | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level |
-| Re-exported name | Name that an import binds | Name that a `pub use` item binds |
-| Public interface | The names in `__all__`, in that order | The items that are not private and the names that `pub use` items bind, in declaration order |
+| Item docs | Docstring | `///` comments |
+| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level |
+| Re-exported item | Item that an import binds | Item that a `pub use` item binds |
+| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order |
 | Demonstration | Test function | `#[test]` function |
 | Chapter | Test class | Module in the `tests` module |
 
@@ -936,19 +936,19 @@ A *test file* is a Python file whose name starts with `test_`. The test file of 
 
 A test file and a `conftest.py` file are not source modules. An `__init__.py` file is the package module of its directory. A class or function has its docstring in its body, and a module-level attribute has it as a string on the line below its assignment.
 
-A project import can be anywhere in the file, `if TYPE_CHECKING:` blocks included. A demonstration uses a name when the test file imports the name from the module itself, as in `from demo.tokens import tokenize`. For the storyline, the declarations are the signatures, the type annotations and the base classes of the names in `__all__`. After the generic removal step, each dependency whose imports are only in an `if TYPE_CHECKING:` block is removed as well.
+A project import can be anywhere in the file, `if TYPE_CHECKING:` blocks included. A demonstration uses an item when the test file imports the item from the module itself, as in `from demo.tokens import tokenize`. For the storyline, the declarations are the signatures, the type annotations and the base classes of the items in `__all__`. After the generic removal step, each dependency whose imports are only in an `if TYPE_CHECKING:` block is removed as well.
 
-1. Each source module assigns `__all__` at the top level. A module without public names still has to assign it, as in `__all__ = []`. [`PM002`](#pm002)
+1. Each source module assigns `__all__` at the top level. A module without public items still has to assign it, as in `__all__ = []`. [`PM002`](#pm002)
 2. `__all__` is assigned once, as a list or tuple of string literals. [`PM003`](#pm003)
 3. Each test file is the test file of a source module. [`PM006`](#pm006)
 4. Two source modules in one directory do not have the same test file name, as `_tokens.py` and `tokens.py` would. [`PM007`](#pm007)
-5. A test file defines each module-level name above the first test, fixture or helper that uses it. [`PM019`](#pm019)
+5. A test file defines each module-level item above the first test, fixture or helper that uses it. [`PM019`](#pm019)
 6. A docstring with math is a raw string, as in `r"""..."""`, so that Python does not read `\f` in `\frac` as an escape sequence. [`PM016`](#pm016)
 
 Recommendations:
 
 - Put code that a reader does not need in a `conftest.py` file.
-- Use an `__init__.py` file only to re-export names. A package module that defines no names needs no test file, so it needs no demonstrations.
+- Use an `__init__.py` file only to re-export items. A package module that defines no items needs no test file, so it needs no demonstrations.
 
 #### Rust
 
@@ -965,13 +965,13 @@ A project import is a top-level `use` item. For the storyline, the declaration o
 3. No `pub use` item re-exports with a glob. [`PM024`](#pm024)
 4. An inherent `impl` block is in the module that defines its type. [`PM025`](#pm025)
 5. A trait `impl` block is in the package of the trait or in the package of the type. [`PM026`](#pm026)
-6. The `tests` module and the chapters in it import no names with a glob, as in `use super::*`. A chapter imports the module under test, as in `use crate::tokens;`, or each name that it uses. [`PM027`](#pm027)
+6. The `tests` module and the chapters in it import no names with a glob, as in `use super::*`. A chapter imports the module under test, as in `use crate::tokens;`, or each item that it uses. [`PM027`](#pm027)
 
 The Rust profile has these limits:
 
 - `presmod` does not expand macros. An item that a macro defines is not in the public interface, and [`PM021`](#pm021) skips an import from a module that contains an item-level macro.
 - `presmod` collects only the top-level `use` items as imports. A path in a function body is not an import for [`PM014`](#pm014), [`PM020`](#pm020) and [`PM021`](#pm021).
-- A demonstration uses a defined name when the body of the test contains the name as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
+- A demonstration uses a defined item when the body of the test contains the item name as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
 - Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
 - [`PM015`](#pm015) reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
 
@@ -984,30 +984,30 @@ The Rust profile has these limits:
 | <a id="pm001"></a>`PM001` | `missing-module-docs` | A source module has no module docs. | Python, Rust | error |
 | <a id="pm002"></a>`PM002` | `missing-all` | A source module has no `__all__`. | Python | error |
 | <a id="pm003"></a>`PM003` | `non-literal-all` | A source module assigns a value to `__all__` that is not a list or tuple with only string literals. | Python | error |
-| <a id="pm004"></a>`PM004` | `unresolved-interface-name` | The public interface contains a name that the module does not define or import. | Python, Rust | error |
-| <a id="pm005"></a>`PM005` | `missing-test-module` | A source module has a defined name in its public interface and no test module. A name that the module only re-exports does not count. | Python, Rust | error |
+| <a id="pm004"></a>`PM004` | `unresolved-interface-item` | The public interface contains an item that the module does not define or import. | Python, Rust | error |
+| <a id="pm005"></a>`PM005` | `missing-test-module` | A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. | Python, Rust | error |
 | <a id="pm006"></a>`PM006` | `orphan-test-file` | A test file has no source module. | Python | error |
 | <a id="pm007"></a>`PM007` | `shared-test-file` | Two source modules map to the same test file name. | Python | error |
 | <a id="pm008"></a>`PM008` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust | warning |
 | <a id="pm009"></a>`PM009` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust | warning |
 | <a id="pm010"></a>`PM010` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust | warning |
 | <a id="pm011"></a>`PM011` | `nested-chapter` | A chapter contains another chapter. | Python, Rust | error |
-| <a id="pm012"></a>`PM012` | `undemonstrated-name` | A defined name in the public interface has no demonstration that refers to it. | Python, Rust | warning |
+| <a id="pm012"></a>`PM012` | `undemonstrated-item` | A defined item in the public interface has no demonstration that refers to it. | Python, Rust | warning |
 | <a id="pm013"></a>`PM013` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust | warning |
 | <a id="pm014"></a>`PM014` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust | error |
-| <a id="pm015"></a>`PM015` | `uncovered-name` | No test in the module's own test module executes a defined name in the public interface. This check needs a coverage report. | Python, Rust | warning |
+| <a id="pm015"></a>`PM015` | `uncovered-item` | No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. | Python, Rust | warning |
 | <a id="pm016"></a>`PM016` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | Python | error |
 | <a id="pm017"></a>`PM017` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust | warning |
-| <a id="pm018"></a>`PM018` | `missing-entry-docs` | A defined name in the public interface has no name docs. | Python, Rust | warning |
+| <a id="pm018"></a>`PM018` | `missing-item-docs` | A defined item in the public interface has no item docs. | Python, Rust | warning |
 | <a id="pm019"></a>`PM019` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | Python | warning |
 | <a id="pm020"></a>`PM020` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust | error |
-| <a id="pm021"></a>`PM021` | `hidden-name-import` | A project import takes a name that is not part of the public interface of the module that it imports from. | Python, Rust | error |
+| <a id="pm021"></a>`PM021` | `hidden-item-import` | A project import takes an item that is not part of the public interface of the module that it imports from. | Python, Rust | error |
 | <a id="pm022"></a>`PM022` | `inline-module` | A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. | Rust | error |
 | <a id="pm023"></a>`PM023` | `misplaced-test-module` | A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. | Rust | error |
-| <a id="pm024"></a>`PM024` | `glob-reexport` | A Rust file re-exports the names of a module with a glob, as in `pub use path::*`. | Rust | error |
+| <a id="pm024"></a>`PM024` | `glob-reexport` | A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. | Rust | error |
 | <a id="pm025"></a>`PM025` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
 | <a id="pm026"></a>`PM026` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |
-| <a id="pm027"></a>`PM027` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports names with a glob, as in `use super::*`. | Rust | warning |
+| <a id="pm027"></a>`PM027` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports items with a glob, as in `use super::*`. | Rust | warning |
 
 ## Motivation
 
@@ -1027,9 +1027,9 @@ If the requirements of a piece of software are its computational level and its c
 
 ### Cohesive architecture
 
-The parts of a package are not independent of each other, and we think the structure of the package should make the relations between them explicit. That is the reason for the storyline. A reader who follows it meets each module after the modules that it builds on, and in each module meets the main names before the names that support them. In the test module, the reader sees the typical use before the exceptions.
+The parts of a package are not independent of each other, and we think the structure of the package should make the relations between them explicit. That is the reason for the storyline. A reader who follows it meets each module after the modules that it builds on, and in each module meets the main items before the items that support them. In the test module, the reader sees the typical use before the exceptions.
 
-The order of the names and the tests is a choice of the author, and each choice tells the reader something. A module that lists its main class first in its public interface shows which name matters most. A test module that groups the special cases in a later chapter shows what a typical use looks like before it shows what can go wrong.
+The order of the items and the tests is a choice of the author, and each choice tells the reader something. A module that lists its main class first in its public interface shows which item matters most. A test module that groups the special cases in a later chapter shows what a typical use looks like before it shows what can go wrong.
 
 The storyline also gives the docs for each module and test a role, which depends on their position in the storyline. The docs for the package introduce the package, the module docs explain what the module adds, and the docs for a test explain why the tested behavior matters. Read in storyline order, from the docs for the package to the last demonstration, the docs should form one connected text about the package. The docs for each package, module and test can then build on the docs that precede them in the storyline, in the same way that a chapter of a book builds on the chapters before it.
 
@@ -1039,9 +1039,9 @@ A poster is meant for a reader who is not yet familiar with the module. It shoul
 
 ### Exhaustiveness
 
-Unlike most documentation, a poster aims to be exhaustive. The demonstrations should demonstrate every name that the module exposes, and all behavior of the code in the module, in some sense of the word "all". [Coverage of the interface](#coverage-of-the-interface) states both requirements. `presmod check` reports a name that no demonstration uses as [`PM012`](#pm012), and with a coverage report it reports a name whose code no demonstration executes as [`PM015`](#pm015).
+Unlike most documentation, a poster aims to be exhaustive. The demonstrations should demonstrate every item that the module exposes, and all behavior of the code in the module, in some sense of the word "all". [Coverage of the interface](#coverage-of-the-interface) states both requirements. `presmod check` reports an item that no demonstration uses as [`PM012`](#pm012), and with a coverage report it reports an item whose code no demonstration executes as [`PM015`](#pm015).
 
-Exhaustiveness is what makes it reasonable to rely on the poster instead of the code. If the demonstrations cover every exposed name and all behavior of the module, a reader who uses the module through its public interface has little reason to read its code.
+Exhaustiveness is what makes it reasonable to rely on the poster instead of the code. If the demonstrations cover every exposed item and all behavior of the module, a reader who uses the module through its public interface has little reason to read its code.
 
 ### Grounding
 

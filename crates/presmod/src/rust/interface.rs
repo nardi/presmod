@@ -23,7 +23,7 @@ use crate::rules::Rule;
 use crate::rust::imports::{UseScope, collect_rust_imports, find_child_modules};
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
-use crate::summaries::{AllName, AllNames};
+use crate::summaries::{AllItem, AllItems};
 use crate::summaries::{DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
@@ -266,7 +266,7 @@ fn collect_identifiers(text: &str, names: &mut HashSet<String>) {
 }
 
 /// Returns the names that the `pub use` declarations bind, with the line of each.
-fn collect_reexported_names(items: &[Item], scope: &UseScope<'_>) -> Vec<(u32, String)> {
+fn collect_reexported_items(items: &[Item], scope: &UseScope<'_>) -> Vec<(u32, String)> {
     let mut names = Vec::new();
     for item in items {
         let Item::Use(declaration) = item else {
@@ -302,7 +302,7 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
         }
         FileRole::SourceModule { .. } | FileRole::TestFile => FileSummary {
             docstring_summary,
-            all_names: AllNames::Undeclared,
+            all_items: AllItems::Undeclared,
             definitions: Vec::new(),
             imports: Vec::new(),
             tests: Vec::new(),
@@ -338,17 +338,17 @@ fn summarize_module(
         })
         .collect();
     // The interface names are in declaration order, with the re-exports in their place.
-    let mut interface_names: Vec<(u32, String)> = rust_items
+    let mut interface_items: Vec<(u32, String)> = rust_items
         .iter()
         .filter(|rust_item| rust_item.is_interface)
         .map(|rust_item| (rust_item.header_start.line as u32, rust_item.name.clone()))
         .collect();
-    interface_names.extend(collect_reexported_names(items, &scope));
-    interface_names.sort_by_key(|(line, _)| *line);
-    let all_names = AllNames::Declared(
-        interface_names
+    interface_items.extend(collect_reexported_items(items, &scope));
+    interface_items.sort_by_key(|(line, _)| *line);
+    let all_items = AllItems::Declared(
+        interface_items
             .iter()
-            .map(|(line, name)| AllName {
+            .map(|(line, name)| AllItem {
                 name: name.clone(),
                 line: *line,
             })
@@ -362,14 +362,14 @@ fn summarize_module(
             &mut declaration_names,
         );
     }
-    let names: HashSet<&str> = interface_names
+    let names: HashSet<&str> = interface_items
         .iter()
         .map(|(_, name)| name.as_str())
         .collect();
     crate::imports::mark_interface_imports(&mut imports, &names, &declaration_names);
     FileSummary {
         docstring_summary,
-        all_names,
+        all_items,
         definitions,
         imports,
         tests: Vec::new(),
@@ -415,7 +415,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
     }
     FileSummary {
         docstring_summary: None,
-        all_names: AllNames::Undeclared,
+        all_items: AllItems::Undeclared,
         definitions: Vec::new(),
         imports,
         tests,
@@ -425,7 +425,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
 
 /// Creates the interface section for a Rust module and reports `PM018` and `PM022`.
 ///
-/// The entries for defined names have no demonstrations and no coverage yet, because
+/// The entries for defined items have no demonstrations and no coverage yet, because
 /// these depend on the demonstrations section.
 pub fn create_rust_interface_section<'a>(
     index: &'a ProjectIndex,
@@ -439,7 +439,7 @@ pub fn create_rust_interface_section<'a>(
         .rust()
         .map_or(&[], |syntax| syntax.file.items.as_slice());
     let rust_items = collect_rust_items(items);
-    let names = summary.all_names.names();
+    let names = summary.all_items.items();
     let entries = names
         .iter()
         .map(|entry| {
@@ -451,7 +451,7 @@ pub fn create_rust_interface_section<'a>(
                 Some(rust_item) => {
                     if read_item_docstring(source, rust_item.item).is_none() {
                         sink.report(
-                            Rule::MissingEntryDocs,
+                            Rule::MissingItemDocs,
                             file,
                             ViolationLocation::Line(rust_item.header_start.line as u32),
                             Some(name.into()),
@@ -465,7 +465,7 @@ pub fn create_rust_interface_section<'a>(
             };
             if origin == EntryOrigin::Unresolved {
                 sink.report(
-                    Rule::UnresolvedInterfaceName,
+                    Rule::UnresolvedInterfaceItem,
                     file,
                     ViolationLocation::Line(entry.line),
                     Some(name.into()),
@@ -481,7 +481,7 @@ pub fn create_rust_interface_section<'a>(
     InterfaceSection::Declared(entries)
 }
 
-/// Returns where a name that the module does not define comes from.
+/// Returns where an item that the module does not define comes from.
 fn resolve_entry_origin<'a>(
     index: &'a ProjectIndex,
     module: ModuleId,
@@ -542,7 +542,7 @@ mod tests {
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
     use crate::sources::SourceFile;
-    use crate::summaries::AllNames;
+    use crate::summaries::AllItems;
     use crate::summaries::FileRole;
     use crate::violations::ViolationSink;
 
@@ -574,11 +574,11 @@ mod tests {
         let (_, violations) = render_markdown_poster(FILES, "demo.words");
         let missing: Vec<_> = violations
             .iter()
-            .filter(|(rule, _)| *rule == Rule::MissingEntryDocs)
+            .filter(|(rule, _)| *rule == Rule::MissingItemDocs)
             .collect();
         assert_eq!(
             missing,
-            [&(Rule::MissingEntryDocs, Some("Counter".to_owned()))]
+            [&(Rule::MissingItemDocs, Some("Counter".to_owned()))]
         );
     }
 
@@ -590,7 +590,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceName),
+                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceItem),
             "{violations:?}"
         );
     }
@@ -622,7 +622,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .all(|(rule, _)| *rule != Rule::MissingEntryDocs),
+                .all(|(rule, _)| *rule != Rule::MissingItemDocs),
             "{violations:?}"
         );
     }
@@ -642,7 +642,7 @@ mod tests {
             let summary = summarize_rust_file(&source, role);
             assert_eq!(summary.docstring_summary.as_deref(), Some("Counts words."));
             assert!(summary.definitions.is_empty());
-            assert!(matches!(summary.all_names, AllNames::Undeclared));
+            assert!(matches!(summary.all_items, AllItems::Undeclared));
         }
     }
 
@@ -662,7 +662,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceName),
+                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceItem),
             "{violations:?}"
         );
     }
@@ -681,7 +681,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .any(|(rule, _)| *rule == Rule::UnresolvedInterfaceName),
+                .any(|(rule, _)| *rule == Rule::UnresolvedInterfaceItem),
             "{violations:?}"
         );
     }
@@ -716,7 +716,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceName),
+                .all(|(rule, _)| *rule != Rule::UnresolvedInterfaceItem),
             "{violations:?}"
         );
     }
@@ -851,6 +851,6 @@ mod tests {
             .iter()
             .map(|violation| (violation.rule, violation.subject.as_deref()))
             .collect();
-        assert_eq!(reported, [(Rule::MissingEntryDocs, Some("Counter"))]);
+        assert_eq!(reported, [(Rule::MissingItemDocs, Some("Counter"))]);
     }
 }

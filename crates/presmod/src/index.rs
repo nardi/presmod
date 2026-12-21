@@ -247,7 +247,7 @@ impl ProjectIndex {
     /// module in the project.
     ///
     /// For `from m import n`, the result is the module that defines `n`, so that a
-    /// dependency on a package that re-exports a name is a dependency on its definition.
+    /// dependency on a package that re-exports an item is a dependency on its definition.
     pub fn find_import_dependency(&self, binding: &ImportBinding) -> Option<ModuleId> {
         match binding {
             ImportBinding::Module { module, .. } | ImportBinding::Star { module } => {
@@ -338,7 +338,7 @@ impl ProjectIndex {
                 continue;
             };
             match self.find_module(module) {
-                Some(parent) if self.module(parent).summary.all_names.contains(name) => {
+                Some(parent) if self.module(parent).summary.all_items.contains(name) => {
                     return Some(self.resolve_attribute(parent, name, depth + 1));
                 }
                 Some(_) => {}
@@ -418,7 +418,7 @@ impl ProjectIndex {
         packages
             .iter()
             .map(|&(package, position)| {
-                let entry = &self.module(package).summary.all_names.names()[position];
+                let entry = &self.module(package).summary.all_items.items()[position];
                 (package, entry.name.as_str())
             })
             .collect()
@@ -435,7 +435,7 @@ impl ProjectIndex {
             .module_ids()
             .filter(|package| self.is_package(*package))
         {
-            let names = self.module(package).summary.all_names.names();
+            let names = self.module(package).summary.all_items.items();
             for (position, entry) in names.iter().enumerate() {
                 match self.resolve_attribute(package, &entry.name, 0) {
                     NameTarget::Definition { module, name } if module != package => {

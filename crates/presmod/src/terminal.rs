@@ -534,7 +534,7 @@ mod tests {
     fn sample_violations<'a>() -> Vec<RuleViolation<'a>> {
         vec![
             RuleViolation {
-                rule: Rule::UnresolvedInterfaceName,
+                rule: Rule::UnresolvedInterfaceItem,
                 severity: Severity::Error,
                 file: ViolationFile::SourceModule {
                     module: to_module_id(1),

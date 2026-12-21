@@ -79,13 +79,13 @@ pub struct ImportSummary {
 /// level counts as used, because its names are not known from the file alone.
 pub fn mark_interface_imports(
     imports: &mut [ImportSummary],
-    all_names: &HashSet<&str>,
+    all_items: &HashSet<&str>,
     declaration_names: &HashSet<String>,
 ) {
     for import in imports {
         import.used_by_interface = import.location != ImportLocation::Function
             && match import.binding.bound_name() {
-                Some(name) => all_names.contains(name) || declaration_names.contains(name),
+                Some(name) => all_items.contains(name) || declaration_names.contains(name),
                 None => true,
             };
     }
@@ -347,9 +347,9 @@ mod tests {
             },
             name_import("b", ImportLocation::Function),
         ];
-        let all_names = HashSet::from(["b"]);
+        let all_items = HashSet::from(["b"]);
         let declaration_names = HashSet::from(["c".to_owned()]);
-        mark_interface_imports(&mut found, &all_names, &declaration_names);
+        mark_interface_imports(&mut found, &all_items, &declaration_names);
         let used: Vec<bool> = found
             .iter()
             .map(|import| import.used_by_interface)

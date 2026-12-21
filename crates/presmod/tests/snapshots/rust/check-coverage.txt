@@ -1,4 +1,4 @@
-src/sloppy.rs:5: error[PM024] The `pub use` item re-exports names with a glob.
+src/sloppy.rs:5: error[PM024] The `pub use` item re-exports items with a glob.
 src/sloppy.rs:7: error[PM022] The module `inline` has an inline body or a `#[path]` attribute.
 src/sloppy.rs:11: warning[PM012] No demonstration refers to `double`.
 src/sloppy.rs:11: warning[PM015] No test in the module's own `tests` module executes `double`.

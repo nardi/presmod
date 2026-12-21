@@ -23,11 +23,11 @@ impl Rule {
             Rule::MissingTestModuleDocs
             | Rule::MissingTestDocs
             | Rule::GeneratedTitle
-            | Rule::UndemonstratedName
+            | Rule::UndemonstratedItem
             | Rule::UnresolvedReference
-            | Rule::UncoveredName
+            | Rule::UncoveredItem
             | Rule::MultiSentenceSummary
-            | Rule::MissingEntryDocs
+            | Rule::MissingItemDocs
             | Rule::LateTestDefinition
             | Rule::GlobTestImport => RuleLevel::Reported(Severity::Warning),
             _ => RuleLevel::Reported(Severity::Error),
@@ -203,12 +203,10 @@ define_rules! {
         code: "PM002",
         name: "missing-all",
         summary: "A source module has no `__all__`.",
-        explanation: "`__all__` is the public interface of the module. The poster shows an entry for each \
-                      name in `__all__`, in the same order. A module without public names has the value `[]`.",
+        explanation: "`__all__` is the public interface of the module. The poster shows an entry for each item in `__all__`, in the same order. A module without public items has the value `[]`.",
         profiles: {
             Python: {
-                fix: "Add `__all__ = [\"name\", ...]` after the imports, with the names that other \
-                      modules use.",
+                fix: "Add `__all__ = [\"name\", ...]` after the imports, with the items that other modules use.",
             },
         },
     },
@@ -227,17 +225,16 @@ define_rules! {
             },
         },
     },
-    UnresolvedInterfaceName {
+    UnresolvedInterfaceItem {
         code: "PM004",
-        name: "unresolved-interface-name",
-        summary: "The public interface contains a name that the module does not define or import.",
-        explanation: "The poster shows an entry for each name in the public interface. The entry for a \
-                      name that the module does not define or import shows only the name.",
+        name: "unresolved-interface-item",
+        summary: "The public interface contains an item that the module does not define or import.",
+        explanation: "The poster shows an entry for each item in the public interface. The entry for an item that the module does not define or import shows only the name.",
         profiles: {
             Python: {
-                details: "A name in `__all__` that the module does not define or import also causes an \
+                details: "An item in `__all__` that the module does not define or import also causes an \
                           error in `from module import *`.",
-                fix: "Remove the name from `__all__`, or define or import it in the module. Check the \
+                fix: "Remove the item from `__all__`, or define or import it in the module. Check the \
                       spelling of the name.",
             },
             Rust: {
@@ -251,8 +248,7 @@ define_rules! {
     MissingTestModule {
         code: "PM005",
         name: "missing-test-module",
-        summary: "A source module has a defined name in its public interface and no test module. A name \
-                  that the module only re-exports does not count.",
+        summary: "A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count.",
         explanation: "The tests in the test module are the demonstrations on the poster.",
         profiles: {
             Python: {
@@ -371,29 +367,26 @@ define_rules! {
             },
         },
     },
-    UndemonstratedName {
+    UndemonstratedItem {
         code: "PM012",
-        name: "undemonstrated-name",
-        summary: "A defined name in the public interface has no demonstration that refers to it.",
-        explanation: "Each interface entry links to the demonstrations that refer to the name. A use in \
+        name: "undemonstrated-item",
+        summary: "A defined item in the public interface has no demonstration that refers to it.",
+        explanation: "Each interface entry links to the demonstrations that refer to the item. A use in \
                       the code between the demonstrations, such as a helper in the test module, also \
                       counts. A use in another file does not count, because the poster does not show \
                       that file.",
         profiles: {
             Python: {
-                details: "A demonstration refers to a name when its body uses the name and the test file \
-                          imports the name from the module itself, as in \
-                          `from demo.tokens import tokenize`. An import through a package that re-exports \
-                          the name, as in `from demo import tokenize`, does not count. A fixture can also \
-                          use the name, but an import alone does not count.",
-                fix: "Add a test that uses the name, or use the name in an existing test or in the code \
-                      between the tests. Import the name from the module itself.",
+                details: "A demonstration refers to an item when its body uses the item and the test file \
+                          imports the item from the module itself, as in \
+                          `from demo.tokens import tokenize`. An import through a package that re-exports the item, as in `from demo import tokenize`, does not count. A fixture can also use the item, but an import alone does not count.",
+                fix: "Add a test that uses the item, or use the item in an existing test or in the code between the tests. Import the item from the module itself.",
             },
             Rust: {
-                details: "A demonstration refers to a name when its body contains the name as an \
+                details: "A demonstration refers to an item when its body contains the name of the item as an \
                           identifier, also in the arguments of a macro. A local variable with the same \
                           name also counts, but a `use` item does not.",
-                fix: "Add a `#[test]` function that uses the name, or use the name in an existing test \
+                fix: "Add a `#[test]` function that uses the item, or use the item in an existing test \
                       or in a helper in the `tests` module.",
             },
         },
@@ -402,7 +395,7 @@ define_rules! {
         code: "PM013",
         name: "unresolved-reference",
         summary: "A reference link label or code span does not resolve.",
-        explanation: "Docs can refer to a name with a reference link, such as `[parse][]`, or with a \
+        explanation: "Docs can refer to an item with a reference link, such as `[parse][]`, or with a \
                       code span that contains a module path in the project. The poster shows the link \
                       only when the name resolves. A reference link label is a name in the namespace of \
                       the module or a full module path.",
@@ -425,7 +418,7 @@ define_rules! {
         summary: "Modules in one package form an import cycle that the removal steps do not remove.",
         explanation: "The storyline orders the modules in a package so that each module comes after the \
                       modules that it imports. In a cycle, the removal steps first remove each dependency \
-                      whose imported names the interface declarations do not use. The modules in a cycle \
+                      whose imported items the interface declarations do not use. The modules in a cycle \
                       that remains have no order in the storyline.",
         profiles: {
             Python: {
@@ -441,10 +434,10 @@ define_rules! {
             },
         },
     },
-    UncoveredName {
+    UncoveredItem {
         code: "PM015",
-        name: "uncovered-name",
-        summary: "No test in the module's own test module executes a defined name in the public \
+        name: "uncovered-item",
+        summary: "No test in the module's own test module executes a defined item in the public \
                   interface. This check needs a coverage report.",
         explanation: "`presmod check --coverage PATH` reads a coverage report. Only the tests in the \
                       module's own test module count.",
@@ -452,14 +445,13 @@ define_rules! {
             Python: {
                 details: "The report is a coverage.py JSON report with test contexts. Create one with \
                           `pytest --cov --cov-context=test` and `coverage json --show-contexts`.",
-                fix: "Add a test to the module's own test file that calls the name.",
+                fix: "Add a test to the module's own test file that calls the item.",
             },
             Rust: {
                 details: "The report is the JSON report from `cargo llvm-cov --json`. This report does \
-                          not record which test executes a line, so a test in another module can also \
-                          cover the name. To check one module only, run its tests alone, as in \
+                          not record which test executes a line, so a test in another module can also cover the item. To check one module only, run its tests alone, as in \
                           `cargo llvm-cov --json -- module::tests`.",
-                fix: "Add a `#[test]` function to the `tests` module of the file that calls the name.",
+                fix: "Add a `#[test]` function to the `tests` module of the file that calls the item.",
             },
         },
     },
@@ -496,12 +488,11 @@ define_rules! {
             },
         },
     },
-    MissingEntryDocs {
+    MissingItemDocs {
         code: "PM018",
-        name: "missing-entry-docs",
-        summary: "A defined name in the public interface has no name docs.",
-        explanation: "The name docs of a defined name are the text of its entry on the poster. A name that the \
-                      module only re-exports does not count, because its docs are in the module that \
+        name: "missing-item-docs",
+        summary: "A defined item in the public interface has no item docs.",
+        explanation: "The item docs of a defined item are the text of its entry on the poster. An item that the module only re-exports does not count, because its docs are in the module that \
                       defines it.",
         profiles: {
             Python: {
@@ -511,7 +502,7 @@ define_rules! {
                       attribute, add a string on the line below the assignment.",
             },
             Rust: {
-                details: "The name docs are the `///` comments above the item.",
+                details: "The item docs are the `///` comments above the item.",
                 fix: "Add `///` comments that say what the item is and what its purpose is.",
             },
         },
@@ -538,7 +529,7 @@ define_rules! {
         summary: "A module imports a module that does not belong to the package of the importing module \
                   or to an ancestor of that package.",
         explanation: "An import goes up or sideways in the package tree, never down into another package. \
-                      Code outside a package then uses only the names that the package re-exports. All \
+                      Code outside a package then uses only the items that the package re-exports. All \
                       project imports count. The package module of a package belongs to that package, so it can \
                       import its own modules and subpackages.",
         profiles: {
@@ -546,38 +537,37 @@ define_rules! {
                 details: "The package module is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
                           inside functions also count. A test file is checked as if it were its source \
                           module.",
-                fix: "Import the name from the package that contains the module, and re-export the name \
+                fix: "Import the item from the package that contains the module, and re-export the item \
                       in the `__init__.py` file of that package.",
             },
             Rust: {
                 details: "The package module is `lib.rs`, a `mod.rs` file, or the file `x.rs` next to the \
                           directory `x/`. Only the `use` items at the top level of the file count.",
-                fix: "Import the name from the package that contains the module, and re-export the name \
+                fix: "Import the item from the package that contains the module, and re-export the item \
                       with `pub use` in the package module.",
             },
         },
     },
-    HiddenNameImport {
+    HiddenItemImport {
         code: "PM021",
-        name: "hidden-name-import",
-        summary: "A project import takes a name that is not part of the public interface of the module that \
+        name: "hidden-item-import",
+        summary: "A project import takes an item that is not part of the public interface of the module that \
                   it imports from.",
-        explanation: "An import of a name outside the public interface depends on a detail of the \
+        explanation: "An import of an item outside the public interface depends on a detail of the \
                       module. An import of a submodule does not violate the rule.",
         profiles: {
             Python: {
                 details: "Only `from m import n` is checked, and a star import does not violate the \
                           rule. A module without a literal `__all__` is skipped, because `PM002` or \
-                          `PM003` reports it. A test file also violates the rule when it imports a name \
-                          from its own source module that is not in `__all__`, because a demonstration \
+                          `PM003` reports it. A test file also violates the rule when it imports an item from its own source module that is not in `__all__`, because a demonstration \
                           shows the interface.",
-                fix: "Import a name that is in `__all__`, or add the name to the `__all__` of the module \
+                fix: "Import an item that is in `__all__`, or add the item to the `__all__` of the module \
                       that defines it.",
             },
             Rust: {
                 details: "An import from a module that contains a macro item is skipped, because \
                           `presmod` does not expand macros.",
-                fix: "Import a name that is in the interface, or make the item `pub` in the module that \
+                fix: "Import an item that is in the interface, or make the item `pub` in the module that \
                       defines it.",
             },
         },
@@ -617,10 +607,9 @@ define_rules! {
     GlobReexport {
         code: "PM024",
         name: "glob-reexport",
-        summary: "A Rust file re-exports the names of a module with a glob, as in `pub use path::*`.",
-        explanation: "A re-export with a glob adds names to the interface that the file does not list. \
-                      The poster and the checks for imports then cannot show which names the file \
-                      exports. A `use` item with a glob and with private visibility does not violate the \
+        summary: "A Rust file re-exports the items of a module with a glob, as in `pub use path::*`.",
+        explanation: "A re-export with a glob adds items to the interface that the file does not list. \
+                      The poster and the checks for imports then cannot show which items the file exports. A `use` item with a glob and with private visibility does not violate the \
                       rule.",
         profiles: {
             Rust: {
@@ -660,17 +649,15 @@ define_rules! {
     GlobTestImport {
         code: "PM027",
         name: "glob-test-import",
-        summary: "The `tests` module of a Rust file, or a module in it, imports names with a glob, as in \
+        summary: "The `tests` module of a Rust file, or a module in it, imports items with a glob, as in \
                   `use super::*`.",
-        explanation: "A glob import does not show which names of the module under test the \
+        explanation: "A glob import does not show which items of the module under test the \
                       demonstrations use, and each chapter repeats it. A `use` item that names the \
                       module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
                       imports in other modules do not violate the rule.",
         profiles: {
             Rust: {
-                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of \
-                      each name, as in `tokens::tokenize`. You can also import each name that the tests \
-                      use.",
+                fix: "Import the module under test, as in `use crate::tokens;`, and write the path of each item, as in `tokens::tokenize`. You can also import each item that the tests use.",
             },
         },
     },
@@ -806,10 +793,10 @@ and shows a poster for each module.
 - Each source module has module docs that say what the module contains. The first \
 paragraph of the module docs is one sentence.
 - Each source module declares its public interface in a form that `presmod` can read \
-without running the code. Each name that the module defines in its interface has name docs.
+without running the code. Each item that the module defines in its interface has item docs.
 - A module imports modules only from its own package and from the packages that contain it. \
-It imports only the names in the public interface of a module.
-- Each source module with a defined name in its interface has a test module.
+It imports only the items in the public interface of a module.
+- Each source module with a defined item in its interface has a test module.
 - Each test has docs that start with one sentence. This sentence is the title of the \
 demonstration on the poster.
 - The order of the tests in the test module tells a storyline. Put the basic use first and \
@@ -850,21 +837,21 @@ fn describe_language_profile(language: Language) -> &'static str {
     match language {
         Language::Python => {
             "\
-- The module docs are the module docstring, and the name docs are the docstrings of the \
+- The module docs are the module docstring, and the item docs are the docstrings of the \
 classes, functions and attributes.
 - The public interface is the literal `__all__` of the module, in its order.
 - The test module is a test file in the mirrored location under the test root, or next to \
 the module. A test function is a demonstration, and a test class is a chapter.
-- A test file imports each name that it demonstrates from the module that defines it. It \
+- A test file imports each item that it demonstrates from the module that defines it. It \
 defines each helper and fixture above the tests that use it.
 - The settings are in `[tool.presmod]` in `pyproject.toml`.
 "
         }
         Language::Rust => {
             "\
-- The module docs are the `//!` comments at the top of the file, and the name docs are the \
+- The module docs are the `//!` comments at the top of the file, and the item docs are the \
 `///` comments above an item.
-- The public interface contains the items that are not private and the names that `pub use` \
+- The public interface contains the items that are not private and the items that `pub use` \
 items bind, in the order of their declarations.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A \
 `#[test]` function is a demonstration, and a module in `tests` is a chapter.
@@ -983,7 +970,7 @@ mod tests {
         .unwrap();
         assert!(
             output
-                .starts_with("# PM005 (missing-test-module)\n\nA source module has a defined name")
+                .starts_with("# PM005 (missing-test-module)\n\nA source module has a defined item")
         );
         assert!(
             output.contains("Default level: error. Level in this project: off.\n\n## Explanation")
@@ -1019,7 +1006,7 @@ mod tests {
         let mut output = String::new();
         write_rule_list(&mut output).unwrap();
         assert_eq!(output.lines().count(), 2 + Rule::COUNT);
-        assert!(output.contains("| `PM021` | `hidden-name-import` |"));
+        assert!(output.contains("| `PM021` | `hidden-item-import` |"));
         assert!(output.contains(" | Python, Rust | error |\n"));
     }
 

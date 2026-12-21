@@ -24,7 +24,7 @@ pub enum CodeLocation {
     /// A top-level definition. This is a function, a class, or an assignment to a
     /// name in `__all__`.
     Definition {
-        /// The defined name.
+        /// The defined item.
         name: String,
     },
     /// The lines outside a top-level definition, such as imports.
@@ -67,7 +67,7 @@ pub struct CodeChange {
 /// The data that relates the demonstrations in the new poster to a code change.
 pub struct DemonstrationSources<'a> {
     /// The indexes in the new demonstration order of the demonstrations that refer to
-    /// each defined name in `__all__`.
+    /// each defined item in `__all__`.
     pub references: &'a HashMap<String, Vec<u16>>,
     /// The demonstration changes in the new order, followed by the removed
     /// demonstrations.
@@ -76,12 +76,12 @@ pub struct DemonstrationSources<'a> {
     pub coverage: Option<(&'a CoverageReport, &'a str)>,
 }
 
-/// One revision of a source module, with the names in its `__all__`.
+/// One revision of a source module, with the items in its `__all__`.
 pub struct SourceRevision<'a> {
     /// The parsed source module.
     pub source: &'a SourceFile,
-    /// The names in `__all__`.
-    pub exported_names: &'a HashSet<&'a str>,
+    /// The items in `__all__`.
+    pub exported_items: &'a HashSet<&'a str>,
 }
 
 /// Returns the name that a top-level statement defines, and whether the statement is a
@@ -115,7 +115,7 @@ fn find_line_locations<'s>(revision: &SourceRevision<'s>) -> Vec<Option<&'s str>
     let mut previous_assignment = None;
     for statement in source.statements() {
         let defined = find_defined_name(statement).filter(|(name, is_function_or_class)| {
-            *is_function_or_class || revision.exported_names.contains(name)
+            *is_function_or_class || revision.exported_items.contains(name)
         });
         let name = match defined {
             Some((name, _)) => Some(name),
@@ -282,11 +282,11 @@ mod tests {
         create_code_changes(
             &SourceRevision {
                 source: &old_source,
-                exported_names: &names,
+                exported_items: &names,
             },
             &SourceRevision {
                 source: &new_source,
-                exported_names: &names,
+                exported_items: &names,
             },
             &DemonstrationSources {
                 references: &references,
@@ -392,11 +392,11 @@ mod tests {
         let changes = create_code_changes(
             &SourceRevision {
                 source: &old_source,
-                exported_names: &names,
+                exported_items: &names,
             },
             &SourceRevision {
                 source: &new_source,
-                exported_names: &names,
+                exported_items: &names,
             },
             &DemonstrationSources {
                 references: &references,

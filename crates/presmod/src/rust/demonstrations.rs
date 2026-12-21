@@ -1,6 +1,6 @@
 //! Contains `create_rust_demonstrations_section`, which divides the `tests` module of a
 //! Rust file into code blocks, chapters and demonstrations, and
-//! `find_rust_demonstrated_names`, which finds the items that each demonstration uses.
+//! `find_rust_demonstrated_items`, which finds the items that each demonstration uses.
 //!
 //! A test function with the attribute `#[test]` is a demonstration. A module in the
 //! `tests` module is a chapter. The section shows the whole module in source order, and
@@ -19,7 +19,7 @@ use crate::docstrings::Docstring;
 use crate::index::{ModuleId, ProjectIndex};
 use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
-    DemonstrationsSection, IndentedCode, NameUse, Numbering, PosterTestFile, TestFileItem,
+    DemonstrationsSection, IndentedCode, ItemUse, Numbering, PosterTestFile, TestFileItem,
 };
 use crate::rules::Rule;
 use crate::rust::interface::{
@@ -369,13 +369,13 @@ pub fn create_rust_demonstrations_section<'a>(
 /// the item. The same holds for the items in the code blocks between the demonstrations,
 /// such as helper functions and constants. The comparison does not resolve the
 /// identifier, so a local variable with the name of an item counts as a use.
-pub fn find_rust_demonstrated_names<'i>(
+pub fn find_rust_demonstrated_items<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
     section: &DemonstrationsSection<'_>,
-) -> HashMap<&'i str, NameUse> {
+) -> HashMap<&'i str, ItemUse> {
     let definitions = &index.module(module).summary.definitions;
-    let mut demonstrated: HashMap<&'i str, NameUse> = HashMap::new();
+    let mut demonstrated: HashMap<&'i str, ItemUse> = HashMap::new();
     for (position, demonstration) in section.demonstrations().enumerate() {
         let position = u16::try_from(position).unwrap_or(u16::MAX);
         for definition in definitions {
@@ -408,8 +408,8 @@ pub fn find_rust_demonstrated_names<'i>(
 mod tests {
     //! Shows how the `tests` module of a Rust file becomes the demonstrations of its poster.
 
-    use super::{create_rust_demonstrations_section, find_rust_demonstrated_names};
-    use crate::poster_model::{DemonstrationsSection, NameUse, Numbering, PosterTestFile};
+    use super::{create_rust_demonstrations_section, find_rust_demonstrated_items};
+    use crate::poster_model::{DemonstrationsSection, ItemUse, Numbering, PosterTestFile};
     use crate::project_testing::{load_memory_project, render_markdown_poster};
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
@@ -498,9 +498,9 @@ mod tests {
         assert_eq!(
             violations
                 .iter()
-                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
                 .collect::<Vec<_>>(),
-            [&(Rule::UndemonstratedName, Some("sides".to_owned()))]
+            [&(Rule::UndemonstratedItem, Some("sides".to_owned()))]
         );
     }
 
@@ -567,9 +567,9 @@ mod tests {
         assert_eq!(
             violations
                 .iter()
-                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
                 .collect::<Vec<_>>(),
-            [&(Rule::UndemonstratedName, Some("square".to_owned()))]
+            [&(Rule::UndemonstratedItem, Some("square".to_owned()))]
         );
         let (_, violations) = render(
             "#[cfg(test)]\nmod tests {\n    //! Shows squares.\n\n    use super::{sides, square};\n\n    /// A test does not use the items.\n    #[test]\n    fn nothing_is_used() {\n        assert!(true);\n    }\n}\n",
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(
             violations
                 .iter()
-                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
                 .count(),
             2
         );
@@ -590,7 +590,7 @@ mod tests {
             "#[cfg(test)]\nmod tests {\n    //! Shows squares.\n\n    use super::*;\n\n    /// A square and the sides add up.\n    #[test]\n    fn the_sum_is_thirteen() {\n        let total = square(3) + sides();\n        assert_eq!(total, 13);\n    }\n}\n",
         );
         assert!(
-            !violations.contains(&(Rule::UndemonstratedName, Some("sides".to_owned()))),
+            !violations.contains(&(Rule::UndemonstratedItem, Some("sides".to_owned()))),
             "{violations:?}"
         );
     }
@@ -635,10 +635,10 @@ mod tests {
         assert!(sink.violations.is_empty(), "{:?}", sink.violations);
         assert_eq!(section.numbering(), Numbering::SingleChapter);
         assert_eq!(section.demonstrations().count(), 1);
-        let demonstrated = find_rust_demonstrated_names(&project.index, module, &section);
+        let demonstrated = find_rust_demonstrated_items(&project.index, module, &section);
         assert_eq!(
             demonstrated["square"],
-            NameUse {
+            ItemUse {
                 demonstrations: vec![0],
                 in_setup_code: false
             }
@@ -673,10 +673,10 @@ mod tests {
             DemonstrationsSection::TestFile { setup_identifiers, .. }
                 if setup_identifiers.iter().any(|identifier| identifier == "sides")
         ));
-        let demonstrated = find_rust_demonstrated_names(&project.index, module, &section);
+        let demonstrated = find_rust_demonstrated_items(&project.index, module, &section);
         assert_eq!(
             demonstrated["sides"],
-            NameUse {
+            ItemUse {
                 demonstrations: Vec::new(),
                 in_setup_code: true
             }

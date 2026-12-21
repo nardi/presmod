@@ -10,7 +10,7 @@ use crate::docstrings::{create_summary, read_body_docstring};
 use crate::imports::mark_interface_imports;
 use crate::python::imports::{RelativeImportBase, collect_imports};
 use crate::python::interface::{
-    DefinitionStatement, collect_declaration_names, collect_definitions, read_all_names,
+    DefinitionStatement, collect_declaration_names, collect_definitions, read_all_items,
 };
 use crate::sources::SourceFile;
 use crate::summaries::{DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
@@ -30,7 +30,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     let statements = source.statements();
     let docstring_summary =
         read_body_docstring(source, statements).map(|docstring| create_summary(&docstring));
-    let all_names = read_all_names(source);
+    let all_items = read_all_items(source);
     let definition_nodes = collect_definitions(statements);
     let definitions = definition_nodes
         .iter()
@@ -57,9 +57,9 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     match role {
         FileRole::SourceModule { .. } => {
             let declaration_names =
-                collect_declaration_names(source, &definition_nodes, &all_names);
-            let names: HashSet<&str> = all_names
-                .names()
+                collect_declaration_names(source, &definition_nodes, &all_items);
+            let names: HashSet<&str> = all_items
+                .items()
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect();
@@ -88,7 +88,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     }
     FileSummary {
         docstring_summary,
-        all_names,
+        all_items,
         definitions,
         imports,
         tests,
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(summary.docstring_summary.as_deref(), Some("Does a thing."));
         assert_eq!(summary.definitions.len(), 1);
         assert_eq!(summary.definitions[0].name, "run");
-        assert!(summary.all_names.contains("run"));
+        assert!(summary.all_items.contains("run"));
         assert_eq!(summary.imports.len(), 1);
     }
 

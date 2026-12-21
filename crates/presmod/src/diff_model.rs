@@ -124,7 +124,7 @@ pub struct PosterContent {
     /// The code in the test file outside the demonstrations, as one text.
     pub helper_code: String,
     /// The indexes in the demonstration order of the demonstrations that refer to each
-    /// defined name in `__all__`.
+    /// defined item in `__all__`.
     pub references: HashMap<String, Vec<u16>>,
 }
 

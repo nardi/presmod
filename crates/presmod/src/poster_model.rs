@@ -56,7 +56,7 @@ pub enum SignatureParameter<'a> {
     KeywordOnlyMarker,
 }
 
-/// The kind of a defined name, with the content that depends on it.
+/// The kind of a defined item, with the content that depends on it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefinitionKind<'a> {
     /// A class.
@@ -118,9 +118,9 @@ pub struct Definition<'a> {
     pub line: u32,
     /// The docstring, if the definition has one.
     pub docstring: Option<Docstring<'a>>,
-    /// The packages whose `__all__` re-exports the name, with the name in each package.
+    /// The packages whose `__all__` re-exports the item, with the name of the item in each package.
     pub reexporting_packages: Vec<(ModuleId, &'a str)>,
-    /// The demonstrations that refer to the name, as indexes in the demonstration order.
+    /// The demonstrations that refer to the item, as indexes in the demonstration order.
     pub demonstrations: Vec<u16>,
     /// The share of lines that the module's own tests execute.
     pub coverage: CoverageState,
@@ -128,25 +128,25 @@ pub struct Definition<'a> {
     pub full_range: TextRange,
 }
 
-/// Where a name in `__all__` comes from, with the content that the entry shows.
+/// Where an item in `__all__` comes from, with the content that the entry shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EntryOrigin<'a> {
-    /// The module defines the name.
+    /// The module defines the item.
     Definition(Definition<'a>),
-    /// The module imports the name from another source module in the project.
+    /// The module imports the item from another source module in the project.
     Reexport {
         module: ModuleId,
         definition_name: &'a str,
     },
     /// The name is a module in the project, which the module imports or contains.
     ModuleReexport { module: ModuleId },
-    /// The module imports the name, and the import does not resolve to a definition in
-    /// the project. The path is the imported module, and the name if the import has one.
+    /// The module imports the item, and the import does not resolve to a definition in
+    /// the project. The path is the imported module, and the name of the item if the import has one.
     ExternalImport {
         module: &'a str,
         name: Option<&'a str>,
     },
-    /// The module does not define or import the name.
+    /// The module does not define or import the item.
     Unresolved,
 }
 
@@ -155,9 +155,9 @@ pub enum EntryOrigin<'a> {
 pub struct InterfaceEntry<'a> {
     /// The name as it is written in `__all__`.
     pub name: &'a str,
-    /// The line of the name in `__all__`.
+    /// The line of the item in `__all__`.
     pub line: u32,
-    /// Where the name comes from, with the content that the entry shows.
+    /// Where the item comes from, with the content that the entry shows.
     pub origin: EntryOrigin<'a>,
 }
 
@@ -269,9 +269,9 @@ pub enum Numbering {
 /// The demonstrations section, which depends on the test file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DemonstrationsSection<'a> {
-    /// The module has no defined name in its interface and no test module.
+    /// The module has no defined item in its interface and no test module.
     NotNeeded,
-    /// The module has a defined name in its interface and no test module. The path is the
+    /// The module has a defined item in its interface and no test module. The path is the
     /// expected path of the test file, or `None` when the test module is part of the
     /// source file.
     MissingTestModule { expected_path: Option<&'a str> },
@@ -296,12 +296,12 @@ pub enum DemonstrationsSection<'a> {
     },
 }
 
-/// The places on a poster where a defined name is used.
+/// The places on a poster where a defined item is used.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct NameUse {
-    /// The demonstrations that use the name, as indexes in the demonstration order.
+pub struct ItemUse {
+    /// The demonstrations that use the item, as indexes in the demonstration order.
     pub demonstrations: Vec<u16>,
-    /// Whether a code block between the demonstrations uses the name.
+    /// Whether a code block between the demonstrations uses the item.
     pub in_setup_code: bool,
 }
 
@@ -433,7 +433,7 @@ mod tests {
     use super::{
         Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind,
         Demonstration, DemonstrationAnchor, DemonstrationsSection, EntryOrigin, IndentedCode,
-        InterfaceEntry, InterfaceSection, NameUse, Numbering, Poster, PosterKind, PosterTestFile,
+        InterfaceEntry, InterfaceSection, ItemUse, Numbering, Poster, PosterKind, PosterTestFile,
         Signature, SignatureParameter, TestFileItem, find_external_import,
     };
     use crate::imports::ImportBinding;
@@ -445,7 +445,7 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::coverage::CoverageReport;
-    use crate::frontend::find_demonstrated_names;
+    use crate::frontend::find_demonstrated_items;
     use crate::imports::ImportLocation;
     use crate::posters::{PosterInputs, create_poster};
     use crate::project::Project;
@@ -858,18 +858,18 @@ mod tests {
         assert_eq!(demonstrations[0].anchor.class_name, None);
     }
 
-    /// A `NameUse` lists the demonstrations that use a name and whether the setup code uses it.
+    /// An `ItemUse` lists the demonstrations that use an item and whether the setup code uses it.
     #[test]
     fn a_name_use_lists_demonstrations_and_setup_code() {
         let project = load_shapes_project(&[]);
         let poster = create_demo_poster(&project, "demo.shapes", None);
         let module = poster.module;
         let test_file = poster.test_file.as_ref().unwrap().index;
-        let mut name_uses: HashMap<&str, NameUse> =
-            find_demonstrated_names(&project.index, module, test_file, &poster.demonstrations);
+        let mut name_uses: HashMap<&str, ItemUse> =
+            find_demonstrated_items(&project.index, module, test_file, &poster.demonstrations);
         assert_eq!(
             name_uses.remove("area"),
-            Some(NameUse {
+            Some(ItemUse {
                 demonstrations: vec![0],
                 in_setup_code: false,
             })
@@ -877,7 +877,7 @@ mod tests {
         let limit = name_uses.remove("LIMIT").unwrap();
         assert!(limit.in_setup_code);
         assert!(limit.demonstrations.is_empty());
-        assert_eq!(NameUse::default().demonstrations, Vec::<u16>::new());
+        assert_eq!(ItemUse::default().demonstrations, Vec::<u16>::new());
     }
 
     /// A `Poster` has the module, the overview and the test file with its index in the project layout.
