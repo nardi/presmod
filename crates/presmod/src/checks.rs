@@ -19,7 +19,7 @@ use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
 use crate::rules::Rule;
 use crate::settings::SettingsError;
-use crate::summaries::AllNames;
+use crate::summaries::AllItems;
 use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files for which `check_project` reports rule violations.
@@ -153,7 +153,7 @@ pub fn check_project<'a>(
                 .filter(|other| **other != module)
                 .map(|other| index.format_module_path(index.module_path(*other)))
                 .collect();
-            let _ = write_name_list(&mut others, other_names.iter().map(String::as_str));
+            let _ = write_item_list(&mut others, other_names.iter().map(String::as_str));
             sink.report(
                 Rule::ImportCycle,
                 ViolationFile::SourceModule { module },
@@ -233,12 +233,12 @@ fn report_import_violations<'a>(
                 let submodule = index.find_module(&format!("{imported_module}.{name}"));
                 let parent = index.find_module(imported_module);
                 if let (None, Some(parent)) = (submodule, parent)
-                    && let AllNames::Declared(_) = &index.module(parent).summary.all_names
+                    && let AllItems::Declared(_) = &index.module(parent).summary.all_items
                     && !index.module(parent).summary.has_macro_items
-                    && !index.module(parent).summary.all_names.contains(name)
+                    && !index.module(parent).summary.all_items.contains(name)
                 {
                     sink.report(
-                        Rule::HiddenNameImport,
+                        Rule::HiddenItemImport,
                         file,
                         location,
                         Some(Cow::Owned(
@@ -268,7 +268,7 @@ fn report_import_violations<'a>(
 }
 
 /// Writes names in backticks as a list, such as `` `a`, `b` and `c` ``.
-pub fn write_name_list<'n, W: Write>(
+pub fn write_item_list<'n, W: Write>(
     output: &mut W,
     names: impl Iterator<Item = &'n str>,
 ) -> fmt::Result {
@@ -304,7 +304,7 @@ pub fn write_violation_message<W: Write>(
         Rule::MissingAll => output.write_str("The module has no `__all__`."),
         Rule::NonLiteralAll => output
             .write_str("The value of `__all__` is not a list or tuple with only string literals."),
-        Rule::UnresolvedInterfaceName => {
+        Rule::UnresolvedInterfaceItem => {
             let interface = match language {
                 Language::Python => "`__all__`",
                 Language::Rust => "The interface",
@@ -337,7 +337,7 @@ pub fn write_violation_message<W: Write>(
             modules.sort();
             let names = modules.iter().map(|module| index.module_path(*module));
             output.write_str("The modules ")?;
-            write_name_list(output, names)?;
+            write_item_list(output, names)?;
             write!(
                 output,
                 " map to the same test file name `{}`.",
@@ -363,10 +363,10 @@ pub fn write_violation_message<W: Write>(
             output,
             "The chapter `{subject}` is nested in another chapter."
         ),
-        Rule::UndemonstratedName => write!(output, "No demonstration refers to `{subject}`."),
+        Rule::UndemonstratedItem => write!(output, "No demonstration refers to `{subject}`."),
         Rule::UnresolvedReference => write!(output, "The reference `{subject}` does not resolve."),
         Rule::ImportCycle => write!(output, "The module is in an import cycle with {subject}."),
-        Rule::UncoveredName => write!(
+        Rule::UncoveredItem => write!(
             output,
             "No test in the module's own {} executes `{subject}`.",
             language.test_module_term()
@@ -380,7 +380,7 @@ pub fn write_violation_message<W: Write>(
             "The first paragraph of the {} is not one sentence.",
             language.module_docs_term()
         ),
-        Rule::MissingEntryDocs => {
+        Rule::MissingItemDocs => {
             write!(output, "`{subject}` has no {}.", language.item_docs_term())
         }
         Rule::LateTestDefinition => write!(
@@ -391,7 +391,7 @@ pub fn write_violation_message<W: Write>(
             output,
             "The import of `{subject}` goes down into a package that does not contain the module."
         ),
-        Rule::HiddenNameImport => {
+        Rule::HiddenItemImport => {
             let (module, name) = subject
                 .rsplit_once(language.path_separator())
                 .unwrap_or(("", subject));
@@ -405,7 +405,7 @@ pub fn write_violation_message<W: Write>(
         Rule::MisplacedTestModule => output.write_str(
             "The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file.",
         ),
-        Rule::GlobReexport => output.write_str("The `pub use` item re-exports names with a glob."),
+        Rule::GlobReexport => output.write_str("The `pub use` item re-exports items with a glob."),
         Rule::DisplacedInherentImpl => write!(
             output,
             "The `impl` block for `{subject}` is not in the module that defines the type."
@@ -414,14 +414,14 @@ pub fn write_violation_message<W: Write>(
             output,
             "The `impl {subject}` block is not in the package of the trait or of the type."
         ),
-        Rule::GlobTestImport => output.write_str("The `tests` module imports names with a glob."),
+        Rule::GlobTestImport => output.write_str("The `tests` module imports items with a glob."),
     }
 }
 
 #[cfg(test)]
 mod tests {
     //! Shows how violation messages are written.
-    use super::{is_checked, select_checked_modules, write_name_list, write_violation_message};
+    use super::{is_checked, select_checked_modules, write_item_list, write_violation_message};
     use crate::checks::CheckSelection;
     use crate::index::to_module_id;
     use crate::project::Project;
@@ -434,7 +434,7 @@ mod tests {
 
     fn write_names(names: &[&str]) -> String {
         let mut output = String::new();
-        write_name_list(&mut output, names.iter().copied()).unwrap();
+        write_item_list(&mut output, names.iter().copied()).unwrap();
         output
     }
 
@@ -530,7 +530,7 @@ mod tests {
         );
         assert_eq!(
             write_subject_message(Rule::GlobReexport, None),
-            "The `pub use` item re-exports names with a glob."
+            "The `pub use` item re-exports items with a glob."
         );
         assert_eq!(
             write_subject_message(Rule::DisplacedInherentImpl, Some("Thing")),
@@ -542,7 +542,7 @@ mod tests {
         );
         assert_eq!(
             write_subject_message(Rule::GlobTestImport, None),
-            "The `tests` module imports names with a glob."
+            "The `tests` module imports items with a glob."
         );
     }
 
@@ -558,7 +558,7 @@ mod tests {
                 "The module has no `//!` comments.",
             ),
             (
-                Rule::UnresolvedInterfaceName,
+                Rule::UnresolvedInterfaceItem,
                 Some("gone"),
                 "`__all__` contains `gone`, which the module does not define or import.",
                 "The interface contains `gone`, which the module does not define or import.",
@@ -582,7 +582,7 @@ mod tests {
                 "The first paragraph of the `///` comments for `empty` is not one sentence.",
             ),
             (
-                Rule::UncoveredName,
+                Rule::UncoveredItem,
                 Some("count"),
                 "No test in the module's own test file executes `count`.",
                 "No test in the module's own `tests` module executes `count`.",
@@ -594,7 +594,7 @@ mod tests {
                 "The first paragraph of the `//!` comments is not one sentence.",
             ),
             (
-                Rule::MissingEntryDocs,
+                Rule::MissingItemDocs,
                 Some("count"),
                 "`count` has no docstring.",
                 "`count` has no `///` comments.",
@@ -623,15 +623,15 @@ mod tests {
     #[test]
     fn hidden_name_messages_name_the_interface() {
         assert_eq!(
-            write_subject_message(Rule::HiddenNameImport, Some("demo.helper")),
+            write_subject_message(Rule::HiddenItemImport, Some("demo.helper")),
             "`helper` is not in the `__all__` of `demo`."
         );
         assert_eq!(
-            write_project_message(RUST_FILES, Rule::HiddenNameImport, Some("demo::helper")),
+            write_project_message(RUST_FILES, Rule::HiddenItemImport, Some("demo::helper")),
             "`helper` is not in the interface of `demo`."
         );
         assert_eq!(
-            write_subject_message(Rule::HiddenNameImport, Some("helper")),
+            write_subject_message(Rule::HiddenItemImport, Some("helper")),
             "`helper` is not in the `__all__` of ``."
         );
     }
@@ -697,7 +697,7 @@ mod tests {
                 .filter(|violation| {
                     matches!(
                         violation.rule,
-                        Rule::DownwardImport | Rule::HiddenNameImport
+                        Rule::DownwardImport | Rule::HiddenItemImport
                     )
                 })
                 .map(|violation| {
@@ -743,7 +743,7 @@ mod tests {
 
         /// Returns an expected `PM021` violation.
         fn hidden(path: &str, subject: &str) -> (Rule, String, String) {
-            (Rule::HiddenNameImport, path.to_owned(), subject.to_owned())
+            (Rule::HiddenItemImport, path.to_owned(), subject.to_owned())
         }
 
         /// An `__init__.py` file may import its package and subpackages, but not a module inside a subpackage.

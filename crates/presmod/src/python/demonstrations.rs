@@ -1,5 +1,5 @@
 //! Contains `create_python_demonstrations_section`, which divides a test file into code blocks,
-//! chapters and demonstrations, and `find_python_demonstrated_names`, which finds the
+//! chapters and demonstrations, and `find_python_demonstrated_items`, which finds the
 //! definitions that each demonstration refers to.
 //!
 //! The demonstrations section shows the whole test file in source order. A test item
@@ -18,7 +18,7 @@ use crate::imports::{ImportBinding, ImportSummary};
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
-    DemonstrationsSection, IndentedCode, NameUse, Numbering, PosterTestFile, TestFileItem,
+    DemonstrationsSection, IndentedCode, ItemUse, Numbering, PosterTestFile, TestFileItem,
 };
 use crate::python::definition_order::report_late_definitions;
 use crate::python::summary::{is_test_class_name, is_test_function_name};
@@ -410,14 +410,14 @@ impl<'b> Visitor<'b> for ReferenceCollector<'_, '_> {
 /// through a package that re-exports the definition does not count. The same holds for
 /// the statements in the code blocks between the demonstrations, which are the helpers
 /// and the fixtures of the test file. The imports in a code block are not a use.
-pub fn find_python_demonstrated_names<'i>(
+pub fn find_python_demonstrated_items<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
     test_file: usize,
     section: &DemonstrationsSection<'_>,
-) -> HashMap<&'i str, NameUse> {
+) -> HashMap<&'i str, ItemUse> {
     let imports = &index.test_summaries[test_file].imports;
-    let mut demonstrated: HashMap<&'i str, NameUse> = HashMap::new();
+    let mut demonstrated: HashMap<&'i str, ItemUse> = HashMap::new();
     let mut names = Vec::new();
     for (position, demonstration) in section.demonstrations().enumerate() {
         names.clear();
@@ -462,8 +462,8 @@ pub fn find_python_demonstrated_names<'i>(
 #[cfg(test)]
 mod tests {
     //! Shows how test files become demonstrations in the rendered poster.
-    use super::{create_python_demonstrations_section, find_python_demonstrated_names};
-    use crate::poster_model::{NameUse, Numbering, PosterTestFile};
+    use super::{create_python_demonstrations_section, find_python_demonstrated_items};
+    use crate::poster_model::{ItemUse, Numbering, PosterTestFile};
     use crate::project::Project;
     use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
     use crate::rules::{Rule, RuleLevel, Severity};
@@ -545,7 +545,7 @@ mod tests {
             let (_, violations) = render_with_test_file(test_file);
             violations
                 .into_iter()
-                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
                 .count()
         };
         assert_eq!(
@@ -569,7 +569,7 @@ mod tests {
             let (_, violations) = render_with_test_file(test_file);
             violations
                 .into_iter()
-                .filter(|(rule, _)| *rule == Rule::UndemonstratedName)
+                .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
                 .count()
         };
         assert_eq!(
@@ -613,10 +613,10 @@ mod tests {
         assert_eq!(section.numbering(), Numbering::SingleChapter);
         assert_eq!(section.demonstrations().count(), 1);
         let demonstrated =
-            find_python_demonstrated_names(&project.index, module, test_file, &section);
+            find_python_demonstrated_items(&project.index, module, test_file, &section);
         assert_eq!(
             demonstrated["tokenize"],
-            NameUse {
+            ItemUse {
                 demonstrations: vec![0],
                 in_setup_code: false
             }
@@ -642,10 +642,10 @@ mod tests {
             &mut sink,
         );
         let demonstrated =
-            find_python_demonstrated_names(&project.index, module, test_file, &section);
+            find_python_demonstrated_items(&project.index, module, test_file, &section);
         assert_eq!(
             demonstrated["tokenize"],
-            NameUse {
+            ItemUse {
                 demonstrations: Vec::new(),
                 in_setup_code: true
             }

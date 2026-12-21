@@ -588,7 +588,7 @@ PM012 = "off"
             levels.level(Rule::GeneratedTitle),
             RuleLevel::Reported(Severity::Error)
         );
-        assert_eq!(levels.level(Rule::UndemonstratedName), RuleLevel::Off);
+        assert_eq!(levels.level(Rule::UndemonstratedItem), RuleLevel::Off);
         let legacy = settings.lint.levels_for("src/demo/legacy/a/b.py").unwrap();
         assert_eq!(
             legacy.level(Rule::MissingModuleDocs),

@@ -9,7 +9,7 @@
 use crate::coverage::{CoverageReport, LineCoverage};
 use crate::docstrings::is_one_sentence;
 use crate::frontend::{
-    create_demonstrations_section, create_interface_section, find_demonstrated_names,
+    create_demonstrations_section, create_interface_section, find_demonstrated_items,
     has_inline_tests, read_module_docstring,
 };
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
@@ -127,7 +127,7 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
     }
 }
 
-/// Adds the demonstrations and the coverage to the entries for defined names, and
+/// Adds the demonstrations and the coverage to the entries for defined items, and
 /// reports `PM012` and `PM015`.
 ///
 /// `PM012` and `PM015` need the module's own test file. Without one, `PM005` or `PM007`
@@ -146,7 +146,7 @@ fn complete_definitions<'a>(
         module: inputs.module,
     };
     let mut demonstrated =
-        find_demonstrated_names(inputs.index, inputs.module, test_file.index, demonstrations);
+        find_demonstrated_items(inputs.index, inputs.module, test_file.index, demonstrations);
     for entry in entries {
         let EntryOrigin::Definition(definition) = &mut entry.origin else {
             continue;
@@ -155,7 +155,7 @@ fn complete_definitions<'a>(
         definition.demonstrations = name_use.demonstrations;
         if definition.demonstrations.is_empty() && !name_use.in_setup_code {
             sink.report(
-                Rule::UndemonstratedName,
+                Rule::UndemonstratedItem,
                 file,
                 ViolationLocation::Line(definition.line),
                 Some(entry.name.into()),
@@ -181,7 +181,7 @@ fn complete_definitions<'a>(
             } => {
                 if executed == 0 {
                     sink.report(
-                        Rule::UncoveredName,
+                        Rule::UncoveredItem,
                         file,
                         ViolationLocation::Line(definition.line),
                         Some(entry.name.into()),
@@ -197,7 +197,7 @@ fn complete_definitions<'a>(
 
 #[cfg(test)]
 mod tests {
-    //! Shows how posters group demonstrations into chapters and report undemonstrated names.
+    //! Shows how posters group demonstrations into chapters and report undemonstrated items.
     use super::{PosterInputs, create_poster};
     use crate::poster_model::EntryOrigin;
     use crate::poster_model::InterfaceEntry;
@@ -257,13 +257,13 @@ mod tests {
         );
     }
 
-    /// A definition without a demonstration is reported as an undemonstrated name.
+    /// A definition without a demonstration is reported as an undemonstrated item.
     #[test]
     fn a_name_without_a_demonstration_is_reported() {
         check_tokens_poster(
             "\"\"\"Doc.\"\"\"\n\n\ndef test_a():\n    \"\"\"A.\"\"\"\n",
             |poster, rules| {
-                assert!(rules.contains(&Rule::UndemonstratedName), "{rules:?}");
+                assert!(rules.contains(&Rule::UndemonstratedItem), "{rules:?}");
                 let is_undemonstrated = |entry: &InterfaceEntry<'_>| {
                     matches!(
                         &entry.origin,

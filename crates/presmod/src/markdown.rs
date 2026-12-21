@@ -445,7 +445,7 @@ pub fn write_dedented_code<W: Write>(output: &mut W, code: IndentedCode<'_>) -> 
     Ok(())
 }
 
-/// Writes the declaration of a defined name as Python code, with a line break after each
+/// Writes the declaration of a defined item as Python code, with a line break after each
 /// line. An attribute without an annotation has no declaration.
 pub fn write_declaration<W: Write>(
     output: &mut W,
@@ -844,10 +844,10 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 None => writeln!(self.output, "Import path: `{module}`\n"),
             },
             EntryOrigin::Unresolved => {
-                if self.poster.shows_note(Rule::UnresolvedInterfaceName) {
+                if self.poster.shows_note(Rule::UnresolvedInterfaceItem) {
                     write_note(
                         self.output,
-                        Rule::UnresolvedInterfaceName,
+                        Rule::UnresolvedInterfaceItem,
                         format_args!("This module does not define or import `{}`.", entry.name),
                     )?;
                 }
@@ -887,7 +887,7 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
         )
     }
 
-    /// Writes the content of an entry for a defined name.
+    /// Writes the content of an entry for a defined item.
     fn write_definition(&mut self, name: &str, definition: &Definition<'_>) -> fmt::Result {
         let mut declaration = String::new();
         // Writing into a `String` never returns an error.
@@ -909,12 +909,12 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
         }
         if !definition.reexporting_packages.is_empty() {
             self.output.write_str("Re-exported as:\n\n")?;
-            for (package, reexported_name) in &definition.reexporting_packages {
+            for (package, reexported_item) in &definition.reexporting_packages {
                 writeln!(
                     self.output,
                     "- `{}`",
                     self.index.format_module_path(&format!(
-                        "{}.{reexported_name}",
+                        "{}.{reexported_item}",
                         self.index.module_path(*package)
                     ))
                 )?;
@@ -1322,7 +1322,7 @@ mod tests {
         assert_eq!(
             violations,
             [
-                (Rule::MissingEntryDocs, Some("tokenize".to_owned())),
+                (Rule::MissingItemDocs, Some("tokenize".to_owned())),
                 (Rule::UnresolvedReference, Some("demo.missing".to_owned()))
             ]
         );
@@ -1399,7 +1399,7 @@ mod tests {
         }
     }
 
-    /// A re-exported name links to its original definition and copies its summary.
+    /// A re-exported item links to its original definition and copies its summary.
     #[test]
     fn reexports_copy_the_summary() {
         let (markdown, _) = render_with(

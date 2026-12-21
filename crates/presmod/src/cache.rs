@@ -289,14 +289,14 @@ mod tests {
     //! Shows how the cache stores summaries and rendered output, and when it reuses them.
     use super::{Cache, RenderedKind};
     use crate::layout::ProjectFile;
-    use crate::summaries::AllNames;
+    use crate::summaries::AllItems;
     use crate::summaries::FileSummary;
     use std::fs;
 
     fn summary(text: &str) -> FileSummary {
         FileSummary {
             docstring_summary: Some(text.to_owned()),
-            all_names: AllNames::Undeclared,
+            all_items: AllItems::Undeclared,
             definitions: Vec::new(),
             imports: Vec::new(),
             tests: Vec::new(),

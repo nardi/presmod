@@ -26,7 +26,7 @@ pub enum ReferenceNamespace {
 pub enum LinkTarget<'i> {
     /// The poster for a module.
     Poster { module: ModuleId },
-    /// The entry for a name in the public interface of a module.
+    /// The entry for an item in the public interface of a module.
     Entry { module: ModuleId, name: &'i str },
     /// A chapter or demonstration on the poster for a module.
     Demonstration { module: ModuleId, anchor: &'i str },
@@ -219,14 +219,14 @@ impl<'i> ReferenceResolver<'i> {
     }
 
     /// Converts a name target into a resolution, with the link to the entry on the
-    /// poster module when the module re-exports the name.
+    /// poster module when the module re-exports the item.
     fn convert_target(&self, target: NameTarget<'i>) -> ReferenceResolution<'i> {
         match target {
             NameTarget::Module(module) => {
                 ReferenceResolution::Linked(LinkTarget::Poster { module })
             }
             NameTarget::Definition { module, name } => {
-                if self.index.module(module).summary.all_names.contains(name) {
+                if self.index.module(module).summary.all_items.contains(name) {
                     if module != self.poster_module
                         && let Some(local) = self.find_local_entry(target)
                     {
@@ -254,8 +254,8 @@ impl<'i> ReferenceResolver<'i> {
         self.index
             .module(module)
             .summary
-            .all_names
-            .names()
+            .all_items
+            .items()
             .iter()
             .find_map(|entry| {
                 (self.index.resolve_attribute(module, &entry.name, 0) == target).then_some(

@@ -226,7 +226,7 @@ fn clean_docstring(docstring: Option<&Docstring<'_>>) -> String {
     text
 }
 
-/// Returns the entry content for a name in `__all__`.
+/// Returns the entry content for an item in `__all__`.
 fn create_entry_content(
     index: &ProjectIndex,
     name: &str,
@@ -1031,11 +1031,11 @@ fn compare_module_code(
     create_code_changes(
         &SourceRevision {
             source: old.0.project.module_source(old.1.0).expect(message),
-            exported_names: &old_names,
+            exported_items: &old_names,
         },
         &SourceRevision {
             source: new.0.project.module_source(new.1.0).expect(message),
-            exported_names: &new_names,
+            exported_items: &new_names,
         },
         &sources,
     )

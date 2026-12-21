@@ -12,7 +12,7 @@ pub mod interface;
 pub mod layout;
 pub mod summary;
 
-pub use demonstrations::{create_python_demonstrations_section, find_python_demonstrated_names};
+pub use demonstrations::{create_python_demonstrations_section, find_python_demonstrated_items};
 pub use interface::create_python_interface_section;
 pub use layout::discover_python_layout;
 pub use summary::summarize_python_file;
