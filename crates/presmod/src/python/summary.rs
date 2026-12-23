@@ -8,13 +8,17 @@ use std::collections::HashSet;
 
 use crate::cython::CythonFile;
 use crate::docstrings::{create_summary, read_body_docstring};
-use crate::imports::{ImportBinding, ImportLocation, ImportSummary, mark_interface_imports};
+use crate::imports::{
+    ImportBinding, ImportLocation, ImportSummary, ModuleFile, mark_interface_imports,
+};
 use crate::python::imports::{RelativeImportBase, collect_imports, resolve_relative_module};
 use crate::python::interface::{
     DefinitionStatement, collect_declaration_names, collect_definitions, read_all_items,
 };
 use crate::sources::SourceFile;
-use crate::summaries::{DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
+use crate::summaries::{
+    AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternItem, FileRole, FileSummary,
+};
 
 /// Returns whether a function name is a test function name for pytest.
 pub fn is_test_function_name(name: &str) -> bool {
@@ -33,7 +37,10 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         read_body_docstring(source, statements).map(|docstring| create_summary(&docstring));
     let all_items = read_all_items(source);
     let mut definition_nodes = collect_definitions(statements);
-    definition_nodes.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
+    definition_nodes.retain(|definition| {
+        !source.is_in_cython_extern(definition.name_start())
+            && !source.is_in_cython_declaration(definition.name_start())
+    });
     let mut definitions: Vec<DefinitionSummary> = definition_nodes
         .iter()
         .map(|definition| DefinitionSummary {
@@ -80,6 +87,8 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
             }
         }
     }
+    let c_interface =
+        collect_pxd_c_interface(source, &all_items, &definitions, &imports, &extern_items);
     let mut tests = Vec::new();
     match role {
         FileRole::SourceModule { .. } => {
@@ -119,8 +128,62 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         definitions,
         imports,
         extern_items,
+        c_interface,
         tests,
         has_macro_items: false,
+    }
+}
+
+/// Returns the Cython C interface for a `.pxd` file, or `CInterface::Empty` for other
+/// files.
+fn collect_pxd_c_interface(
+    source: &SourceFile,
+    all_items: &AllItems,
+    definitions: &[DefinitionSummary],
+    imports: &[ImportSummary],
+    extern_items: &[ExternItem],
+) -> CInterface {
+    if !source.path.ends_with(".pxd") {
+        return CInterface::Empty;
+    }
+    match all_items {
+        AllItems::Declared(items) => {
+            CInterface::Declared(items.iter().map(|item| item.name.clone()).collect())
+        }
+        AllItems::NotLiteral { .. } => CInterface::Unchecked,
+        AllItems::Undeclared => {
+            if imports.iter().any(|import| {
+                import.cimport && matches!(import.binding, ImportBinding::Star { .. })
+            }) {
+                return CInterface::Unchecked;
+            }
+            let mut names = Vec::new();
+            let mut seen = HashSet::new();
+            let mut push_name = |name: &str| {
+                if seen.insert(name.to_owned()) {
+                    names.push(name.to_owned());
+                }
+            };
+            for definition in definitions {
+                push_name(&definition.name);
+            }
+            if let Some(cython) = &source.cython {
+                for name in &cython.c_declarations {
+                    push_name(name);
+                }
+            }
+            for item in extern_items {
+                push_name(&item.name);
+            }
+            for import in imports {
+                if import.cimport
+                    && let Some(bound_name) = import.binding.bound_name()
+                {
+                    push_name(bound_name);
+                }
+            }
+            CInterface::Declared(names)
+        }
     }
 }
 
@@ -151,6 +214,8 @@ fn cython_imports(cython: &CythonFile, base: RelativeImportBase<'_>) -> Vec<Impo
                     },
                     location: ImportLocation::ModuleLevel,
                     used_by_interface: false,
+                    cimport: true,
+                    file: ModuleFile::Primary,
                     line: import.line,
                 }]
             } else {
@@ -184,6 +249,8 @@ fn cython_imports(cython: &CythonFile, base: RelativeImportBase<'_>) -> Vec<Impo
                             binding,
                             location: ImportLocation::ModuleLevel,
                             used_by_interface: false,
+                            cimport: true,
+                            file: ModuleFile::Primary,
                             line: import.line,
                         }
                     })
@@ -294,5 +361,77 @@ mod tests {
                 },
             ]
         );
+        let cimport_flags: Vec<bool> = summary
+            .imports
+            .iter()
+            .map(|import| import.cimport)
+            .collect();
+        assert_eq!(cimport_flags, [true, true, true, true, true, false]);
+    }
+
+    /// A `.pxd` file collects its C interface from definitions, top-level C declarations,
+    /// `cdef extern` items and `cimport` bindings, unless `__all__` or a star `cimport`
+    /// controls the interface.
+    #[test]
+    fn a_pxd_file_computes_its_c_interface() {
+        let declared_source = SourceFile::parse(
+            Language::Python,
+            "_clock.pxd".to_owned(),
+            concat!(
+                "from ._types cimport Tick, Tick\n",
+                "cdef struct Clock:\n",
+                "    double seconds\n",
+                "ctypedef int word\n",
+                "cdef enum:\n",
+                "    RATE = 1\n",
+                "cdef extern from \"clock.h\":\n",
+                "    double read_clock()\n",
+                "    double word\n",
+            )
+            .to_owned(),
+        );
+        let declared =
+            summarize_python_file(&declared_source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(
+            declared.c_interface,
+            crate::summaries::CInterface::Declared(vec![
+                "Clock".to_owned(),
+                "word".to_owned(),
+                "RATE".to_owned(),
+                "read_clock".to_owned(),
+                "Tick".to_owned(),
+            ])
+        );
+        let explicit_source = SourceFile::parse(
+            Language::Python,
+            "_limited.pxd".to_owned(),
+            "__all__ = [\"only\"]\ncdef int only\ncdef int hidden\n".to_owned(),
+        );
+        let explicit =
+            summarize_python_file(&explicit_source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(
+            explicit.c_interface,
+            crate::summaries::CInterface::Declared(vec!["only".to_owned()])
+        );
+        let dynamic_source = SourceFile::parse(
+            Language::Python,
+            "_dynamic.pxd".to_owned(),
+            "__all__ = sorted([\"a\"])\ncdef int a\n".to_owned(),
+        );
+        let dynamic =
+            summarize_python_file(&dynamic_source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(dynamic.c_interface, crate::summaries::CInterface::Unchecked);
+        let star_source = SourceFile::parse(
+            Language::Python,
+            "_star.pxd".to_owned(),
+            "from ._clock cimport *\n".to_owned(),
+        );
+        let star = summarize_python_file(&star_source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(star.c_interface, crate::summaries::CInterface::Unchecked);
+        let python_source =
+            SourceFile::parse(Language::Python, "_py.py".to_owned(), "c = 1\n".to_owned());
+        let python =
+            summarize_python_file(&python_source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(python.c_interface, crate::summaries::CInterface::Empty);
     }
 }

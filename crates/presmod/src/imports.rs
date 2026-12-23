@@ -60,6 +60,16 @@ impl ImportBinding {
     }
 }
 
+/// Which file in a logical source module contains an import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModuleFile {
+    /// The primary module file, such as `tokens.py` or `_native.pyx`.
+    Primary,
+    /// The companion file at this position in `SourceModuleFile::companions`, such as a
+    /// `.pxd` or `.pyi` file.
+    Companion(u16),
+}
+
 /// One name that an import statement binds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportSummary {
@@ -69,6 +79,10 @@ pub struct ImportSummary {
     pub location: ImportLocation,
     /// Whether the interface uses the bound name. `summarize_file` sets this field.
     pub used_by_interface: bool,
+    /// Whether the import is a Cython `cimport` or `cython.cimports` statement.
+    pub cimport: bool,
+    /// Which file in the logical module contains the import.
+    pub file: ModuleFile,
     /// The line of the import statement, counted from 1.
     pub line: u32,
 }
@@ -297,8 +311,8 @@ fn find_strongly_connected_components(successors: &[Vec<usize>]) -> Vec<Vec<usiz
 mod tests {
     //! Shows how imports are bound, located, and ordered by their dependencies.
     use super::{
-        ImportBinding, ImportGraph, ImportLocation, ImportSummary, OrderedUnit, UnitImport,
-        mark_interface_imports, order_by_dependencies,
+        ImportBinding, ImportGraph, ImportLocation, ImportSummary, ModuleFile, OrderedUnit,
+        UnitImport, mark_interface_imports, order_by_dependencies,
     };
     use std::collections::HashSet;
 
@@ -326,6 +340,8 @@ mod tests {
             },
             location,
             used_by_interface: false,
+            cimport: false,
+            file: ModuleFile::Primary,
             line: 1,
         }
     }
@@ -343,10 +359,14 @@ mod tests {
                 },
                 location: ImportLocation::ModuleLevel,
                 used_by_interface: false,
+                cimport: false,
+                file: ModuleFile::Primary,
                 line: 2,
             },
             name_import("b", ImportLocation::Function),
         ];
+        assert_eq!(found[0].file, ModuleFile::Primary);
+        assert_ne!(ModuleFile::Primary, ModuleFile::Companion(0));
         let all_items = HashSet::from(["b"]);
         let declaration_names = HashSet::from(["c".to_owned()]);
         mark_interface_imports(&mut found, &all_items, &declaration_names);

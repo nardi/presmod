@@ -55,8 +55,13 @@ pub struct CythonFile {
     pub definitions: Vec<CythonDefinition>,
     /// The items that `cdef extern` blocks and statements declare, in source order.
     pub extern_items: Vec<ExternItem>,
+    /// The top-level C type aliases and unscoped `enum` constant names, in source order.
+    pub c_declarations: Vec<String>,
     /// The byte ranges `(start, end)` of the `cdef extern` blocks and statements.
     pub extern_ranges: Vec<(u32, u32)>,
+    /// The byte ranges `(start, end)` of top-level `ctypedef`, `cdef` and `cpdef`
+    /// declarations other than `cdef class`.
+    pub declaration_ranges: Vec<(u32, u32)>,
 }
 
 /// Returns whether `path` has the extension of a Cython source file.
@@ -123,20 +128,57 @@ pub fn scan_cython(text: &str) -> CythonFile {
                 &mut open_string,
                 &mut file,
             );
+        } else if strip_keyword(trimmed, "ctypedef").is_some() {
+            let (joined, continuation) = join_parenthesized(&lines, index, trimmed);
+            let joined_end =
+                lines[index + continuation].1 + lines[index + continuation].0.len() as u32;
+            index += continuation;
+            let (names, body) = parse_extern_declaration(&joined);
+            file.c_declarations.extend(names);
+            let (next_index, block_end) = scan_cython_block(
+                &lines,
+                index,
+                joined_end,
+                body,
+                &mut open_string,
+                &mut file.c_declarations,
+            );
+            index = next_index;
+            file.declaration_ranges.push((start, block_end));
         } else if let Some((rest, keyword)) = trimmed
             .strip_prefix("cdef ")
             .map(|rest| (rest, "cdef"))
             .or_else(|| trimmed.strip_prefix("cpdef ").map(|rest| (rest, "cpdef")))
         {
+            let (joined, continuation) = join_parenthesized(&lines, index, rest);
+            let joined_end =
+                lines[index + continuation].1 + lines[index + continuation].0.len() as u32;
+            index += continuation;
             file.definitions.extend(parse_cdef(
-                rest,
+                &joined,
                 keyword,
                 line_number,
                 start,
-                end,
+                joined_end,
                 &lines,
                 index,
             ));
+            let (names, body) = parse_extern_declaration(&format!("{keyword} {joined}"));
+            if strip_keyword(joined.trim_start(), "typedef").is_some() {
+                file.c_declarations.extend(names);
+            }
+            if keyword != "cdef" || !is_cdef_class(&joined) {
+                let (next_index, block_end) = scan_cython_block(
+                    &lines,
+                    index,
+                    joined_end,
+                    body,
+                    &mut open_string,
+                    &mut file.c_declarations,
+                );
+                index = next_index;
+                file.declaration_ranges.push((start, block_end));
+            }
         }
         index += 1;
     }
@@ -414,6 +456,58 @@ fn scan_extern_block(
     current - 1
 }
 
+/// Returns whether `rest` after `cdef` introduces an extension type (`cdef class`).
+fn is_cdef_class(rest: &str) -> bool {
+    rest.split_whitespace()
+        .find(|word| !matches!(*word, "public" | "packed" | "api" | "readonly"))
+        .is_some_and(|word| word == "class")
+}
+
+/// Scans the indented body of a top-level `ctypedef`, `cdef` or `cpdef` declaration
+/// when `body` is not `BlockBody::None`, stores constant names for `BlockBody::Enum`,
+/// and returns the last line index and byte end of the declaration.
+fn scan_cython_block(
+    lines: &[(&str, u32)],
+    index: usize,
+    header_end: u32,
+    body: BlockBody,
+    open_string: &mut Option<&'static str>,
+    c_declarations: &mut Vec<String>,
+) -> (usize, u32) {
+    if body == BlockBody::None {
+        return (index, header_end);
+    }
+    let mut current = index + 1;
+    let mut block_end = header_end;
+    while current < lines.len() {
+        let (line, line_start) = lines[current];
+        let line_end = line_start + line.len() as u32;
+        if open_string.is_some() {
+            *open_string = track_triple_quotes(line, *open_string);
+            block_end = line_end;
+            current += 1;
+            continue;
+        }
+        let uncommented = strip_comment(line);
+        if uncommented.trim().is_empty() {
+            current += 1;
+            continue;
+        }
+        if !line.starts_with(|character: char| character.is_whitespace()) {
+            break;
+        }
+        *open_string = track_triple_quotes(line, *open_string);
+        let (joined, consumed) = join_parenthesized(lines, current, uncommented.trim());
+        current += consumed;
+        block_end = lines[current].1 + lines[current].0.len() as u32;
+        if body == BlockBody::Enum {
+            c_declarations.extend(parse_enum_members(&joined));
+        }
+        current += 1;
+    }
+    (current - 1, block_end)
+}
+
 /// Returns the names that a declaration inside a `cdef extern` block declares, and the
 /// kind of indented body that follows it.
 fn parse_extern_declaration(statement: &str) -> (Vec<String>, BlockBody) {
@@ -676,19 +770,21 @@ fn parse_cdef(
         .collect()
 }
 
-/// Returns the name in a `class`, `struct`, `union` or `enum` declaration in `rest`. The
-/// name is empty when the declaration has none. Modifiers such as `public` and `packed`
-/// can precede the keyword. Returns `None` for other statements.
+/// Returns the name in a `class`, `cppclass`, `struct`, `union` or `enum` declaration in
+/// `rest`. The name is empty when the declaration has none. Modifiers such as `public`
+/// and `packed` can precede the keyword. Returns `None` for other statements.
 fn type_declaration(rest: &str) -> Option<String> {
     let mut words = rest.split_whitespace();
     let word = words.find(|word| !matches!(*word, "public" | "packed" | "api" | "readonly"))?;
     let keyword = word.trim_end_matches(':');
-    if !matches!(keyword, "class" | "struct" | "union" | "enum") {
+    if !matches!(keyword, "class" | "cppclass" | "struct" | "union" | "enum") {
         return None;
     }
-    let name: String = words
-        .next()
-        .unwrap_or_default()
+    let mut next = words.next().unwrap_or_default();
+    if keyword == "enum" && matches!(next, "class" | "struct") {
+        next = words.next().unwrap_or_default();
+    }
+    let name: String = next
         .chars()
         .take_while(|character| character.is_alphanumeric() || *character == '_')
         .collect();
@@ -1192,5 +1288,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["externals_not_extern"]
         );
+    }
+
+    /// Top-level `ctypedef` aliases, `cdef typedef` aliases and unscoped `enum` members
+    /// are recorded in `c_declarations`, while `cppclass` and scoped enums record their
+    /// type names in `definitions`.
+    #[test]
+    fn top_level_c_declarations_and_types_are_scanned() {
+        let file = scan_cython(concat!(
+            "ctypedef const void* (*Callback)(\n",
+            "    int x,\n",
+            ") noexcept nogil\n",
+            "ctypedef enum Flag:\n",
+            "    FLAG_A\n",
+            "    FLAG_B\n",
+            "cdef typedef int myint\n",
+            "cpdef enum class ScopedStatus:\n",
+            "    READY = 1\n",
+            "cdef cppclass Box:\n",
+            "    int value\n",
+            "cdef enum:\n",
+            "    \"\"\"Constants.\n",
+            "    More.\"\"\"\n",
+            "    # Comment inside enum.\n",
+            "\n",
+            "    SHIFTED = (\n",
+            "        1 << 2\n",
+            "    )\n",
+            "cdef int after_enum\n",
+            "cdef enum:\n",
+            "    LAST = 9\n",
+        ));
+        assert_eq!(
+            file.c_declarations,
+            [
+                "Callback", "Flag", "FLAG_A", "FLAG_B", "myint", "SHIFTED", "LAST"
+            ]
+        );
+        let defined_names: Vec<&str> = file
+            .definitions
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect();
+        assert_eq!(defined_names, ["ScopedStatus", "Box", "after_enum"]);
     }
 }

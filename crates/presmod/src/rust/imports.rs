@@ -153,6 +153,8 @@ pub fn collect_rust_imports(items: &[Item], scope: &UseScope<'_>) -> Vec<ImportS
                     binding,
                     location: ImportLocation::ModuleLevel,
                     used_by_interface: false,
+                    cimport: false,
+                    file: crate::imports::ModuleFile::Primary,
                     line,
                 });
             }

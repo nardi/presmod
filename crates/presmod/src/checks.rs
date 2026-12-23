@@ -11,7 +11,7 @@ use std::fmt::{self, Write};
 
 use crate::coverage::CoverageReport;
 use crate::frontend::report_module_placement;
-use crate::imports::{ImportBinding, ImportSummary};
+use crate::imports::{ImportBinding, ImportSummary, ModuleFile};
 use crate::index::{ModuleId, ProjectIndex, TestFileState};
 use crate::language::Language;
 use crate::markdown::write_poster_markdown;
@@ -19,7 +19,7 @@ use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
 use crate::rules::Rule;
 use crate::settings::SettingsError;
-use crate::summaries::AllItems;
+use crate::summaries::{AllItems, CInterface};
 use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files for which `check_project` reports rule violations.
@@ -62,6 +62,9 @@ impl Write for DiscardingWriter {
 pub fn find_violation_path(index: &ProjectIndex, file: ViolationFile) -> &str {
     match file {
         ViolationFile::SourceModule { module } => index.module_file(module),
+        ViolationFile::Companion { module, companion } => {
+            &index.layout.source_modules[module.index()].companions[companion].path
+        }
         ViolationFile::TestFile { test_file } => &index.layout.test_files[test_file].path,
     }
 }
@@ -169,12 +172,27 @@ pub fn check_project<'a>(
         }
     }
     for module in index.module_ids() {
-        let levels = lint.levels_for(index.module_file(module))?;
-        let mut sink = ViolationSink::new(levels, levels);
-        let file = ViolationFile::SourceModule { module };
-        let imports = &index.module(module).summary.imports;
-        report_import_violations(index, module, imports, file, &mut sink);
-        violations.append(&mut sink.violations);
+        let primary_levels = lint.levels_for(index.module_file(module))?;
+        let companions = &index.layout.source_modules[module.index()].companions;
+        let mut companion_levels = Vec::with_capacity(companions.len());
+        for companion in companions {
+            companion_levels.push(lint.levels_for(&companion.path)?);
+        }
+        for import in &index.module(module).summary.imports {
+            let (file, levels) = match import.file {
+                ModuleFile::Primary => (ViolationFile::SourceModule { module }, primary_levels),
+                ModuleFile::Companion(companion) => {
+                    let companion = usize::from(companion);
+                    (
+                        ViolationFile::Companion { module, companion },
+                        companion_levels[companion],
+                    )
+                }
+            };
+            let mut sink = ViolationSink::new(levels, levels);
+            report_single_import_violation(index, module, import, file, &mut sink);
+            violations.append(&mut sink.violations);
+        }
     }
     for test_file in 0..index.layout.test_files.len() {
         // A test file is checked as if it were its source module.
@@ -184,8 +202,9 @@ pub fn check_project<'a>(
         let levels = lint.levels_for(&index.layout.test_files[test_file].path)?;
         let mut sink = ViolationSink::new(levels, levels);
         let file = ViolationFile::TestFile { test_file };
-        let imports = &index.test_summaries[test_file].imports;
-        report_import_violations(index, module, imports, file, &mut sink);
+        for import in &index.test_summaries[test_file].imports {
+            report_single_import_violation(index, module, import, file, &mut sink);
+        }
         violations.append(&mut sink.violations);
     }
     violations.retain(|violation| {
@@ -212,36 +231,44 @@ fn is_package_or_ancestor(ancestor: &str, package: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// Reports `PMS001` and `PMS002` for the imports in the file of `module`, or in a test file
+/// Reports `PMS001` and `PMS002` for one import in a file of `module`, or in a test file
 /// for which `module` is the source module.
 ///
 /// Only imports of modules in the project count.
-fn report_import_violations<'a>(
+fn report_single_import_violation<'a>(
     index: &ProjectIndex,
     module: ModuleId,
-    imports: &[ImportSummary],
+    import: &ImportSummary,
     file: ViolationFile,
     sink: &mut ViolationSink<'a>,
 ) {
     let own_package = index.containing_package(module);
-    for import in imports {
-        let location = ViolationLocation::Line(import.line);
-        let target = match &import.binding {
-            ImportBinding::Module { module, .. } | ImportBinding::Star { module } => {
-                index.find_module(module)
-            }
-            ImportBinding::Name {
-                module: imported_module,
-                name,
-                ..
-            } => {
-                let submodule = index.find_module(&format!("{imported_module}.{name}"));
-                let parent = index.find_module(imported_module);
-                if let (None, Some(parent)) = (submodule, parent)
-                    && let AllItems::Declared(_) = &index.module(parent).summary.all_items
-                    && !index.module(parent).summary.has_macro_items
-                    && !index.module(parent).summary.all_items.contains(name)
-                {
+    let location = ViolationLocation::Line(import.line);
+    let target = match &import.binding {
+        ImportBinding::Module { module, .. } | ImportBinding::Star { module } => {
+            index.find_module(module)
+        }
+        ImportBinding::Name {
+            module: imported_module,
+            name,
+            ..
+        } => {
+            let submodule = index.find_module(&format!("{imported_module}.{name}"));
+            let parent = index.find_module(imported_module);
+            if let (None, Some(parent)) = (submodule, parent) {
+                let parent_summary = &index.module(parent).summary;
+                let is_hidden = if import.cimport {
+                    match &parent_summary.c_interface {
+                        CInterface::Empty => true,
+                        CInterface::Unchecked => false,
+                        CInterface::Declared(names) => !names.iter().any(|entry| entry == name),
+                    }
+                } else {
+                    matches!(&parent_summary.all_items, AllItems::Declared(_))
+                        && !parent_summary.has_macro_items
+                        && !parent_summary.all_items.contains(name)
+                };
+                if is_hidden {
                     sink.report(
                         Rule::HiddenItemImport,
                         file,
@@ -251,24 +278,24 @@ fn report_import_violations<'a>(
                         )),
                     );
                 }
-                submodule.or(parent)
             }
-        };
-        let Some(target) = target else {
-            continue;
-        };
-        let target_path = index.module_path(target);
-        // The top-level package has no parent, and every module may import it.
-        if let Some((target_parent, _)) = target_path.rsplit_once('.')
-            && !is_package_or_ancestor(target_parent, own_package)
-        {
-            sink.report(
-                Rule::DownwardImport,
-                file,
-                location,
-                Some(Cow::Owned(index.format_module_path(target_path))),
-            );
+            submodule.or(parent)
         }
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let target_path = index.module_path(target);
+    // The top-level package has no parent, and every module may import it.
+    if let Some((target_parent, _)) = target_path.rsplit_once('.')
+        && !is_package_or_ancestor(target_parent, own_package)
+    {
+        sink.report(
+            Rule::DownwardImport,
+            file,
+            location,
+            Some(Cow::Owned(index.format_module_path(target_path))),
+        );
     }
 }
 
@@ -292,6 +319,39 @@ pub fn write_item_list<'n, W: Write>(
         is_first = false;
     }
     Ok(())
+}
+
+/// Returns whether a `PMS002` violation comes from a `cimport` or `cython.cimports`
+/// statement on the violation line.
+fn is_cimport_violation(
+    index: &ProjectIndex,
+    violation: &RuleViolation<'_>,
+    subject: &str,
+) -> bool {
+    let (imports, expected_file) = match violation.file {
+        ViolationFile::SourceModule { module } => {
+            (&index.module(module).summary.imports, ModuleFile::Primary)
+        }
+        ViolationFile::Companion { module, companion } => (
+            &index.module(module).summary.imports,
+            ModuleFile::Companion(companion as u16),
+        ),
+        ViolationFile::TestFile { test_file } => (
+            &index.test_summaries[test_file].imports,
+            ModuleFile::Primary,
+        ),
+    };
+    let line = violation.location.line();
+    imports.iter().any(|import| {
+        import.cimport
+            && import.line == line
+            && import.file == expected_file
+            && matches!(
+                &import.binding,
+                ImportBinding::Name { module, name, .. }
+                    if index.format_module_path(&format!("{module}.{name}")) == subject
+            )
+    })
 }
 
 /// Writes the message for a rule violation, as one or two sentences.
@@ -400,7 +460,11 @@ pub fn write_violation_message<W: Write>(
             let (module, name) = subject
                 .rsplit_once(language.path_separator())
                 .unwrap_or(("", subject));
-            let interface = language.interface_term();
+            let interface = if is_cimport_violation(index, violation, subject) {
+                "C interface"
+            } else {
+                language.interface_term()
+            };
             write!(output, "`{name}` is not in the {interface} of `{module}`.")
         }
         Rule::InlineModule => write!(
@@ -828,6 +892,127 @@ mod tests {
                 [
                     hidden("src/pkg/sub/use.pyx", "pkg.sub.inner.hidden"),
                     hidden("src/pkg/sub/use.pyx", "pkg.sub.inner.missing"),
+                ]
+            );
+        }
+
+        /// `PMS002` checks `cimport` and `cython.cimports` against the `.pxd` C interface,
+        /// checks Python `import` against `__all__`, and reports companion violations at the
+        /// companion path.
+        #[test]
+        fn cimports_are_checked_against_the_pxd_c_interface() {
+            let files: &[(&str, &str)] = &[
+                ("pyproject.toml", "[project]\nname = \"pkg\"\n"),
+                ("src/pkg/__init__.py", "\"\"\"Doc.\"\"\"\n\n__all__ = []\n"),
+                (
+                    "src/pkg/__init__.pxd",
+                    concat!(
+                        "from pkg._clock cimport Clock, read_clock, tick_t, CLOCK_RATE, hw_clock\n",
+                        "from pkg._clock cimport clock_name\n",
+                        "from pkg cimport sub\n",
+                    ),
+                ),
+                (
+                    "src/pkg/_clock.py",
+                    concat!(
+                        "\"\"\"Doc.\"\"\"\n",
+                        "import cython\n",
+                        "__all__ = [\"clock_name\"]\n",
+                        "\n\ndef clock_name():\n    \"\"\"Doc.\"\"\"\n",
+                    ),
+                ),
+                (
+                    "src/pkg/_clock.pxd",
+                    concat!(
+                        "cdef struct Clock:\n",
+                        "    double seconds\n",
+                        "cdef double read_clock(Clock* clock)\n",
+                        "ctypedef int tick_t\n",
+                        "cdef enum:\n",
+                        "    CLOCK_RATE = 1\n",
+                        "cdef extern from \"clock.h\":\n",
+                        "    double hw_clock()\n",
+                    ),
+                ),
+                (
+                    "src/pkg/sub/__init__.py",
+                    "\"\"\"Doc.\"\"\"\n\n__all__ = []\n",
+                ),
+                (
+                    "src/pkg/limited.pxd",
+                    "\"\"\"Doc.\"\"\"\n__all__ = [\"shown\"]\ncdef int shown\ncdef int hidden\n",
+                ),
+                (
+                    "src/pkg/dynamic.pxd",
+                    "\"\"\"Doc.\"\"\"\n__all__ = sorted([\"a\"])\ncdef int a\n",
+                ),
+                (
+                    "src/pkg/star.pxd",
+                    "\"\"\"Doc.\"\"\"\nfrom pkg._clock cimport *\n",
+                ),
+                (
+                    "src/pkg/pure.py",
+                    concat!(
+                        "\"\"\"Doc.\"\"\"\n",
+                        "from cython.cimports.pkg._clock import read_clock, clock_name\n",
+                        "from pkg._clock import Clock, clock_name\n",
+                        "__all__ = []\n",
+                    ),
+                ),
+                (
+                    "src/pkg/consumer.pyx",
+                    concat!(
+                        "\"\"\"Doc.\"\"\"\n",
+                        "from pkg.limited cimport shown, hidden\n",
+                        "from pkg.dynamic cimport anything\n",
+                        "from pkg.star cimport anything_else\n",
+                        "__all__ = []\n",
+                    ),
+                ),
+                (
+                    "src/pkg/test_pure.py",
+                    "\"\"\"Doc.\"\"\"\nfrom cython.cimports.pkg._clock import clock_name\n",
+                ),
+            ];
+            let project = load_memory_project(files);
+            let modules: Vec<ModuleId> = project.index.module_ids().collect();
+            let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
+            let rendered: Vec<(String, String)> = violations
+                .iter()
+                .filter(|violation| violation.rule == Rule::HiddenItemImport)
+                .map(|violation| {
+                    let mut message = String::new();
+                    crate::checks::write_violation_message(&mut message, &project.index, violation)
+                        .unwrap();
+                    (
+                        find_violation_path(&project.index, violation.file).to_owned(),
+                        message,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rendered,
+                [
+                    (
+                        "src/pkg/__init__.pxd".to_owned(),
+                        "`clock_name` is not in the C interface of `pkg._clock`.".to_owned(),
+                    ),
+                    (
+                        "src/pkg/consumer.pyx".to_owned(),
+                        "`hidden` is not in the C interface of `pkg.limited`.".to_owned(),
+                    ),
+                    (
+                        "src/pkg/pure.py".to_owned(),
+                        "`clock_name` is not in the C interface of `pkg._clock`.".to_owned(),
+                    ),
+                    (
+                        "src/pkg/pure.py".to_owned(),
+                        "`Clock` is not in the `__all__` of `pkg._clock`.".to_owned(),
+                    ),
+                    (
+                        "src/pkg/test_pure.py".to_owned(),
+                        "`clock_name` is not in the C interface of `pkg._clock`.".to_owned(),
+                    ),
                 ]
             );
         }

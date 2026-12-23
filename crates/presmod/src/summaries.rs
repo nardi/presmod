@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::imports::ImportSummary;
+use crate::imports::{ImportSummary, ModuleFile};
 
 /// A name in `__all__`, with the line on which it is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +75,18 @@ pub struct ExternItem {
     pub header: Option<String>,
 }
 
+/// The Cython C interface that a `.pxd` file declares for a module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CInterface {
+    /// The module has no `.pxd` file, so it exports no C items.
+    Empty,
+    /// The `.pxd` file has a non-literal `__all__` or a star `cimport`, so `PMS002`
+    /// skips `cimport` checks against the module.
+    Unchecked,
+    /// The item names in the C interface, in declaration order.
+    Declared(Vec<String>),
+}
+
 /// The facts about one file that the index and the other posters need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
@@ -87,8 +99,9 @@ pub struct FileSummary {
     /// The names that the imports bind.
     pub imports: Vec<ImportSummary>,
     /// The items that `cdef extern` statements declare in a Cython file.
-    #[serde(default)]
     pub extern_items: Vec<ExternItem>,
+    /// The Cython C interface from the `.pxd` file for the module.
+    pub c_interface: CInterface,
     /// For a test file, the anchors for the test classes and test functions.
     pub tests: Vec<String>,
     /// Whether a Rust file has a macro at module level. A macro can define items that
@@ -103,14 +116,19 @@ pub struct FileSummary {
 /// The definitions, imports and extern items of the companion extend the module, and the
 /// docstring and the `__all__` names of the companion fill the gaps of the module file. A
 /// `.pxd` companion declares the exported API of a Cython module, so its declarations
-/// satisfy `PMI001` when the module file has no `__all__`.
+/// satisfy `PMI001` when the module file has no `__all__`, and its `c_interface` becomes
+/// the C interface of the module.
 pub fn merge_companion_summary(
     module: &mut FileSummary,
     companion_path: &str,
+    companion_index: usize,
     companion: FileSummary,
 ) {
     if module.docstring_summary.is_none() {
         module.docstring_summary = companion.docstring_summary;
+    }
+    if companion_path.ends_with(".pxd") {
+        module.c_interface = companion.c_interface;
     }
     match (&module.all_items, &companion.all_items) {
         (AllItems::Undeclared, AllItems::Declared(_)) => {
@@ -139,7 +157,11 @@ pub fn merge_companion_summary(
             module.definitions.push(definition);
         }
     }
-    module.imports.extend(companion.imports);
+    let file = ModuleFile::Companion(u16::try_from(companion_index).unwrap_or(u16::MAX));
+    for mut import in companion.imports {
+        import.file = file;
+        module.imports.push(import);
+    }
     module.extern_items.extend(companion.extern_items);
 }
 
@@ -161,13 +183,14 @@ pub enum FileRole<'p> {
 mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
-        AllItem, AllItems, DefinitionKindName, DefinitionSummary, ExternItem, FileRole,
+        AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternItem, FileRole,
         FileSummary, merge_companion_summary,
     };
+    use crate::imports::{ImportBinding, ImportLocation, ImportSummary, ModuleFile};
     use crate::language::Language;
 
     /// A companion summary fills the docstring, the `__all__` items, the definitions, the
-    /// imports and the extern items of a module that does not declare them itself.
+    /// imports, the extern items and the C interface for a module that does not declare them.
     #[test]
     fn a_companion_summary_fills_the_gaps_of_the_module() {
         let mut module = FileSummary {
@@ -181,6 +204,7 @@ mod tests {
             }],
             imports: Vec::new(),
             extern_items: Vec::new(),
+            c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
         };
@@ -201,21 +225,39 @@ mod tests {
                     line: 2,
                 },
             ],
-            imports: Vec::new(),
+            imports: vec![ImportSummary {
+                binding: ImportBinding::Name {
+                    module: "demo._clock".to_owned(),
+                    name: "read_clock".to_owned(),
+                    bound_name: "read_clock".to_owned(),
+                },
+                location: ImportLocation::ModuleLevel,
+                used_by_interface: false,
+                cimport: true,
+                file: ModuleFile::Primary,
+                line: 1,
+            }],
             extern_items: vec![ExternItem {
                 name: "read_clock".to_owned(),
                 header: Some("clock.h".to_owned()),
             }],
+            c_interface: CInterface::Declared(vec![
+                "run".to_owned(),
+                "Native".to_owned(),
+                "read_clock".to_owned(),
+            ]),
             tests: Vec::new(),
             has_macro_items: false,
         };
-        merge_companion_summary(&mut module, "src/demo/_native.pxd", companion);
+        merge_companion_summary(&mut module, "src/demo/_native.pxd", 0, companion);
         assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
         assert!(module.all_items.contains("Native"));
         assert!(module.all_items.contains("run"));
         assert!(!module.all_items.contains("read_clock"));
         assert_eq!(module.definitions.len(), 2);
         assert_eq!(module.definitions[0].summary.as_deref(), Some("Runs."));
+        assert_eq!(module.imports.len(), 1);
+        assert_eq!(module.imports[0].file, ModuleFile::Companion(0));
         assert_eq!(
             module.extern_items,
             [ExternItem {
@@ -223,9 +265,18 @@ mod tests {
                 header: Some("clock.h".to_owned()),
             }]
         );
+        assert_eq!(
+            module.c_interface,
+            CInterface::Declared(vec![
+                "run".to_owned(),
+                "Native".to_owned(),
+                "read_clock".to_owned(),
+            ])
+        );
     }
 
-    /// A companion with a declared `__all__` gives its names to a module without one.
+    /// A companion with a declared `__all__` gives its names to a module without one, and a
+    /// `.pyi` companion does not set the C interface.
     #[test]
     fn a_declared_companion_all_becomes_the_module_all() {
         let mut module = FileSummary {
@@ -234,6 +285,7 @@ mod tests {
             definitions: Vec::new(),
             imports: Vec::new(),
             extern_items: Vec::new(),
+            c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
         };
@@ -246,11 +298,13 @@ mod tests {
             definitions: Vec::new(),
             imports: Vec::new(),
             extern_items: Vec::new(),
+            c_interface: CInterface::Declared(vec!["ignored".to_owned()]),
             tests: Vec::new(),
             has_macro_items: false,
         };
-        merge_companion_summary(&mut module, "src/demo/_native.pyi", companion);
+        merge_companion_summary(&mut module, "src/demo/_native.pyi", 0, companion);
         assert!(module.all_items.contains("run"));
+        assert_eq!(module.c_interface, CInterface::Empty);
     }
 
     /// `AllItems::names` is empty unless `__all__` is a literal, and `contains` reads it.

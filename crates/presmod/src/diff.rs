@@ -911,7 +911,9 @@ fn create_violation_key(
 ) -> ViolationKey {
     // A test file without a source module is the error value.
     let module = match violation.file {
-        ViolationFile::SourceModule { module } => Ok(module),
+        ViolationFile::SourceModule { module } | ViolationFile::Companion { module, .. } => {
+            Ok(module)
+        }
         ViolationFile::TestFile { test_file } => {
             index.test_file_modules(test_file).next().ok_or(test_file)
         }
