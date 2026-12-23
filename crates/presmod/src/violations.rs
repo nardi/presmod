@@ -15,6 +15,9 @@ use crate::settings::RuleLevels;
 pub enum ViolationFile {
     /// A source module.
     SourceModule { module: ModuleId },
+    /// A companion file of a source module, by its position in
+    /// `SourceModuleFile::companions`.
+    Companion { module: ModuleId, companion: usize },
     /// A test file, by its index in the project layout.
     TestFile { test_file: usize },
 }
@@ -76,7 +79,9 @@ impl<'a> ViolationSink<'a> {
     /// Returns the rule level for a rule in a file.
     pub fn level(&self, rule: Rule, file: ViolationFile) -> RuleLevel {
         match file {
-            ViolationFile::SourceModule { .. } => self.module_levels.level(rule),
+            ViolationFile::SourceModule { .. } | ViolationFile::Companion { .. } => {
+                self.module_levels.level(rule)
+            }
             ViolationFile::TestFile { .. } => self.test_levels.level(rule),
         }
     }
@@ -131,15 +136,33 @@ mod tests {
             module: to_module_id(0),
         };
         sink.report(Rule::MissingTestDocs, module, ViolationLocation::File, None);
-        assert_eq!(sink.violations.len(), 1);
-        // The stored `RuleViolation` has the severity from the rule level of the file.
-        let expected = RuleViolation {
-            rule: Rule::MissingTestDocs,
-            severity: Severity::Warning,
-            file: module,
-            location: ViolationLocation::File,
-            subject: None,
+        let companion = ViolationFile::Companion {
+            module: to_module_id(0),
+            companion: 0,
         };
-        assert_eq!(sink.violations, vec![expected]);
+        sink.report(
+            Rule::HiddenItemImport,
+            companion,
+            ViolationLocation::Line(1),
+            None,
+        );
+        // The stored `RuleViolation` has the severity from the rule level of the file.
+        let expected = vec![
+            RuleViolation {
+                rule: Rule::MissingTestDocs,
+                severity: Severity::Warning,
+                file: module,
+                location: ViolationLocation::File,
+                subject: None,
+            },
+            RuleViolation {
+                rule: Rule::HiddenItemImport,
+                severity: Severity::Warning,
+                file: companion,
+                location: ViolationLocation::Line(1),
+                subject: None,
+            },
+        ];
+        assert_eq!(sink.violations, expected);
     }
 }

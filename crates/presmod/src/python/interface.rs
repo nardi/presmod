@@ -671,9 +671,15 @@ pub fn create_python_interface_section<'a>(
         AllItems::Declared(names) => names,
     };
     let mut definitions = collect_definitions(source.statements());
-    definitions.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
+    definitions.retain(|definition| {
+        !source.is_in_cython_extern(definition.name_start())
+            && !source.is_in_cython_declaration(definition.name_start())
+    });
     let mut all_definitions = collect_all_definitions(source.statements());
-    all_definitions.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
+    all_definitions.retain(|definition| {
+        !source.is_in_cython_extern(definition.name_start())
+            && !source.is_in_cython_declaration(definition.name_start())
+    });
     let entries = names
         .iter()
         .map(|entry| {

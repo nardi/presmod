@@ -45,14 +45,15 @@ pub(crate) fn resolve_relative_module(
     path
 }
 
-/// Returns the module that an import statement names in Cython pure Python mode.
+/// Returns the module that an import statement names in Cython pure Python mode, and
+/// whether the statement is a `cython.cimports` import.
 ///
-/// In this mode, `from cython.cimports.pkg.mod import name` is a `cimport` of `pkg.mod`.
-/// Any other module path is returned unchanged.
-fn resolve_cython_cimports(module: String) -> String {
+/// In this mode, `from cython.cimports.pkg.mod import name` is a `cimport` from
+/// `pkg.mod`. Any other module path is returned unchanged with `false`.
+fn resolve_cython_cimports(module: String) -> (String, bool) {
     match module.strip_prefix("cython.cimports.") {
-        Some(imported) => imported.to_owned(),
-        None => module,
+        Some(imported) => (imported.to_owned(), true),
+        None => (module, false),
     }
 }
 
@@ -97,11 +98,13 @@ fn collect_body_imports(
             continue;
         }
         let line = source.line_number(statement.range().start());
-        let mut push = |binding| {
+        let mut push = |binding, cimport| {
             imports.push(ImportSummary {
                 binding,
                 location,
                 used_by_interface: false,
+                cimport,
+                file: crate::imports::ModuleFile::Primary,
                 line,
             });
         };
@@ -109,7 +112,7 @@ fn collect_body_imports(
             Stmt::Import(import) => {
                 for alias in &import.names {
                     let written = alias.name.as_str();
-                    let module = resolve_cython_cimports(written.to_owned());
+                    let (module, cimport) = resolve_cython_cimports(written.to_owned());
                     let (bound_name, bound_module) = match &alias.asname {
                         Some(asname) => (asname.as_str().to_owned(), module.clone()),
                         None => {
@@ -117,15 +120,18 @@ fn collect_body_imports(
                             (first.clone(), first)
                         }
                     };
-                    push(ImportBinding::Module {
-                        module,
-                        bound_name,
-                        bound_module,
-                    });
+                    push(
+                        ImportBinding::Module {
+                            module,
+                            bound_name,
+                            bound_module,
+                        },
+                        cimport,
+                    );
                 }
             }
             Stmt::ImportFrom(import) => {
-                let module = resolve_cython_cimports(resolve_relative_module(
+                let (module, cimport) = resolve_cython_cimports(resolve_relative_module(
                     base,
                     import.level,
                     import.module.as_ref().map(|module| module.as_str()),
@@ -133,17 +139,23 @@ fn collect_body_imports(
                 for alias in &import.names {
                     let name = alias.name.as_str();
                     if name == "*" {
-                        push(ImportBinding::Star {
-                            module: module.clone(),
-                        });
+                        push(
+                            ImportBinding::Star {
+                                module: module.clone(),
+                            },
+                            cimport,
+                        );
                         continue;
                     }
                     let bound_name = alias.asname.as_ref().map_or(name, |asname| asname.as_str());
-                    push(ImportBinding::Name {
-                        module: module.clone(),
-                        name: name.to_owned(),
-                        bound_name: bound_name.to_owned(),
-                    });
+                    push(
+                        ImportBinding::Name {
+                            module: module.clone(),
+                            name: name.to_owned(),
+                            bound_name: bound_name.to_owned(),
+                        },
+                        cimport,
+                    );
                 }
             }
             Stmt::FunctionDef(function) => {
@@ -256,13 +268,16 @@ mod tests {
         );
     }
 
-    /// A `cython.cimports` import in pure Python mode names the module that it imports.
+    /// A `cython.cimports` import in pure Python mode names the module that it imports and
+    /// marks the import as a `cimport`.
     #[test]
     fn cython_cimports_name_the_imported_module() {
         let found = imports(
-            "from cython.cimports.pkg.mod import f\nimport cython.cimports.pkg.mod as m\nimport cython.cimports.pkg.mod\nimport cython\nfrom cython import int\n",
+            "from cython.cimports.pkg.mod import f\nfrom cython.cimports.pkg.mod import *\nimport cython.cimports.pkg.mod as m\nimport cython.cimports.pkg.mod\nimport cython\nfrom cython import int\n",
             RelativeImportBase::TestFile,
         );
+        let cimport_flags: Vec<bool> = found.iter().map(|import| import.cimport).collect();
+        assert_eq!(cimport_flags, [true, true, true, true, false, false]);
         let bindings: Vec<ImportBinding> = found.into_iter().map(|import| import.binding).collect();
         assert_eq!(
             bindings,
@@ -271,6 +286,9 @@ mod tests {
                     module: "pkg.mod".to_owned(),
                     name: "f".to_owned(),
                     bound_name: "f".to_owned()
+                },
+                ImportBinding::Star {
+                    module: "pkg.mod".to_owned(),
                 },
                 ImportBinding::Module {
                     module: "pkg.mod".to_owned(),

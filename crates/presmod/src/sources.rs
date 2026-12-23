@@ -118,6 +118,18 @@ impl SourceFile {
         })
     }
 
+    /// Returns whether `offset` is inside a top-level Cython `ctypedef`, `cdef` or
+    /// `cpdef` declaration other than `cdef class`.
+    pub fn is_in_cython_declaration(&self, offset: TextSize) -> bool {
+        let position = offset.to_u32();
+        self.cython.as_ref().is_some_and(|cython| {
+            cython
+                .declaration_ranges
+                .iter()
+                .any(|&(start, end)| position >= start && position <= end)
+        })
+    }
+
     /// Returns the byte offset of a position that `proc_macro2` reports.
     ///
     /// The line is counted from 1. The column counts characters from 0.
@@ -287,18 +299,19 @@ mod tests {
         assert_eq!(cython.definitions.len(), 1);
         assert_eq!(cython.definitions[0].name, "run");
         assert_eq!(cython.definitions[0].docstring.as_deref(), Some("Runs."));
-        let pxd = SourceFile::parse(
-            Language::Python,
-            "a.pxd".to_owned(),
-            "cdef extern from \"clock.h\":\n    double read_clock()\ncdef class Native:\n    pass\n"
-                .to_owned(),
-        );
+        let pxd_text = "cdef extern from \"clock.h\":\n    double read_clock()\ncdef class Native:\n    pass\ncdef enum:\n    RATE = 1\n";
+        let pxd = SourceFile::parse(Language::Python, "a.pxd".to_owned(), pxd_text.to_owned());
         assert!(pxd.cython.is_some());
         assert!(pxd.is_in_cython_extern(TextSize::new(32)));
         assert!(!pxd.is_in_cython_extern(TextSize::new(60)));
+        assert!(pxd.is_in_cython_declaration(TextSize::new(pxd_text.find("RATE").unwrap() as u32)));
+        assert!(
+            !pxd.is_in_cython_declaration(TextSize::new(pxd_text.find("Native").unwrap() as u32))
+        );
         let plain = SourceFile::parse(Language::Python, "a.py".to_owned(), "x = 1\n".to_owned());
         assert!(plain.cython.is_none());
         assert!(!plain.is_in_cython_extern(TextSize::new(0)));
+        assert!(!plain.is_in_cython_declaration(TextSize::new(0)));
     }
 
     /// The last line ends at the end of the text when the text has no final newline.

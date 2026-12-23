@@ -142,10 +142,15 @@ impl Project {
             let (mut summary, file) =
                 summarize_project_file(&module.file, role, None, reader, cache, &mut sources)?;
             let mut companions = Vec::with_capacity(module.companions.len());
-            for companion in &module.companions {
+            for (companion_index, companion) in module.companions.iter().enumerate() {
                 let (companion_summary, companion_file) =
                     summarize_project_file(companion, role, None, reader, cache, &mut sources)?;
-                merge_companion_summary(&mut summary, &companion.path, companion_summary);
+                merge_companion_summary(
+                    &mut summary,
+                    &companion.path,
+                    companion_index,
+                    companion_summary,
+                );
                 if let Some(companion_file) = companion_file {
                     companions.push(companion_file);
                 }

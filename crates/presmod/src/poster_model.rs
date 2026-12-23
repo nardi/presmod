@@ -581,6 +581,8 @@ mod tests {
             line: 1,
             location: ImportLocation::ModuleLevel,
             used_by_interface: false,
+            cimport: false,
+            file: crate::imports::ModuleFile::Primary,
         }
     }
 
