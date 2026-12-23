@@ -363,7 +363,8 @@ define_rules! {
         profiles: {
             Python: {
                 details: "An item in `__all__` that the module does not define or import also causes an \
-                          error in `from module import *`.",
+                          error in `from module import *`. In a Cython file, a declaration in a `cdef extern` \
+                          block also resolves the name.",
                 fix: "Remove the item from `__all__`, or define or import it in the module. Check the \
                       spelling of the name.",
             },
@@ -580,9 +581,13 @@ define_rules! {
                 details: "Only `from m import n` is checked, and a star import does not violate the \
                           rule. A module without a literal `__all__` is skipped, because `PMI001` or \
                           `PMI002` reports it. A test file also violates the rule when it imports an item from its own source module that is not in `__all__`, because a demonstration \
-                          shows the interface.",
+                          shows the interface. A `from m cimport n` statement or `from cython.cimports.m import n` \
+                          import is checked against the C interface in the `.pxd` file for `m`. The C interface \
+                          contains the names that the `.pxd` file declares or cimports, or only the names in its \
+                          `__all__` when present.",
                 fix: "Import an item that is in `__all__`, or add the item to the `__all__` of the module \
-                      that defines it.",
+                      that defines it. For a `cimport`, declare or cimport the item in the `.pxd` file \
+                      for the target module.",
             },
             Rust: {
                 details: "An import from a module that contains a macro item is skipped, because \
