@@ -1235,9 +1235,12 @@ mod tests {
             "        int nested_call()\n",
             "cdef extern from <math.h>:\n",
             "    double cos(double x)\n",
+            "cdef extern from 'single.h':\n",
+            "    int single_header()\n",
             "cdef extern:\n",
             "    int bare_extern\n",
             "cdef extern int single_extern\n",
+            "cdef extern int unclosed_fn(\n",
             "cdef extern from \"empty.h\": pass\n",
             "cdef extern from \"unclosed:\n",
             "    int after_unclosed()\n",
@@ -1276,8 +1279,10 @@ mod tests {
                 ("InlineHandle", None),
                 ("nested_call", None),
                 ("cos", Some("math.h")),
+                ("single_header", Some("single.h")),
                 ("bare_extern", None),
                 ("single_extern", None),
+                ("unclosed_fn", None),
                 ("after_unclosed", None),
             ]
         );
