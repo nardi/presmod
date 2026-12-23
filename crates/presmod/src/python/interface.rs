@@ -17,7 +17,7 @@ use crate::docstrings::{Docstring, read_body_docstring, read_docstring, string_s
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::poster_model::{
     CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
-    Signature, SignatureParameter, find_external_import,
+    Signature, SignatureParameter, find_extern_item, find_external_import,
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
@@ -670,8 +670,10 @@ pub fn create_python_interface_section<'a>(
         }
         AllItems::Declared(names) => names,
     };
-    let definitions = collect_definitions(source.statements());
-    let all_definitions = collect_all_definitions(source.statements());
+    let mut definitions = collect_definitions(source.statements());
+    definitions.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
+    let mut all_definitions = collect_all_definitions(source.statements());
+    all_definitions.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
     let entries = names
         .iter()
         .map(|entry| {
@@ -724,6 +726,7 @@ pub fn create_python_interface_section<'a>(
                                 EntryOrigin::ModuleReexport { module: submodule }
                             }
                             _ => find_external_import(&summary.imports, name)
+                                .or_else(|| find_extern_item(&summary.extern_items, name))
                                 .unwrap_or(EntryOrigin::Unresolved),
                         }
                     }
@@ -970,5 +973,54 @@ mod tests {
             .map(|violation| (violation.rule, violation.subject.as_deref()))
             .collect();
         assert_eq!(reported, [(Rule::UnresolvedInterfaceItem, Some("missing"))]);
+    }
+
+    /// Items in a `cdef extern` block count as re-exported items: they resolve in
+    /// `__all__`, need no test module or docstring, and can be cimported by other modules.
+    #[test]
+    fn extern_items_count_as_re_exported_items() {
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_clock.pxd",
+                concat!(
+                    "\"\"\"The C declarations of `clock.h`.\"\"\"\n\n",
+                    "__all__ = [\"read_clock\", \"CLOCK_RATE\", \"ExtClock\", \"inline_tick\"]\n\n\n",
+                    "cdef extern from \"clock.h\" nogil:\n",
+                    "    double read_clock()\n\n",
+                    "    enum:\n",
+                    "        CLOCK_RATE = 100\n\n",
+                    "    cdef class ExtClock:\n",
+                    "        pass\n\n",
+                    "cdef extern from *:\n",
+                    "    int inline_tick()\n",
+                ),
+            ),
+            (
+                "src/cydemo/reexport.pxd",
+                "\"\"\"Re-exports `read_clock`.\"\"\"\n\nfrom cydemo._clock cimport read_clock\n\n__all__ = [\"read_clock\"]\n",
+            ),
+        ];
+        let (clock_markdown, clock_violations) = render_markdown_poster(&files, "cydemo._clock");
+        assert_eq!(clock_violations, []);
+        assert!(
+            clock_markdown.contains("### `read_clock` {#read_clock}\n\nHeader: `clock.h`\n"),
+            "{clock_markdown}"
+        );
+        assert!(
+            clock_markdown.contains("### `inline_tick` {#inline_tick}\n"),
+            "{clock_markdown}"
+        );
+        let (reexport_markdown, reexport_violations) =
+            render_markdown_poster(&files, "cydemo.reexport");
+        assert_eq!(reexport_violations, []);
+        assert!(
+            reexport_markdown.contains("Import path: `cydemo._clock.read_clock`"),
+            "{reexport_markdown}"
+        );
     }
 }

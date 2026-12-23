@@ -267,6 +267,13 @@ fn create_entry_content(
             };
             DeclarationKind::Import
         }
+        EntryOrigin::Extern { header } => {
+            let _ = match header {
+                Some(header) => writeln!(declaration, "cdef extern from \"{header}\""),
+                None => writeln!(declaration, "cdef extern from *"),
+            };
+            DeclarationKind::Import
+        }
         EntryOrigin::Unresolved => DeclarationKind::Declaration,
     };
     EntryContent {
@@ -1511,5 +1518,38 @@ mod tests {
             removed: Vec::new(),
         });
         assert!(diff.has_poster_change(index, index));
+    }
+
+    /// `create_poster_content` records `cdef extern` entries as imports, with the header
+    /// name or `*`.
+    #[test]
+    fn poster_content_records_extern_entries_as_imports() {
+        let project = load_memory_project(&[
+            ("pyproject.toml", "[project]\nname = \"cydemo\"\n"),
+            (
+                "src/cydemo/__init__.py",
+                "\"\"\"Demo.\"\"\"\n\n__all__ = []\n",
+            ),
+            (
+                "src/cydemo/_clock.pxd",
+                concat!(
+                    "\"\"\"Clock declarations.\"\"\"\n\n",
+                    "__all__ = [\"read_clock\", \"inline_tick\"]\n\n",
+                    "cdef extern from \"clock.h\":\n",
+                    "    double read_clock()\n\n",
+                    "cdef extern from *:\n",
+                    "    int inline_tick()\n",
+                ),
+            ),
+        ]);
+        let module = project.index.find_module("cydemo._clock").unwrap();
+        let content = create_poster_content(&project, module);
+        assert_eq!(content.entries.len(), 2);
+        assert_eq!(content.entries[0].kind, DeclarationKind::Import);
+        assert_eq!(
+            content.entries[0].declaration,
+            "cdef extern from \"clock.h\"\n"
+        );
+        assert_eq!(content.entries[1].declaration, "cdef extern from *\n");
     }
 }

@@ -32,7 +32,8 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     let docstring_summary =
         read_body_docstring(source, statements).map(|docstring| create_summary(&docstring));
     let all_items = read_all_items(source);
-    let definition_nodes = collect_definitions(statements);
+    let mut definition_nodes = collect_definitions(statements);
+    definition_nodes.retain(|definition| !source.is_in_cython_extern(definition.name_start()));
     let mut definitions: Vec<DefinitionSummary> = definition_nodes
         .iter()
         .map(|definition| DefinitionSummary {
@@ -55,6 +56,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         }
     };
     let mut imports = collect_imports(source, base);
+    let mut extern_items = Vec::new();
     if let Some(cython) = &source.cython {
         // The recovered Python parse reads `from m cimport a, b` as `from m import
         // cimport, a, b`, so each import on the line of a `cimport` statement is removed
@@ -63,6 +65,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         imports.retain(|import| !cimport_lines.contains(&import.line));
         imports.extend(cython_imports(cython, base));
         imports.sort_by_key(|import| import.line);
+        extern_items = cython.extern_items.clone();
         for definition in &cython.definitions {
             if !definitions
                 .iter()
@@ -115,6 +118,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         all_items,
         definitions,
         imports,
+        extern_items,
         tests,
         has_macro_items: false,
     }

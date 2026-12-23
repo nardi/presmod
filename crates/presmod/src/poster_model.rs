@@ -15,6 +15,7 @@ use crate::index::{ContentsEntry, ModuleId};
 use crate::rules::{Rule, RuleLevel};
 use crate::settings::RuleLevels;
 use crate::sources::SourceFile;
+use crate::summaries::ExternItem;
 use crate::titles::Title;
 
 /// Source text with the indentation that the renderer removes from each line.
@@ -146,6 +147,9 @@ pub enum EntryOrigin<'a> {
         module: &'a str,
         name: Option<&'a str>,
     },
+    /// The module declares the item in a Cython `cdef extern` block. `header` is the
+    /// header name in `cdef extern from`, or `None` when the statement names no header.
+    Extern { header: Option<&'a str> },
     /// The module does not define or import the item.
     Unresolved,
 }
@@ -427,6 +431,17 @@ pub fn find_external_import<'a>(
     })
 }
 
+/// Returns the origin of an item that a Cython `cdef extern` statement declares, or
+/// `None` if no such statement declares `name`.
+pub fn find_extern_item<'a>(items: &'a [ExternItem], name: &str) -> Option<EntryOrigin<'a>> {
+    items
+        .iter()
+        .rfind(|item| item.name == name)
+        .map(|item| EntryOrigin::Extern {
+            header: item.header.as_deref(),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     //! Shows the parts of the posters for Python and Rust modules and the origin of an imported name.
@@ -434,13 +449,14 @@ mod tests {
         Chapter, ChapterHeading, ChapterItem, CoverageState, Definition, DefinitionKind,
         Demonstration, DemonstrationAnchor, DemonstrationsSection, EntryOrigin, IndentedCode,
         InterfaceEntry, InterfaceSection, ItemUse, Numbering, Poster, PosterKind, PosterTestFile,
-        Signature, SignatureParameter, TestFileItem, find_external_import,
+        Signature, SignatureParameter, TestFileItem, find_extern_item, find_external_import,
     };
     use crate::imports::ImportBinding;
     use crate::imports::ImportSummary;
     use crate::rules::Rule;
     use crate::rules::RuleLevel;
     use crate::settings::RuleLevels;
+    use crate::summaries::ExternItem;
     use crate::titles::Title;
     use std::collections::HashMap;
 
@@ -568,7 +584,8 @@ mod tests {
         }
     }
 
-    /// An imported name has an external origin, and the last import of a name wins.
+    /// An imported or `cdef extern` name has an external origin, and the last declaration
+    /// of a name wins.
     #[test]
     fn the_last_import_of_a_name_is_its_origin() {
         let imports = vec![name_import("a", "x", "x"), name_import("b", "x", "x")];
@@ -580,6 +597,23 @@ mod tests {
             })
         );
         assert_eq!(find_external_import(&imports, "y"), None);
+        let externs = vec![
+            ExternItem {
+                name: "read_clock".to_owned(),
+                header: None,
+            },
+            ExternItem {
+                name: "read_clock".to_owned(),
+                header: Some("clock.h".to_owned()),
+            },
+        ];
+        assert_eq!(
+            find_extern_item(&externs, "read_clock"),
+            Some(EntryOrigin::Extern {
+                header: Some("clock.h"),
+            })
+        );
+        assert_eq!(find_extern_item(&externs, "missing"), None);
     }
 
     /// A `Definition` has the kind `DefinitionKind::Class`, `Attribute` or `TypeAlias` with the source text of its parts.
