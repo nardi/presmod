@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use crate::cython::CythonFile;
 use crate::docstrings::{create_summary, read_body_docstring};
 use crate::imports::{ImportBinding, ImportLocation, ImportSummary, mark_interface_imports};
-use crate::python::imports::{RelativeImportBase, collect_imports};
+use crate::python::imports::{RelativeImportBase, collect_imports, resolve_relative_module};
 use crate::python::interface::{
     DefinitionStatement, collect_declaration_names, collect_definitions, read_all_items,
 };
@@ -56,13 +56,13 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
     };
     let mut imports = collect_imports(source, base);
     if let Some(cython) = &source.cython {
-        // The recovered Python parse reads `from m cimport n` as `from m import cimport,
-        // n`, so the mis-parsed `cimport` name is removed before the real cimports are
-        // added.
-        imports.retain(|import| {
-            !matches!(&import.binding, ImportBinding::Name { name, .. } if name == "cimport")
-        });
-        imports.extend(cython_imports(cython));
+        // The recovered Python parse reads `from m cimport a, b` as `from m import
+        // cimport, a, b`, so each import on the line of a `cimport` statement is removed
+        // before the Cython imports are added.
+        let cimport_lines: HashSet<u32> = cython.imports.iter().map(|import| import.line).collect();
+        imports.retain(|import| !cimport_lines.contains(&import.line));
+        imports.extend(cython_imports(cython, base));
+        imports.sort_by_key(|import| import.line);
         for definition in &cython.definitions {
             if !definitions
                 .iter()
@@ -121,43 +121,67 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
 }
 
 /// Returns the `cimport` statements of a Cython file as import summaries.
-fn cython_imports(cython: &CythonFile) -> Vec<ImportSummary> {
+fn cython_imports(cython: &CythonFile, base: RelativeImportBase<'_>) -> Vec<ImportSummary> {
     cython
         .imports
         .iter()
         .flat_map(|import| {
             if import.names.is_empty() {
-                let bound = import.alias.clone().unwrap_or_else(|| {
-                    import
-                        .module
-                        .split('.')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                });
+                let (bound_name, bound_module) = match &import.alias {
+                    Some(alias) => (alias.clone(), import.module.clone()),
+                    None => {
+                        let first = import
+                            .module
+                            .split('.')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned();
+                        (first.clone(), first)
+                    }
+                };
                 vec![ImportSummary {
                     binding: ImportBinding::Module {
                         module: import.module.clone(),
-                        bound_name: bound.clone(),
-                        bound_module: bound,
+                        bound_name,
+                        bound_module,
                     },
                     location: ImportLocation::ModuleLevel,
                     used_by_interface: false,
                     line: import.line,
                 }]
             } else {
+                let leading_dots = import
+                    .module
+                    .bytes()
+                    .take_while(|byte| *byte == b'.')
+                    .count();
+                let rest = &import.module[leading_dots..];
+                let module = resolve_relative_module(
+                    base,
+                    leading_dots as u32,
+                    (!rest.is_empty()).then_some(rest),
+                );
                 import
                     .names
                     .iter()
-                    .map(|(name, bound_name)| ImportSummary {
-                        binding: ImportBinding::Name {
-                            module: import.module.clone(),
-                            name: name.clone(),
-                            bound_name: bound_name.clone(),
-                        },
-                        location: ImportLocation::ModuleLevel,
-                        used_by_interface: false,
-                        line: import.line,
+                    .map(|(name, bound_name)| {
+                        let binding = if name == "*" {
+                            ImportBinding::Star {
+                                module: module.clone(),
+                            }
+                        } else {
+                            ImportBinding::Name {
+                                module: module.clone(),
+                                name: name.clone(),
+                                bound_name: bound_name.clone(),
+                            }
+                        };
+                        ImportSummary {
+                            binding,
+                            location: ImportLocation::ModuleLevel,
+                            used_by_interface: false,
+                            line: import.line,
+                        }
                     })
                     .collect()
             }
@@ -209,5 +233,62 @@ mod tests {
         );
         let summary = summarize_python_file(&source, FileRole::TestFile);
         assert!(!summary.tests.is_empty());
+    }
+
+    /// A `cimport` with several names replaces the recovered Python imports on its line,
+    /// and relative and star `from` cimports resolve like Python imports.
+    #[test]
+    fn cimports_replace_recovered_imports_and_resolve_relative_modules() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "use.pyx".to_owned(),
+            concat!(
+                "cimport a.b as c\n",
+                "from demo._clock cimport Clock, read_clock\n",
+                "from ._local cimport *\n",
+                "from . cimport sub\n",
+                "import sys\n",
+            )
+            .to_owned(),
+        );
+        let summary = summarize_python_file(&source, FileRole::SourceModule { package: "demo" });
+        let bindings: Vec<&crate::imports::ImportBinding> = summary
+            .imports
+            .iter()
+            .map(|import| &import.binding)
+            .collect();
+        assert_eq!(
+            bindings,
+            [
+                &crate::imports::ImportBinding::Module {
+                    module: "a.b".to_owned(),
+                    bound_name: "c".to_owned(),
+                    bound_module: "a.b".to_owned(),
+                },
+                &crate::imports::ImportBinding::Name {
+                    module: "demo._clock".to_owned(),
+                    name: "Clock".to_owned(),
+                    bound_name: "Clock".to_owned(),
+                },
+                &crate::imports::ImportBinding::Name {
+                    module: "demo._clock".to_owned(),
+                    name: "read_clock".to_owned(),
+                    bound_name: "read_clock".to_owned(),
+                },
+                &crate::imports::ImportBinding::Star {
+                    module: "demo._local".to_owned(),
+                },
+                &crate::imports::ImportBinding::Name {
+                    module: "demo".to_owned(),
+                    name: "sub".to_owned(),
+                    bound_name: "sub".to_owned(),
+                },
+                &crate::imports::ImportBinding::Module {
+                    module: "sys".to_owned(),
+                    bound_name: "sys".to_owned(),
+                    bound_module: "sys".to_owned(),
+                },
+            ]
+        );
     }
 }
