@@ -815,5 +815,21 @@ mod tests {
                 [hidden("src/pkg/sub/test_inner.py", "pkg.sub.inner.hidden")]
             );
         }
+
+        /// A `from` cimport with several names reports each hidden item once.
+        #[test]
+        fn a_from_cimport_with_several_names_reports_each_item_once() {
+            let violations = find_violations_with(&[(
+                "src/pkg/sub/use.pyx",
+                "\"\"\"Doc.\"\"\"\n\nfrom pkg.sub.inner cimport hidden, missing\n\n__all__ = []\n",
+            )]);
+            assert_eq!(
+                violations,
+                [
+                    hidden("src/pkg/sub/use.pyx", "pkg.sub.inner.hidden"),
+                    hidden("src/pkg/sub/use.pyx", "pkg.sub.inner.missing"),
+                ]
+            );
+        }
     }
 }
