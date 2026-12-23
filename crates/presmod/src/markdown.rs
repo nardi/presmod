@@ -843,6 +843,10 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 Some(name) => writeln!(self.output, "Import path: `{module}.{name}`\n"),
                 None => writeln!(self.output, "Import path: `{module}`\n"),
             },
+            EntryOrigin::Extern { header } => match header {
+                Some(header) => writeln!(self.output, "Header: `{header}`\n"),
+                None => Ok(()),
+            },
             EntryOrigin::Unresolved => {
                 if self.poster.shows_note(Rule::UnresolvedInterfaceItem) {
                     write_note(

@@ -287,6 +287,9 @@ impl ProjectIndex {
         if let Some(target) = self.resolve_import_binding(&summary.imports, name, depth) {
             return target;
         }
+        if summary.extern_items.iter().any(|item| item.name == name) {
+            return NameTarget::External;
+        }
         let submodule = format!("{}.{name}", self.module_path(module));
         match self.find_module(&submodule) {
             Some(submodule) => NameTarget::Module(submodule),

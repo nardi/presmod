@@ -91,6 +91,11 @@ fn collect_body_imports(
         _ => location,
     };
     for statement in body {
+        // The recovered Python parse reads `cdef extern from *:` as `from *`, which is
+        // not a Python import.
+        if source.is_in_cython_extern(statement.range().start()) {
+            continue;
+        }
         let line = source.line_number(statement.range().start());
         let mut push = |binding| {
             imports.push(ImportSummary {

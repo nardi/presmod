@@ -107,6 +107,17 @@ impl SourceFile {
         }
     }
 
+    /// Returns whether `offset` is inside a Cython `cdef extern` statement or block.
+    pub fn is_in_cython_extern(&self, offset: TextSize) -> bool {
+        let position = offset.to_u32();
+        self.cython.as_ref().is_some_and(|cython| {
+            cython
+                .extern_ranges
+                .iter()
+                .any(|&(start, end)| position >= start && position <= end)
+        })
+    }
+
     /// Returns the byte offset of a position that `proc_macro2` reports.
     ///
     /// The line is counted from 1. The column counts characters from 0.
@@ -279,11 +290,15 @@ mod tests {
         let pxd = SourceFile::parse(
             Language::Python,
             "a.pxd".to_owned(),
-            "cdef class Native:\n    pass\n".to_owned(),
+            "cdef extern from \"clock.h\":\n    double read_clock()\ncdef class Native:\n    pass\n"
+                .to_owned(),
         );
         assert!(pxd.cython.is_some());
+        assert!(pxd.is_in_cython_extern(TextSize::new(32)));
+        assert!(!pxd.is_in_cython_extern(TextSize::new(60)));
         let plain = SourceFile::parse(Language::Python, "a.py".to_owned(), "x = 1\n".to_owned());
         assert!(plain.cython.is_none());
+        assert!(!plain.is_in_cython_extern(TextSize::new(0)));
     }
 
     /// The last line ends at the end of the text when the text has no final newline.

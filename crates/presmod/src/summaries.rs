@@ -65,6 +65,16 @@ pub struct DefinitionSummary {
     pub line: u32,
 }
 
+/// An item that a `cdef extern` statement declares in a Cython file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternItem {
+    /// The declared name in Cython.
+    pub name: String,
+    /// The header name in `cdef extern from`, or `None` when the statement names no
+    /// header, as in `cdef extern from *`.
+    pub header: Option<String>,
+}
+
 /// The facts about one file that the index and the other posters need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
@@ -76,6 +86,9 @@ pub struct FileSummary {
     pub definitions: Vec<DefinitionSummary>,
     /// The names that the imports bind.
     pub imports: Vec<ImportSummary>,
+    /// The items that `cdef extern` statements declare in a Cython file.
+    #[serde(default)]
+    pub extern_items: Vec<ExternItem>,
     /// For a test file, the anchors for the test classes and test functions.
     pub tests: Vec<String>,
     /// Whether a Rust file has a macro at module level. A macro can define items that
@@ -87,10 +100,10 @@ pub struct FileSummary {
 /// Merges the summary of a companion file, such as a `.pxd` or `.pyi` file, into the
 /// summary of its source module.
 ///
-/// The definitions and imports of the companion extend the module, and the docstring and
-/// the `__all__` names of the companion fill the gaps of the module file. A `.pxd`
-/// companion declares the exported API of a Cython module, so its declarations satisfy
-/// `PMI001` when the module file has no `__all__`.
+/// The definitions, imports and extern items of the companion extend the module, and the
+/// docstring and the `__all__` names of the companion fill the gaps of the module file. A
+/// `.pxd` companion declares the exported API of a Cython module, so its declarations
+/// satisfy `PMI001` when the module file has no `__all__`.
 pub fn merge_companion_summary(
     module: &mut FileSummary,
     companion_path: &str,
@@ -127,6 +140,7 @@ pub fn merge_companion_summary(
         }
     }
     module.imports.extend(companion.imports);
+    module.extern_items.extend(companion.extern_items);
 }
 
 /// The role of a file in the project, which sets the base for relative imports.
@@ -147,13 +161,13 @@ pub enum FileRole<'p> {
 mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
-        AllItem, AllItems, DefinitionKindName, DefinitionSummary, FileRole, FileSummary,
-        merge_companion_summary,
+        AllItem, AllItems, DefinitionKindName, DefinitionSummary, ExternItem, FileRole,
+        FileSummary, merge_companion_summary,
     };
     use crate::language::Language;
 
-    /// A companion summary fills the docstring, the `__all__` items, the definitions and
-    /// the imports of a module that does not declare them itself.
+    /// A companion summary fills the docstring, the `__all__` items, the definitions, the
+    /// imports and the extern items of a module that does not declare them itself.
     #[test]
     fn a_companion_summary_fills_the_gaps_of_the_module() {
         let mut module = FileSummary {
@@ -166,6 +180,7 @@ mod tests {
                 line: 4,
             }],
             imports: Vec::new(),
+            extern_items: Vec::new(),
             tests: Vec::new(),
             has_macro_items: false,
         };
@@ -187,6 +202,10 @@ mod tests {
                 },
             ],
             imports: Vec::new(),
+            extern_items: vec![ExternItem {
+                name: "read_clock".to_owned(),
+                header: Some("clock.h".to_owned()),
+            }],
             tests: Vec::new(),
             has_macro_items: false,
         };
@@ -194,8 +213,16 @@ mod tests {
         assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
         assert!(module.all_items.contains("Native"));
         assert!(module.all_items.contains("run"));
+        assert!(!module.all_items.contains("read_clock"));
         assert_eq!(module.definitions.len(), 2);
         assert_eq!(module.definitions[0].summary.as_deref(), Some("Runs."));
+        assert_eq!(
+            module.extern_items,
+            [ExternItem {
+                name: "read_clock".to_owned(),
+                header: Some("clock.h".to_owned()),
+            }]
+        );
     }
 
     /// A companion with a declared `__all__` gives its names to a module without one.
@@ -206,6 +233,7 @@ mod tests {
             all_items: AllItems::Undeclared,
             definitions: Vec::new(),
             imports: Vec::new(),
+            extern_items: Vec::new(),
             tests: Vec::new(),
             has_macro_items: false,
         };
@@ -217,6 +245,7 @@ mod tests {
             }]),
             definitions: Vec::new(),
             imports: Vec::new(),
+            extern_items: Vec::new(),
             tests: Vec::new(),
             has_macro_items: false,
         };
