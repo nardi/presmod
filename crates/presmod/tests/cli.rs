@@ -194,7 +194,7 @@ fn rust_posters_and_violations_match_the_snapshots() {
 #[test]
 fn cython_posters_and_violations_match_the_snapshots() {
     let directory = copy_fixture("cython");
-    for module in ["cydemo._native", "cydemo.sloppy"] {
+    for module in ["cydemo._clock", "cydemo._native", "cydemo.sloppy"] {
         let output = run_presmod(directory.path(), &["--no-cache", "show", "--print", module]);
         assert!(output.status.success(), "{}", read_stderr(&output));
         assert_snapshot(&format!("cython/{module}.md"), &read_stdout(&output));

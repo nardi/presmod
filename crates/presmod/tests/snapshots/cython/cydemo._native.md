@@ -15,6 +15,10 @@ class Native
 
 A native type with one value.
 
+Re-exported as:
+
+- `cydemo.Native`
+
 Demonstrated in: [2](#test_native)
 
 ### `run` {#run}
@@ -22,6 +26,10 @@ Demonstrated in: [2](#test_native)
 ```python
 cpdef int run(int x):
 ```
+
+Re-exported as:
+
+- `cydemo.run`
 
 Demonstrated in: [1](#test_run)
 
