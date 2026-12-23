@@ -167,10 +167,12 @@ fn collect_pxd_c_interface(
             for definition in definitions {
                 push_name(&definition.name);
             }
-            if let Some(cython) = &source.cython {
-                for name in &cython.c_declarations {
-                    push_name(name);
-                }
+            let cython = source
+                .cython
+                .as_ref()
+                .expect("A `.pxd` file has Cython declarations.");
+            for name in &cython.c_declarations {
+                push_name(name);
             }
             for item in extern_items {
                 push_name(&item.name);
