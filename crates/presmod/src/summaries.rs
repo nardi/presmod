@@ -233,10 +233,24 @@ mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
         AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternHeader,
-        ExternItem, FileRole, FileSummary, merge_companion_summary,
+        ExternItem, FileRole, FileSummary, SpecifierScope, merge_companion_summary,
     };
     use crate::imports::{ImportBinding, ImportLocation, ImportSummary, ModuleFile};
     use crate::language::Language;
+
+    /// A `SpecifierScope` maps the relative path in an import to a module path, which
+    /// starts with the name of the package.
+    #[test]
+    fn a_specifier_scope_maps_relative_paths_to_module_paths() {
+        let scope = SpecifierScope {
+            package: "demo",
+            package_root: "src",
+        };
+        assert_eq!(
+            crate::typescript::resolve_specifier("./tokens", "src/parser.ts", &scope).as_deref(),
+            Some("demo.tokens")
+        );
+    }
 
     /// A companion summary fills the docstring, the `__all__` items, the definitions, the
     /// imports, the extern items and the C interface for a module that does not declare them.

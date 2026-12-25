@@ -795,7 +795,7 @@ mod tests {
     //! Shows how the Python highlighter writes escaped HTML with classed spans.
     use super::{
         NameKind, NameKinds, write_escaped_html, write_highlighted_code, write_highlighted_cpp,
-        write_highlighted_python, write_highlighted_rust,
+        write_highlighted_js, write_highlighted_python, write_highlighted_rust,
     };
     use crate::testing::assert_write_errors_are_returned;
 
@@ -1049,6 +1049,21 @@ mod tests {
         write_highlighted_cpp(&mut output, code, &names).unwrap();
         assert_write_errors_are_returned(|output| write_highlighted_cpp(output, code, &names));
         output
+    }
+
+    /// `write_highlighted_js` gives keywords, names, numbers and strings their classes.
+    #[test]
+    fn javascript_keywords_names_and_literals_have_classes() {
+        let code = "const size: number = count(\"a\", 1.5);";
+        let names = NameKinds::default();
+        let mut output = String::new();
+        write_highlighted_js(&mut output, code, &names).unwrap();
+        assert_write_errors_are_returned(|output| write_highlighted_js(output, code, &names));
+        assert!(output.starts_with("<span class=\"kd\">const</span>"));
+        assert!(output.contains("<span class=\"kt\">number</span>"));
+        assert!(output.contains("<span class=\"nf\">count</span>"));
+        assert!(output.contains("<span class=\"s\">&quot;a&quot;</span>"));
+        assert!(output.contains("<span class=\"mf\">1.5</span>"));
     }
 
     /// `write_highlighted_cpp` gives a declaration keywords, types, a function name and

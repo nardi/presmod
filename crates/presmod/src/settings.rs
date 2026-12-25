@@ -781,10 +781,11 @@ impl LintSettings {
 mod tests {
     //! Shows how the project settings are parsed and checked.
     use super::{
-        LintScope, LintSettings, RuleLevels, Settings, SettingsError, created_settings_path,
-        find_project, find_project_call_name, find_project_languages, find_project_root,
-        load_language_settings, load_settings, merge_settings_file, parse_language_settings,
-        parse_settings, presmod_settings_path, read_lint_table, read_project_file,
+        BUILD_FILE_NAMES, LintScope, LintSettings, RuleLevels, Settings, SettingsError,
+        created_settings_path, find_build_file_name, find_project, find_project_call_name,
+        find_project_languages, find_project_root, load_language_settings, load_settings,
+        merge_settings_file, parse_language_settings, parse_settings, presmod_settings_path,
+        read_lint_table, read_project_file, set_project_name_from_build_files,
     };
     use crate::language::Language;
     use crate::project_testing::write_project_directory;
@@ -793,6 +794,32 @@ mod tests {
     use crate::rules::Severity;
     use std::path::Path;
     use std::path::PathBuf;
+
+    /// Each file in `BUILD_FILE_NAMES` can contain the name of a project in a language
+    /// without a project file. `find_build_file_name` reads it from the file.
+    #[test]
+    fn the_project_name_comes_from_a_build_file() {
+        let read_file = |name: &str| {
+            assert!(BUILD_FILE_NAMES.contains(&name));
+            (name == "package.json").then(|| "{\"name\": \"demo\"}".to_owned())
+        };
+        assert_eq!(
+            find_build_file_name(Language::TypeScript, read_file).as_deref(),
+            Some("demo")
+        );
+        assert_eq!(find_build_file_name(Language::Python, read_file), None);
+    }
+
+    /// Without a name in a build file, `set_project_name_from_build_files` uses the name
+    /// of the project root directory.
+    #[test]
+    fn the_root_directory_name_is_the_default_project_name() {
+        let mut settings =
+            parse_language_settings(Language::TypeScript, PathBuf::from("/work/demo-web"), "")
+                .unwrap();
+        set_project_name_from_build_files(&mut settings, |_| None);
+        assert_eq!(settings.project_name.as_deref(), Some("demo-web"));
+    }
 
     fn settings_from(text: &str) -> Result<Settings, SettingsError> {
         parse_settings(PathBuf::from("/project"), text)
