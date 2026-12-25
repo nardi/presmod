@@ -15,7 +15,7 @@ use anstream::AutoStream;
 use anstream::stream::{AsLockedWrite, RawStream};
 
 use crate::cache::RenderedKind;
-use crate::checks::{CheckSelection, check_project, is_checked, select_checked_modules};
+use crate::checks::{CheckSelection, check_project, collect_checked_paths, select_checked_modules};
 use crate::command_error::CommandError;
 use crate::coverage::CoverageReport;
 use crate::diff::{
@@ -248,23 +248,7 @@ where
     let file_count: usize = loaded_projects
         .iter()
         .zip(&checked_projects)
-        .map(|(loaded, (selection, _))| {
-            let layout = &loaded.project.index.layout;
-            layout
-                .source_modules
-                .iter()
-                .flat_map(|module| {
-                    std::iter::once(module.file.path.as_str()).chain(
-                        module
-                            .companions
-                            .iter()
-                            .map(|companion| companion.path.as_str()),
-                    )
-                })
-                .chain(layout.test_files.iter().map(|file| file.path.as_str()))
-                .filter(|path| is_checked(&loaded.project, selection, path))
-                .count()
-        })
+        .map(|(loaded, (selection, _))| collect_checked_paths(&loaded.project, selection).len())
         .sum();
     if !check_options.coverage_paths.is_empty() {
         let report_time = check_options
@@ -710,6 +694,28 @@ mod tests {
             status.contains("Skipped 2 selected paths that match no source files."),
             "{status}"
         );
+    }
+
+    /// The file count of `run_check` counts each Rust file once, although the layout lists
+    /// each Rust file as its own test file.
+    #[test]
+    fn the_file_count_counts_each_rust_file_once() {
+        let directory = write_project_directory(&[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\n\n[package.metadata.presmod]\n",
+            ),
+            ("src/lib.rs", "//! Demo.\n\nmod tokens;\n"),
+            ("src/tokens.rs", "//! Tokens.\n"),
+        ]);
+        let check_options = CheckOptions {
+            paths: &[],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), check_options);
+        assert!(status.contains("Checked 2 files in"), "{status}");
     }
 
     /// The JSON format of `run_check` writes a JSON list and no violation summary.

@@ -252,7 +252,7 @@ fn check_lints_each_language_with_a_settings_table() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(read_stdout(&output), format!("{python_lines}{rust_lines}"));
     let summary = read_stderr(&output);
-    assert!(summary.contains("Checked 14 files in"), "{summary}");
+    assert!(summary.contains("Checked 11 files in"), "{summary}");
     assert!(
         summary.contains("Found 5 errors and 9 warnings."),
         "{summary}"
