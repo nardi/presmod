@@ -710,6 +710,8 @@ All other commands are single-language. They'll raise an error if no language is
 
 The analysis that `presmod` performs is entirely static, and so it does not actually run any test code. However, it is a goal of the PresMod convention to use a systematic structure to ensure good test coverage, as in rule [`PMC002`](#pmc002). To check this rule, `presmod` can read a coverage report with `presmod check --coverage`. The format of the report depends on the language. For a [mixed project](#mixed-projects), repeat the `--coverage` argument with one report file for each language. Coverage is measured per module (i.e. a module should test itself), as part of the convention.
 
+A relative path in the report is read from the project root. An absolute path has to be in the project root. A report that you create in another directory, such as in a container with a different path to the project, does not match. The comparison of paths is case-sensitive.
+
 #### Python
 
 `presmod` can parse a `coverage.py` JSON report, which records for every line which test(s) execute it. With `pytest-cov`, these commands create the report and pass it to `presmod`:
