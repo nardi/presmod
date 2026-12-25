@@ -349,9 +349,14 @@ pub fn create_rust_demonstrations_section<'a>(
         .iter()
         .filter(|item| matches!(item, TestFileItem::Chapter(_)))
         .count();
+    let setup_identifiers = reader.setup_identifiers.identifiers;
+    // A `tests` module without a test function still has content that the poster shows,
+    // and its helpers and macro calls can use the items of the module.
+    if introduction.is_none() && items.is_empty() && setup_identifiers.is_empty() {
+        return DemonstrationsSection::NoTests;
+    }
     let numbering = match chapter_count {
-        0 => return DemonstrationsSection::NoTests,
-        1 => Numbering::SingleChapter,
+        0 | 1 => Numbering::SingleChapter,
         _ => Numbering::MultipleChapters,
     };
     DemonstrationsSection::TestFile {
@@ -359,7 +364,7 @@ pub fn create_rust_demonstrations_section<'a>(
         numbering,
         items,
         setup_statements: Vec::new(),
-        setup_identifiers: reader.setup_identifiers.identifiers,
+        setup_identifiers,
     }
 }
 
@@ -644,6 +649,33 @@ mod tests {
             }
         );
         assert!(!demonstrated.contains_key("sides"));
+    }
+
+    /// A `tests` module without an ordinary test function keeps its introduction and its code.
+    #[test]
+    fn a_tests_module_with_only_macro_tests_keeps_its_content() {
+        let (markdown, violations) = render(
+            "#[cfg(test)]\nmod tests {\n    //! Shows squares.\n\n    use crate::shapes::square;\n\n    property_tests! {\n        fn is_product(side in 0..9) {\n            assert_eq!(square(side), side * side);\n        }\n    }\n}\n",
+        );
+        assert!(
+            markdown.contains(
+                "## Demonstrations {#demonstrations}\n\nShows squares.\n\n```rust\nuse crate::shapes::square;\n\nproperty_tests! {\n"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("Demonstrated in"), "{markdown}");
+        assert_eq!(
+            violations,
+            [(Rule::UndemonstratedItem, Some("sides".to_owned()))]
+        );
+    }
+
+    /// A `tests` module without content has no demonstrations section on the poster.
+    #[test]
+    fn an_empty_tests_module_has_no_section() {
+        let (markdown, violations) = render("#[cfg(test)]\nmod tests {}\n");
+        assert!(!markdown.contains("## Demonstrations"), "{markdown}");
+        assert_eq!(violations.len(), 3, "{violations:?}");
     }
 
     /// An item that a helper in the `tests` module calls is used in the setup code and in no demonstration.

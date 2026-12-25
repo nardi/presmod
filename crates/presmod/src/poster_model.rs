@@ -264,7 +264,7 @@ pub enum TestFileItem<'a> {
 /// The numbering of the demonstrations, which depends on the number of chapters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Numbering {
-    /// One chapter, with the numbers 1, 2, 3.
+    /// No chapter or one chapter, with the numbers 1, 2, 3.
     SingleChapter,
     /// Two or more chapters, with the numbers 1.1, 1.2, 2.1.
     MultipleChapters,
@@ -284,7 +284,8 @@ pub enum DemonstrationsSection<'a> {
     ExternalTestModule,
     /// The test file name is the same for this module and the other modules.
     SharedTestFile { others: &'a [ModuleId] },
-    /// The test file exists and contains no tests.
+    /// The test file exists and contains no tests. A Rust `tests` module without tests has
+    /// this variant only when it also has no docs and no code.
     NoTests,
     /// The test file for the module.
     TestFile {
