@@ -203,7 +203,7 @@ fn cython_posters_and_violations_match_the_snapshots() {
     assert_eq!(output.status.code(), Some(1));
     assert_snapshot("cython/check.txt", &read_stdout(&output));
     // A `.pxd` path on the command line checks the logical module, and a non-source path
-    // is reported as skipped.
+    // is reported with a warning that names the package.
     let output = run_presmod(
         directory.path(),
         &["--no-cache", "check", "src/cydemo/_native.pxd"],
@@ -217,7 +217,9 @@ fn cython_posters_and_violations_match_the_snapshots() {
     let output = run_presmod(directory.path(), &["--no-cache", "check", "pyproject.toml"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(
-        read_stderr(&output).contains("Skipped 1 selected path"),
+        read_stderr(&output).contains(
+            "warning: `pyproject.toml` matches no checked file of the selected package `cydemo`."
+        ),
         "{}",
         read_stderr(&output)
     );
