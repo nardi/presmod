@@ -601,7 +601,9 @@ define_rules! {
                           `tests` does not violate the rule, so that modules can share test helpers. A `use` item \
                           in a chapter is checked in the same way as one in `tests`.",
                 fix: "Import an item that is in the interface, or make the item `pub` in the module that \
-                      defines it.",
+                      defines it. A `tests` module can use a private item of its own module without this change. \
+                      Import the module, as in `use crate::tokens;`, and write the path, as in \
+                      `tokens::hidden()`. In the crate root, write `crate::hidden()` without an import.",
             },
         },
     },

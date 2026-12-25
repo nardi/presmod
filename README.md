@@ -977,6 +977,8 @@ A project import is a top-level `use` item. For the storyline, the declaration o
 5. A trait `impl` block is in the package of the trait or in the package of the type. [`PMS006`](#pms006)
 6. The `tests` module and the chapters in it import no names with a glob, as in `use super::*`. A chapter imports the module under test, as in `use crate::tokens;`, or each item that it uses. [`PMT007`](#pmt007)
 
+   A private item is not in the interface, so an import of it violates [`PMS002`](#pms002). For a private item of the module under test, import the module and write the path, as in `tokens::hidden()`. In the crate root, write `crate::hidden()` without an import.
+
 The Rust profile has these limits:
 
 - `presmod` does not expand macros. An item that a macro defines is not in the public interface, and [`PMS002`](#pms002) skips an import from a module that contains an item-level macro.

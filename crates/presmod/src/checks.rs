@@ -20,7 +20,7 @@ use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
 use crate::rules::Rule;
 use crate::settings::SettingsError;
-use crate::summaries::{AllItems, CInterface, TestModule};
+use crate::summaries::{AllItems, CInterface, DefinitionKindName, TestModule};
 use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files for which `check_project` reports rule violations.
@@ -385,7 +385,66 @@ fn is_cimport_violation(
     })
 }
 
-/// Writes the message for a rule violation, as one or two sentences.
+/// Writes a sentence that suggests a module import, if a Rust `tests` module imports the
+/// private item `name` from its own source module `module_name`.
+///
+/// Nothing is written for other imports, or if a segment of the module path is not an
+/// identifier that a `use` path can contain.
+fn write_module_import_advice<W: Write>(
+    output: &mut W,
+    index: &ProjectIndex,
+    violation: &RuleViolation<'_>,
+    module_name: &str,
+    name: &str,
+) -> fmt::Result {
+    let ViolationFile::TestFile { test_file } = violation.file else {
+        return Ok(());
+    };
+    if index.layout.language != Language::Rust {
+        return Ok(());
+    }
+    // The source module of the test file is only of interest if the import is from it.
+    let own_module = index
+        .test_file_modules(test_file)
+        .find(|module| index.format_module_path(index.module_path(*module)) == module_name);
+    let Some(module) = own_module else {
+        return Ok(());
+    };
+    let module_path = index.module_path(module);
+    let definitions = &index.module(module).summary.definitions;
+    let Some(definition) = definitions
+        .iter()
+        .find(|definition| definition.name == name)
+    else {
+        return Ok(());
+    };
+    let (verb, parentheses) = match definition.kind {
+        DefinitionKindName::Function => ("call", "()"),
+        DefinitionKindName::Class | DefinitionKindName::Attribute => ("refer to", ""),
+    };
+    // The crate root has no name that a `use` item can import, but `crate` starts a path.
+    let Some((_, path)) = module_path.split_once('.') else {
+        let verb = if verb == "call" { "Call" } else { "Refer to" };
+        return write!(
+            output,
+            " {verb} `crate::{name}{parentheses}` without an import, which keeps the item private."
+        );
+    };
+    if path
+        .split('.')
+        .any(|segment| syn::parse_str::<syn::Ident>(segment).is_err())
+    {
+        return Ok(());
+    }
+    let short_name = path.rsplit('.').next().unwrap_or(path);
+    write!(
+        output,
+        " Import the module with `use crate::{};` and {verb} `{short_name}::{name}{parentheses}`, which keeps the item private.",
+        index.format_module_path(path)
+    )
+}
+
+/// Writes the message for a rule violation, as one or more sentences.
 pub fn write_violation_message<W: Write>(
     output: &mut W,
     index: &ProjectIndex,
@@ -496,7 +555,8 @@ pub fn write_violation_message<W: Write>(
             } else {
                 language.interface_term()
             };
-            write!(output, "`{name}` is not in the {interface} of `{module}`.")
+            write!(output, "`{name}` is not in the {interface} of `{module}`.")?;
+            write_module_import_advice(output, index, violation, module, name)
         }
         Rule::InlineModule => write!(
             output,
@@ -522,11 +582,11 @@ pub fn write_violation_message<W: Write>(
 mod tests {
     //! Shows how violation messages are written.
     use super::{
-        collect_checked_paths, is_checked, select_checked_modules, write_item_list,
+        check_project, collect_checked_paths, is_checked, select_checked_modules, write_item_list,
         write_violation_message,
     };
     use crate::checks::CheckSelection;
-    use crate::index::to_module_id;
+    use crate::index::{ModuleId, to_module_id};
     use crate::project::Project;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
@@ -750,6 +810,127 @@ mod tests {
         assert_eq!(
             write_subject_message(Rule::HiddenItemImport, Some("helper")),
             "`helper` is not in the `__all__` of ``."
+        );
+    }
+
+    /// Returns the `PMS002` messages in a project that `files` contains.
+    fn write_hidden_import_messages(files: &[(&str, &str)]) -> Vec<String> {
+        let project = load_memory_project(files);
+        let modules: Vec<ModuleId> = project.index.module_ids().collect();
+        let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
+        violations
+            .iter()
+            .filter(|violation| violation.rule == Rule::HiddenItemImport)
+            .map(|violation| {
+                let mut message = String::new();
+                write_violation_message(&mut message, &project.index, violation).unwrap();
+                message
+            })
+            .collect()
+    }
+
+    /// Returns the text of a Rust file whose `tests` module contains `imports`, after the
+    /// text `items`.
+    fn create_rust_module_text(items: &str, imports: &str) -> String {
+        format!(
+            "//! Counts words.\n\n{items}\n#[cfg(test)]\nmod tests {{\n    //! Demonstrations.\n\n{imports}}}\n"
+        )
+    }
+
+    /// A `tests` module that imports a private item of its own module gets the advice to
+    /// import the module, with `()` only for a function.
+    #[test]
+    fn private_item_messages_suggest_a_module_import() {
+        let words = create_rust_module_text(
+            "fn hidden() {}\nconst LIMIT: u32 = 1;\nstruct Word;\n",
+            "    use crate::text::words::hidden;\n    use crate::text::words::LIMIT;\n\n    mod chapter {\n        use super::super::Word;\n        use crate::text::words::missing;\n    }\n",
+        );
+        let messages = write_hidden_import_messages(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "//! Demo.\n"),
+            ("src/text.rs", "//! Reads text.\n"),
+            ("src/text/words.rs", &words),
+        ]);
+        let advice = "Import the module with `use crate::text::words;` and";
+        assert_eq!(
+            messages,
+            [
+                format!(
+                    "`hidden` is not in the interface of `demo::text::words`. {advice} call `words::hidden()`, which keeps the item private."
+                ),
+                format!(
+                    "`LIMIT` is not in the interface of `demo::text::words`. {advice} refer to `words::LIMIT`, which keeps the item private."
+                ),
+                format!(
+                    "`Word` is not in the interface of `demo::text::words`. {advice} refer to `words::Word`, which keeps the item private."
+                ),
+                "`missing` is not in the interface of `demo::text::words`.".to_owned(),
+            ]
+        );
+    }
+
+    /// The advice for the crate root contains a path that starts with `crate`, without a
+    /// `use` item.
+    #[test]
+    fn crate_root_messages_suggest_a_crate_path() {
+        let root = create_rust_module_text(
+            "fn hidden() {}\nconst LIMIT: u32 = 1;\n",
+            "    use super::hidden;\n    use crate::LIMIT;\n",
+        );
+        let messages = write_hidden_import_messages(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", &root),
+        ]);
+        assert_eq!(
+            messages,
+            [
+                "`hidden` is not in the interface of `demo`. Call `crate::hidden()` without an import, which keeps the item private.",
+                "`LIMIT` is not in the interface of `demo`. Refer to `crate::LIMIT` without an import, which keeps the item private.",
+            ]
+        );
+    }
+
+    /// An import from another module, an import outside `tests`, a module path with a
+    /// keyword and a Python import get no advice.
+    #[test]
+    fn other_hidden_imports_get_no_advice() {
+        let words = create_rust_module_text("fn hidden() {}\n", "");
+        let other = create_rust_module_text("", "    use crate::words::hidden;\n");
+        let keyword = create_rust_module_text("fn hidden() {}\n", "    use super::hidden;\n");
+        let messages = write_hidden_import_messages(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "//! Demo.\n"),
+            ("src/words.rs", &words),
+            ("src/other.rs", &other),
+            ("src/type.rs", &keyword),
+            (
+                "src/own.rs",
+                "//! Counts words.\n\nuse crate::own::hidden;\n\nfn hidden() {}\n",
+            ),
+        ]);
+        assert_eq!(
+            messages,
+            [
+                "`hidden` is not in the interface of `demo::words`.",
+                "`hidden` is not in the interface of `demo::own`.",
+                "`hidden` is not in the interface of `demo::type`.",
+            ]
+        );
+        let python_messages = write_hidden_import_messages(&[
+            ("pyproject.toml", "[project]\nname = \"pkg\"\n"),
+            ("src/pkg/__init__.py", "\"\"\"Doc.\"\"\"\n\n__all__ = []\n"),
+            (
+                "src/pkg/words.py",
+                "\"\"\"Doc.\"\"\"\n\n__all__ = []\n\n\ndef hidden():\n    pass\n",
+            ),
+            (
+                "src/pkg/test_words.py",
+                "\"\"\"Doc.\"\"\"\n\nfrom pkg.words import hidden\n",
+            ),
+        ]);
+        assert_eq!(
+            python_messages,
+            ["`hidden` is not in the `__all__` of `pkg.words`."]
         );
     }
 
