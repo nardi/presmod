@@ -289,7 +289,7 @@ mod tests {
     //! Shows how the cache stores summaries and rendered output, and when it reuses them.
     use super::{Cache, RenderedKind};
     use crate::layout::ProjectFile;
-    use crate::summaries::{AllItems, CInterface, FileSummary};
+    use crate::summaries::{AllItems, CInterface, FileSummary, TestModule};
     use std::fs;
 
     fn summary(text: &str) -> FileSummary {
@@ -302,6 +302,7 @@ mod tests {
             c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         }
     }
 
@@ -334,6 +335,24 @@ mod tests {
         let mut cache = Cache::open(&root);
         assert_eq!(cache.find_summary(&file("b.py", 1)), None);
         cache.save().unwrap();
+    }
+
+    /// A summary table without the field `test_module` is ignored, so `presmod` reads the files again.
+    #[test]
+    fn summaries_without_a_required_field_are_not_reused() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join(".presmod_cache");
+        let mut cache = Cache::open(&root);
+        cache.store_summary(&file("a.rs", 1), &summary("A."));
+        cache.save().unwrap();
+        let path = cache.directory.unwrap().join("summaries.json");
+        let table = fs::read_to_string(&path).unwrap();
+        let old_table = table.replace(",\"test_module\":\"Absent\"", "");
+        assert_ne!(old_table, table);
+        fs::write(&path, old_table).unwrap();
+
+        let mut cache = Cache::open(&root);
+        assert_eq!(cache.find_summary(&file("a.rs", 1)), None);
     }
 
     /// A blob summary is found only for the same path and blob hash.

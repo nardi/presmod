@@ -4,7 +4,8 @@
 //!
 //! The interface of a Rust module is its set of items with a `pub` visibility, including
 //! `pub(crate)`, `pub(super)` and `pub(in path)`, and the names that `pub use` and
-//! `pub mod` bind. The summary lists them in declaration order.
+//! `pub mod` bind. The `tests` module with `#[cfg(test)]` is not in the interface, whatever
+//! its visibility is. The summary lists the interface in declaration order.
 
 use std::collections::HashSet;
 
@@ -24,7 +25,7 @@ use crate::rust::imports::{UseScope, collect_rust_imports, find_child_modules};
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
 use crate::summaries::{AllItem, AllItems, CInterface};
-use crate::summaries::{DefinitionKindName, DefinitionSummary, FileRole, FileSummary};
+use crate::summaries::{DefinitionKindName, DefinitionSummary, FileRole, FileSummary, TestModule};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// An item that a Rust module defines and that has a name.
@@ -35,7 +36,8 @@ pub struct RustItem<'a> {
     pub label: &'static str,
     /// The syntax node.
     pub item: &'a Item,
-    /// Whether the visibility of the item is not private.
+    /// Whether the item is part of the interface of the module. This is the case when the
+    /// visibility is not private and the item is not the `tests` module with `#[cfg(test)]`.
     pub is_interface: bool,
     /// The position of the first token after the attributes.
     pub header_start: LineColumn,
@@ -140,7 +142,7 @@ fn describe_item(item: &Item) -> Option<RustItem<'_>> {
         name,
         label,
         item,
-        is_interface: is_public(visibility),
+        is_interface: is_public(visibility) && read_test_module(item).is_none(),
         header_start: start_span(visibility, fallback).start(),
     })
 }
@@ -203,18 +205,36 @@ pub fn is_test_configuration(attribute: &Attribute) -> bool {
             .is_ok_and(|ident| ident == "test")
 }
 
-/// Returns the module `tests` with `#[cfg(test)]` in a list of items.
-pub fn find_test_module(items: &[Item]) -> Option<&ItemMod> {
-    items.iter().find_map(|item| match item {
+/// Returns the module item if `item` is the module `tests` with `#[cfg(test)]`, with or
+/// without a body.
+fn read_test_module(item: &Item) -> Option<&ItemMod> {
+    match item {
         Item::Mod(module)
-            if module.ident == "tests"
-                && module.content.is_some()
-                && module.attrs.iter().any(is_test_configuration) =>
+            if module.ident == "tests" && module.attrs.iter().any(is_test_configuration) =>
         {
             Some(module)
         }
         _ => None,
-    })
+    }
+}
+
+/// Returns the module `tests` with `#[cfg(test)]` and a body in a list of items.
+pub fn find_test_module(items: &[Item]) -> Option<&ItemMod> {
+    items
+        .iter()
+        .filter_map(read_test_module)
+        .find(|module| module.content.is_some())
+}
+
+/// Returns where the body of the `tests` module in a list of items is.
+fn describe_test_module(items: &[Item]) -> TestModule {
+    if find_test_module(items).is_some() {
+        TestModule::Inline
+    } else if items.iter().any(|item| read_test_module(item).is_some()) {
+        TestModule::External
+    } else {
+        TestModule::Absent
+    }
 }
 
 /// Returns whether an attribute marks a function as a test.
@@ -309,6 +329,7 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
             c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         },
     }
 }
@@ -379,6 +400,7 @@ fn summarize_module(
         c_interface: CInterface::Empty,
         tests: Vec::new(),
         has_macro_items: items.iter().any(|item| matches!(item, Item::Macro(_))),
+        test_module: describe_test_module(items),
     }
 }
 
@@ -427,6 +449,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
         c_interface: CInterface::Empty,
         tests,
         has_macro_items: false,
+        test_module: TestModule::Absent,
     }
 }
 
@@ -549,8 +572,7 @@ mod tests {
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
     use crate::sources::SourceFile;
-    use crate::summaries::AllItems;
-    use crate::summaries::FileRole;
+    use crate::summaries::{AllItems, FileRole, TestModule};
     use crate::violations::ViolationSink;
 
     /// A small crate with one documented item, one undocumented item and a private item.
@@ -836,6 +858,59 @@ mod tests {
             "mod tests {\n    #[test]\n    fn counts() {}\n}\n".to_owned(),
         );
         assert!(find_test_module(&without_attribute.rust().unwrap().file.items).is_none());
+    }
+
+    /// The crate `demo` with a shared `tests` module that has the visibility `pub(crate)`.
+    const SHARED_TESTS_FILES: &[(&str, &str)] = &[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        (
+            "src/lib.rs",
+            "//! Contains `double`, which doubles a number.\n\n/// Returns `number` times two.\npub fn double(number: u32) -> u32 {\n    number * 2\n}\n\n#[cfg(test)]\npub(crate) mod tests {\n    //! Demonstrations for `double`.\n    use crate::double;\n\n    /// Doubles a small number.\n    #[test]\n    fn small_number() {\n        assert_eq!(double(2), 4);\n    }\n}\n",
+        ),
+    ];
+
+    /// A `pub(crate)` module `tests` with `#[cfg(test)]` violates no rule, and the interface
+    /// section on the poster does not contain it.
+    #[test]
+    fn a_visible_test_module_is_not_an_interface_item() {
+        let (markdown, violations) = render_markdown_poster(SHARED_TESTS_FILES, "demo");
+        assert_eq!(violations, []);
+        assert!(!markdown.contains("`tests`"), "{markdown}");
+        assert!(!markdown.contains("mod tests"), "{markdown}");
+        assert!(
+            markdown.contains("### 1. Doubles a small number"),
+            "{markdown}"
+        );
+    }
+
+    /// The summary leaves out only the `tests` module with `#[cfg(test)]`, and records where
+    /// its body is.
+    #[test]
+    fn only_the_test_module_is_left_out_of_the_interface() {
+        let summarize = |text: &str| {
+            let source =
+                SourceFile::parse(Language::Rust, "src/lib.rs".to_owned(), text.to_owned());
+            let summary = summarize_rust_file(
+                &source,
+                FileRole::RustModule {
+                    module_path: "demo",
+                },
+            );
+            (summary.all_items.contains("tests"), summary.test_module)
+        };
+        assert_eq!(
+            summarize("#[cfg(test)]\npub mod tests {}\n"),
+            (false, TestModule::Inline)
+        );
+        assert_eq!(
+            summarize("#[cfg(test)]\npub mod tests;\n"),
+            (false, TestModule::External)
+        );
+        assert_eq!(summarize("pub mod tests {}\n"), (true, TestModule::Absent));
+        assert_eq!(
+            summarize("#[cfg(feature = \"extra\")]\npub mod tests;\n"),
+            (true, TestModule::Absent)
+        );
     }
 
     /// The interface section of a module has an entry for each public item and reports `PMD002`.

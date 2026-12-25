@@ -20,7 +20,7 @@ use crate::posters::{PosterInputs, create_poster};
 use crate::project::Project;
 use crate::rules::Rule;
 use crate::settings::SettingsError;
-use crate::summaries::{AllItems, CInterface};
+use crate::summaries::{AllItems, CInterface, TestModule};
 use crate::violations::{RuleViolation, ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files for which `check_project` reports rule violations.
@@ -291,8 +291,12 @@ fn report_single_import_violation<'a>(
                         CInterface::Declared(names) => !names.iter().any(|entry| entry == name),
                     }
                 } else {
+                    // Another module can import a `tests` module with shared helpers.
+                    let is_test_module =
+                        name == "tests" && parent_summary.test_module != TestModule::Absent;
                     matches!(&parent_summary.all_items, AllItems::Declared(_))
                         && !parent_summary.has_macro_items
+                        && !is_test_module
                         && !parent_summary.all_items.contains(name)
                 };
                 if is_hidden {
@@ -802,7 +806,13 @@ mod tests {
         fn find_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
             let mut all_files = vec![("pyproject.toml", "[project]\nname = \"pkg\"\n")];
             all_files.extend_from_slice(files);
-            let project = load_memory_project(&all_files);
+            find_project_import_violations(&all_files)
+        }
+
+        /// Returns the `PMS001` and `PMS002` violations in a project that `files` contains
+        /// completely, with the rule, the path and the subject for each.
+        fn find_project_import_violations(files: &[(&str, &str)]) -> Vec<(Rule, String, String)> {
+            let project = load_memory_project(files);
             let modules: Vec<ModuleId> = project.index.module_ids().collect();
             let violations = check_project(&project, &modules, &CheckSelection::All, None).unwrap();
             violations
@@ -901,6 +911,34 @@ mod tests {
                 [
                     downward("src/pkg/user.py", "pkg.sub.inner"),
                     hidden("src/pkg/user.py", "pkg.sub.inner.hidden"),
+                ]
+            );
+        }
+
+        /// A Rust module can import the `tests` module of another module, which is not in the interface.
+        #[test]
+        fn a_shared_rust_tests_module_can_be_imported() {
+            let user = "//! Uses words.\n\n#[cfg(test)]\nuse crate::words::tests;\n\npub use crate::words::hidden;\n";
+            let violations = find_project_import_violations(&[
+                ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+                ("src/lib.rs", "//! Counts words.\n"),
+                (
+                    "src/words.rs",
+                    "//! Counts words.\n\nfn hidden() {}\n\n#[cfg(test)]\npub(crate) mod tests {\n    //! Shares a helper.\n\n    pub fn helper() {}\n}\n",
+                ),
+                ("src/user.rs", user),
+                // Without `#[cfg(test)]`, `tests` is a private item.
+                ("src/plain.rs", "//! Counts words.\n\nmod tests {}\n"),
+                (
+                    "src/other.rs",
+                    "//! Uses words.\n\nuse crate::plain::tests;\n",
+                ),
+            ]);
+            assert_eq!(
+                violations,
+                [
+                    hidden("src/other.rs", "demo::plain::tests"),
+                    hidden("src/user.rs", "demo::words::hidden"),
                 ]
             );
         }

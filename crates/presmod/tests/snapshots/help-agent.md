@@ -24,7 +24,7 @@ This project follows the presentable modules convention. `presmod` checks the co
 ### Rust
 
 - The module docs are the `//!` comments at the top of the file, and the item docs are the `///` comments above an item.
-- The public interface contains the items that are not private and the items that `pub use` items bind, in the order of their declarations.
+- The public interface contains the items that are not private and the items that `pub use` items bind, in the order of their declarations. The `#[cfg(test)]` module `tests` is not in it.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A `#[test]` function is a demonstration, and a module in `tests` is a chapter.
 - Each module is in its own file. An `impl` block is in the module of its type, or for a trait `impl`, in the package of the trait or of the type.
 - The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in `Cargo.toml`.

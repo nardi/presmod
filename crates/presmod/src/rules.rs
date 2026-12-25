@@ -591,7 +591,8 @@ define_rules! {
             },
             Rust: {
                 details: "An import from a module that contains a macro item is skipped, because \
-                          `presmod` does not expand macros.",
+                          `presmod` does not expand macros. An import of the `#[cfg(test)]` module \
+                          `tests` does not violate the rule, so that modules can share test helpers.",
                 fix: "Import an item that is in the interface, or make the item `pub` in the module that \
                       defines it.",
             },
@@ -857,7 +858,7 @@ defines each helper and fixture above the tests that use it.
 - The module docs are the `//!` comments at the top of the file, and the item docs are the \
 `///` comments above an item.
 - The public interface contains the items that are not private and the items that `pub use` \
-items bind, in the order of their declarations.
+items bind, in the order of their declarations. The `#[cfg(test)]` module `tests` is not in it.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A \
 `#[test]` function is a demonstration, and a module in `tests` is a chapter.
 - Each module is in its own file. An `impl` block is in the module of its type, or for a \
