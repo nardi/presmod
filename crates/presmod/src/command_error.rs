@@ -26,7 +26,7 @@ pub enum CommandError {
     Project(ProjectError),
     /// The coverage report cannot be read.
     UnreadableCoverage { path: PathBuf, message: String },
-    /// The coverage report is not a coverage.py or `cargo llvm-cov` JSON report.
+    /// The coverage report is not a coverage.py, `cargo llvm-cov` or Istanbul JSON report.
     InvalidCoverage { path: PathBuf, error: CoverageError },
     /// The current directory cannot be read.
     UnreadableCurrentDirectory(io::Error),
