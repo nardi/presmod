@@ -61,7 +61,7 @@ const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
 /** The language ids of the source files that `presmod` reads. */
 export const SOURCE_LANGUAGE_IDS: SourceLanguage[] = SOURCE_LANGUAGES.map((language) => language.id);
 
-/** The names of the languages that `presmod` reads, as alternatives, such as "Python, Rust or C/C++". */
+/** The names of the languages that `presmod` reads, as alternatives, such as "Python or Rust". */
 export const SOURCE_LANGUAGE_NAMES = formatAlternatives(SOURCE_LANGUAGES.map((language) => language.name));
 
 /** Returns `names` as a list of alternatives, with "or" before the last name. */
