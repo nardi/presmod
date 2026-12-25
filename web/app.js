@@ -9,9 +9,10 @@ const SOURCE_EXTENSIONS = {
   python: ['py', 'pyx', 'pxd', 'pyi'],
   rust: ['rs'],
   cpp: ['h', 'hh', 'hpp', 'hxx', 'c', 'cc', 'cpp', 'cxx'],
+  typescript: ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'],
 };
-// The project file of each language. A C/C++ project has no project file of its own, so
-// it reads the settings file only. Any language can have the settings file.
+// The project file of each language. A C/C++ or JavaScript/TypeScript project has no
+// project file with settings, so it reads the settings file only. Any language can have the settings file.
 const SETTINGS_FILES = { python: 'pyproject.toml', rust: 'Cargo.toml' };
 const SHARED_SETTINGS_FILE = 'presmod.toml';
 
@@ -21,6 +22,11 @@ const SKIPPED_DIRECTORIES = new Set(['target', 'node_modules', '.venv', 'venv', 
 // The directories of a C/C++ project that hold build output or sources of other projects.
 // They are the default excludes of the command line, which the viewer also skips.
 const CPP_SKIPPED_DIRECTORIES = new Set(['third_party', 'vendor', 'external', 'extern', 'subprojects', '_deps']);
+
+// The directories of a JavaScript/TypeScript project that hold build output.
+const TYPESCRIPT_SKIPPED_DIRECTORIES = new Set(['dist', 'build', 'out', 'coverage']);
+// The files that can contain the name of a project without a project file.
+const BUILD_FILES = { cpp: ['CMakeLists.txt', 'meson.build'], typescript: ['package.json'] };
 
 // The number of files that are fetched at the same time.
 const FETCH_CONCURRENCY = 8;
@@ -249,7 +255,10 @@ function isSourcePath(path, extensions, language) {
   if (segments.some((segment) => SKIPPED_DIRECTORIES.has(segment))) return false;
   // The last segment is the file name, so only the directories are matched.
   if (language === 'cpp' && segments.slice(0, -1).some(isSkippedCppDirectory)) return false;
+  if (language === 'typescript' && segments.slice(0, -1).some((segment) => TYPESCRIPT_SKIPPED_DIRECTORIES.has(segment))) return false;
   const name = segments[segments.length - 1];
+  // Declaration files and configuration files are not modules.
+  if (language === 'typescript' && (/\.d(\.[^.]+)?\.[cm]?ts$/.test(name) || /\.config\.[^.]+$/.test(name))) return false;
   return name.includes('.') && extensions.includes(name.split('.').pop());
 }
 
@@ -271,11 +280,9 @@ async function fetchProjectFiles(repository, sha, paths, cache, token) {
   const files = [];
   if (settings[language] !== undefined) files.push([SETTINGS_FILES[language], settings[language]]);
   if (sharedSettings !== undefined) files.push([SHARED_SETTINGS_FILE, sharedSettings]);
-  // A C/C++ project can name itself in a build file, which the project loader reads.
-  if (language === 'cpp') {
-    for (const name of ['CMakeLists.txt', 'meson.build']) {
-      if (paths.includes(name)) files.push([name, await fetchFile(repository, sha, name, cache, token)]);
-    }
+  // Some projects have their name in a build file, which the project loader reads.
+  for (const name of BUILD_FILES[language] || []) {
+    if (paths.includes(name)) files.push([name, await fetchFile(repository, sha, name, cache, token)]);
   }
   const sourceStart = files.length;
   const queue = paths.filter((path) => isSourcePath(path, extensions, language));

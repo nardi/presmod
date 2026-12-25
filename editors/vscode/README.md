@@ -2,8 +2,8 @@
 
 The presmod extension shows the poster for a module and its changes next to the editor and
 shows the presmod rule violations in the Problems panel. It supports the languages that
-presmod supports, which are Python, Rust and C/C++. In this document, a source file is a file in
-one of these languages. The [presmod repository](https://github.com/nardi/presmod)
+presmod supports, which are Python, Rust, C/C++ and JavaScript/TypeScript. In this document, a source
+file is a file in one of these languages. The [presmod repository](https://github.com/nardi/presmod)
 describes the posters and the rules.
 
 ## Poster editor
@@ -20,7 +20,7 @@ bindings use Cmd in place of Ctrl.
 
 "presmod: Open Project Poster" opens the poster for the project of the active file.
 Without such a project, you select one of the directories with a `pyproject.toml`,
-`Cargo.toml`, `CMakeLists.txt`, `meson.build` or `presmod.toml` file in the workspace.
+`Cargo.toml`, `CMakeLists.txt`, `meson.build`, `package.json` or `presmod.toml` file in the workspace.
 
 The poster editor is a custom editor for the source file, with the name "presmod Poster".
 "Reopen Editor With..." also opens it. Because the tab belongs to the source file, the

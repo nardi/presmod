@@ -21,7 +21,7 @@ export function activate(context: vscode.ExtensionContext): void {
     output,
     previews,
     new ViolationDiagnostics(binaries, output),
-    vscode.languages.registerCodeActionsProvider([{ language: "python" }, { language: "cython" }, { language: "rust" }, { language: "c" }, { language: "cpp" }], new RuleExplanationActions(), {
+    vscode.languages.registerCodeActionsProvider([{ language: "python" }, { language: "cython" }, { language: "rust" }, { language: "c" }, { language: "cpp" }, { language: "typescript" }, { language: "typescriptreact" }, { language: "javascript" }, { language: "javascriptreact" }], new RuleExplanationActions(), {
       providedCodeActionKinds: RuleExplanationActions.providedCodeActionKinds,
     }),
     vscode.commands.registerCommand("presmod.openPoster", () => previews.openPoster(vscode.ViewColumn.Active)),

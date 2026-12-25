@@ -46,6 +46,14 @@ interface PosterTokenScope {
   semanticType?: string;
 }
 
+/** The scope that the TextMate grammar of each language gives to a whole file. */
+const ROOT_SCOPES: Record<SourceLanguage, string> = {
+  python: "source.python",
+  rust: "source.rust",
+  cpp: "source.cpp",
+  typescript: "source.ts",
+};
+
 /**
  * The scope for each token class in the poster code, for each language. The scopes are
  * the scopes of the VS Code grammar for the language, or the TextMate scopes that VS Code
@@ -106,6 +114,23 @@ const POSTER_TOKEN_SCOPES: Record<SourceLanguage, PosterTokenScope[]> = {
     { variable: "--self", scope: "variable.language.self.rust" },
     { variable: "--module", scope: "entity.name.namespace.rust", semanticType: "namespace" },
     { variable: "--variable", scope: "variable.other.rust", semanticType: "variable" },
+  ],
+  typescript: [
+    { variable: "--control", scope: "keyword.control.flow.ts" },
+    { variable: "--import", scope: "keyword.control.import.ts" },
+    { variable: "--declaration", scope: "storage.type.ts" },
+    { variable: "--constant", scope: "constant.language.boolean.true.ts" },
+    { variable: "--operator", scope: "keyword.operator.assignment.ts" },
+    { variable: "--punctuation", scope: "punctuation.terminator.statement.ts" },
+    { variable: "--string", scope: "string.quoted.double.ts" },
+    { variable: "--comment", scope: "comment.line.double-slash.ts" },
+    { variable: "--number", scope: "constant.numeric.decimal.ts" },
+    { variable: "--function", scope: "entity.name.function.ts", semanticType: "function" },
+    { variable: "--class", scope: "entity.name.type.class.ts", semanticType: "class" },
+    { variable: "--primitive-type", scope: "support.type.primitive.ts" },
+    { variable: "--self", scope: "variable.language.this.ts" },
+    { variable: "--module", scope: "entity.name.type.module.ts", semanticType: "namespace" },
+    { variable: "--variable", scope: "variable.other.readwrite.ts", semanticType: "variable" },
   ],
 };
 
@@ -306,7 +331,7 @@ export function createPosterTokenColors(
   for (const { variable, scope, semanticType } of POSTER_TOKEN_SCOPES[language]) {
     const semantic = semanticType === undefined ? undefined : theme.semanticColors[semanticType];
     const semanticForeground = typeof semantic === "string" ? semantic : semantic?.foreground;
-    colors[variable] = semanticForeground ?? resolveTokenForeground(rules, [`source.${language}`, scope]) ?? defaultForeground;
+    colors[variable] = semanticForeground ?? resolveTokenForeground(rules, [ROOT_SCOPES[language], scope]) ?? defaultForeground;
   }
   return colors;
 }

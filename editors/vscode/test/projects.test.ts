@@ -45,7 +45,7 @@ test("the project root of a C/C++ file is the nearest directory with a build fil
   assert.equal(findProjectRoot(path.join(settingsRoot, "a.h"), (candidate) => settingsFiles.has(candidate)), settingsRoot);
 });
 
-test("Python, Rust and C/C++ files are source files", () => {
+test("Python, Rust, C/C++ and JavaScript/TypeScript files are source files", () => {
   assert.ok(isSourceLanguage("python") && isSourceLanguage("rust"));
   assert.ok(isSourceLanguage("cython"));
   assert.ok(isSourceLanguage("c") && isSourceLanguage("cpp"));
@@ -54,19 +54,29 @@ test("Python, Rust and C/C++ files are source files", () => {
   assert.equal(findSourceLanguage("/p/a.cc"), "cpp");
   assert.ok(!isSourceLanguage("toml"));
   assert.ok(isSourceFile("/p/a.py") && isSourceFile("/p/a.rs"));
-  assert.ok(!isSourceFile("/p/a.ts"));
+  assert.ok(!isSourceFile("/p/a.go"));
   assert.ok(isProjectFile("/p/Cargo.toml") && isProjectFile("/p/pyproject.toml"));
-  assert.ok(!isProjectFile("/p/package.json"));
+  assert.ok(isProjectFile("/p/package.json") && !isProjectFile("/p/tsconfig.json"));
 });
 
 test("the language of a source file comes from its extension", () => {
   assert.equal(findSourceLanguage("/p/a.py"), "python");
   assert.equal(findSourceLanguage("/p/a.rs"), "rust");
-  assert.equal(findSourceLanguage("/p/a.ts"), undefined);
+  assert.equal(findSourceLanguage("/p/a.go"), undefined);
 });
 
 test("language names are listed as alternatives", () => {
-  assert.equal(SOURCE_LANGUAGE_NAMES, "Python, Rust or C/C++");
+  assert.equal(SOURCE_LANGUAGE_NAMES, "Python, Rust, C/C++ or JavaScript/TypeScript");
   assert.equal(formatAlternatives(["C"]), "C");
   assert.equal(formatAlternatives(["C", "Python", "Rust"]), "C, Python or Rust");
+});
+
+test("a package.json file marks the root only without a project above it", () => {
+  const files = new Set(["/p/pyproject.toml", "/p/web/package.json"]);
+  const isFile = (candidate: string): boolean => files.has(candidate);
+  assert.equal(findProjectRoot("/p/web/src/a.ts", isFile), "/p");
+  files.delete("/p/pyproject.toml");
+  assert.equal(findProjectRoot("/p/web/src/a.ts", isFile), "/p/web");
+  assert.equal(findSourceLanguage("/p/web/src/a.tsx"), "typescript");
+  assert.ok(isSourceLanguage("javascriptreact"));
 });
