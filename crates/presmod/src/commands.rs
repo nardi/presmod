@@ -5,7 +5,7 @@
 //! tests can run them without a terminal. The parsing of the command line arguments is
 //! in `cli.rs`, and the server mode is in `server.rs`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -172,6 +172,54 @@ fn select_paths(
     Ok(CheckSelection::Paths(relative_paths))
 }
 
+/// Returns each selected path that no checked file matches, with the packages that select
+/// it, as the display path and the package names.
+///
+/// A path is checked when any loaded project checks a file at the path or below it, so a
+/// path that one language checks is not skipped. The empty path selects the whole project
+/// and is never skipped.
+fn find_skipped_paths<'a>(
+    loaded_projects: &'a [LoadedProject],
+    checked_projects: &[(CheckSelection, Vec<ModuleId>)],
+    checked_sets: &[BTreeSet<&str>],
+    path_displays: &[PathDisplay],
+) -> Vec<(String, Vec<&'a str>)> {
+    let mut skipped: Vec<(String, Vec<&'a str>)> = Vec::new();
+    let projects = loaded_projects
+        .iter()
+        .zip(checked_projects)
+        .zip(path_displays);
+    for ((loaded, (selection, _)), paths) in projects {
+        let CheckSelection::Paths(selected) = selection else {
+            continue;
+        };
+        let package = loaded.project.index.layout.package.as_str();
+        for path in selected.iter().filter(|path| !path.is_empty()) {
+            let is_checked = checked_sets.iter().any(|checked| {
+                checked.iter().any(|file| {
+                    *file == path
+                        || file
+                            .strip_prefix(path.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            });
+            if is_checked {
+                continue;
+            }
+            let display = paths.display(path);
+            match skipped.iter_mut().find(|(known, _)| *known == display) {
+                Some((_, packages)) => {
+                    if !packages.contains(&package) {
+                        packages.push(package);
+                    }
+                }
+                None => skipped.push((display, vec![package])),
+            }
+        }
+    }
+    skipped
+}
+
 /// Runs `presmod check`, writes the rule violations to `output` and the status lines to
 /// `status`, and returns whether it found an error.
 ///
@@ -245,11 +293,12 @@ where
         ViolationFormat::Json => write_violations_json(output, &groups),
     };
     write_result.map_err(CommandError::Output)?;
-    let file_count: usize = loaded_projects
+    let checked_sets: Vec<BTreeSet<&str>> = loaded_projects
         .iter()
         .zip(&checked_projects)
-        .map(|(loaded, (selection, _))| collect_checked_paths(&loaded.project, selection).len())
-        .sum();
+        .map(|(loaded, (selection, _))| collect_checked_paths(&loaded.project, selection))
+        .collect();
+    let file_count: usize = checked_sets.iter().map(BTreeSet::len).sum();
     if !check_options.coverage_paths.is_empty() {
         let report_time = check_options
             .coverage_paths
@@ -276,31 +325,23 @@ where
         .filter(|violation| violation.severity == Severity::Error)
         .count();
     let file_noun = if file_count == 1 { "file" } else { "files" };
-    // A selected path that matches no source file was skipped, for example a file with
-    // an extension that no language reads. The note keeps a silent pass visible in CI.
-    let skipped_count: usize = loaded_projects
-        .iter()
-        .zip(&checked_projects)
-        .map(|(loaded, (selection, _))| match selection {
-            CheckSelection::Paths(paths) => paths
-                .iter()
-                .filter(|path| {
-                    !loaded.files.iter().any(|file| {
-                        file.path == **path || file.path.starts_with(&format!("{path}/"))
-                    })
-                })
-                .count(),
-            CheckSelection::All => 0,
-        })
-        .sum();
-    if skipped_count > 0 {
-        let (skipped_noun, verb) = if skipped_count == 1 {
-            ("path", "matches")
+    // A selected path that no checked file matches is reported with its package, so that a
+    // silent pass stays visible in CI.
+    let skipped_paths = find_skipped_paths(
+        &loaded_projects,
+        &checked_projects,
+        &checked_sets,
+        &path_displays,
+    );
+    for (display, packages) in &skipped_paths {
+        let (package_noun, names) = if packages.len() == 1 {
+            ("package", format!("`{}`", packages[0]))
         } else {
-            ("paths", "match")
+            let quoted: Vec<String> = packages.iter().map(|name| format!("`{name}`")).collect();
+            ("packages", quoted.join(", "))
         };
         let _ = status.write_warning(format_args!(
-            "Skipped {skipped_count} selected {skipped_noun} that {verb} no source files."
+            "`{display}` matches no checked file of the selected {package_noun} {names}."
         ));
     }
     // The status lines are optional output, so an error that writes them is ignored.
@@ -667,10 +708,10 @@ mod tests {
         assert!(status.contains("Checked"), "{status}");
     }
 
-    /// A selected path that matches no source file produces a skipped-path warning, in
-    /// the singular for one path and in the plural for several.
+    /// A selected path that matches no checked file produces a warning for each path, and
+    /// the warning names the selected package.
     #[test]
-    fn a_selected_path_without_source_files_is_a_skipped_warning() {
+    fn a_selected_path_without_checked_files_is_a_warning_with_the_package() {
         let directory = write_project_directory(DEMO_FILES);
         let one = CheckOptions {
             paths: &[PathBuf::from("README.md")],
@@ -678,11 +719,15 @@ mod tests {
             coverage_paths: &[],
             language: None,
         };
-        let (_, _, status) = run_check_in(directory.path(), one);
+        let (result, _, status) = run_check_in(directory.path(), one);
+        assert!(!result.unwrap());
         assert!(
-            status.contains("Skipped 1 selected path that matches no source files."),
+            status.contains(
+                "warning: `README.md` matches no checked file of the selected package `demo`."
+            ),
             "{status}"
         );
+        assert!(status.contains("Checked 0 files in"), "{status}");
         let two = CheckOptions {
             paths: &[PathBuf::from("README.md"), PathBuf::from("LICENSE")],
             format: ViolationFormat::Text,
@@ -691,9 +736,118 @@ mod tests {
         };
         let (_, _, status) = run_check_in(directory.path(), two);
         assert!(
-            status.contains("Skipped 2 selected paths that match no source files."),
+            status.contains("`README.md` matches no checked file"),
             "{status}"
         );
+        assert!(
+            status.contains("`LICENSE` matches no checked file"),
+            "{status}"
+        );
+    }
+
+    /// A Python file outside the package is walked but not checked, so the warning names
+    /// its path.
+    #[test]
+    fn a_selected_file_outside_the_package_is_a_warning() {
+        let mut files = DEMO_FILES.to_vec();
+        files.push(("scripts/tool.py", "print('tool')\n"));
+        let directory = write_project_directory(&files);
+        let check_options = CheckOptions {
+            paths: &[PathBuf::from("scripts/tool.py")],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), check_options);
+        assert!(
+            status.contains(
+                "`scripts/tool.py` matches no checked file of the selected package `demo`."
+            ),
+            "{status}"
+        );
+    }
+
+    /// A selected path with a checked file and the project root have no warning.
+    #[test]
+    fn a_selected_path_with_checked_files_has_no_warning() {
+        let directory = write_project_directory(DEMO_FILES);
+        for path in ["src/demo/tokens.py", "src/demo", "."] {
+            let check_options = CheckOptions {
+                paths: &[PathBuf::from(path)],
+                format: ViolationFormat::Text,
+                coverage_paths: &[],
+                language: None,
+            };
+            let (_, _, status) = run_check_in(directory.path(), check_options);
+            assert!(!status.contains("warning:"), "{path}: {status}");
+        }
+    }
+
+    /// A path that only the Rust project checks has no warning in a mixed Python and Rust
+    /// project.
+    #[test]
+    fn a_path_checked_by_one_language_has_no_warning() {
+        let mut files = DEMO_FILES.to_vec();
+        files[0] = (
+            "pyproject.toml",
+            "[project]\nname = \"demo\"\n\n[tool.presmod]\n",
+        );
+        files.push((
+            "Cargo.toml",
+            "[package]\nname = \"other\"\n\n[package.metadata.presmod]\n",
+        ));
+        files.push(("src/lib.rs", "//! Other.\n"));
+        let directory = write_project_directory(&files);
+        let paths = [
+            PathBuf::from("src/lib.rs"),
+            PathBuf::from("src/demo/tokens.py"),
+        ];
+        let check_options = CheckOptions {
+            paths: &paths,
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), check_options);
+        assert!(!status.contains("warning:"), "{status}");
+        let paths = [PathBuf::from("README.md")];
+        let check_options = CheckOptions {
+            paths: &paths,
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        let (_, _, status) = run_check_in(directory.path(), check_options);
+        assert!(
+            status.contains(
+                "`README.md` matches no checked file of the selected packages `demo`, `other`."
+            ),
+            "{status}"
+        );
+    }
+
+    /// A file from standard input that is a checked file produces no warning.
+    #[test]
+    fn a_checked_standard_input_file_has_no_warning() {
+        let directory = write_project_directory(DEMO_FILES);
+        let options = LoadOptions {
+            override_file: Some((Path::new("src/demo/tokens.py"), String::new())),
+            ..cached_options(directory.path())
+        };
+        let mut output = AutoStream::new(Vec::new(), ColorChoice::Never);
+        let mut status = StatusWriter {
+            stream: AutoStream::new(Vec::new(), ColorChoice::Never),
+            is_quiet: false,
+        };
+        let check_options = CheckOptions {
+            paths: &[],
+            format: ViolationFormat::Text,
+            coverage_paths: &[],
+            language: None,
+        };
+        run_check(&mut output, &mut status, options, check_options, false).unwrap();
+        let status = String::from_utf8(status.stream.into_inner()).unwrap();
+        assert!(!status.contains("warning:"), "{status}");
     }
 
     /// The file count of `run_check` counts each Rust file once, although the layout lists
