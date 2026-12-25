@@ -1066,6 +1066,31 @@ mod tests {
         assert!(output.contains("<span class=\"mf\">1.5</span>"));
     }
 
+    /// `write_highlighted_js` gives each other kind of JavaScript/TypeScript token its class.
+    #[test]
+    fn javascript_tokens_have_classes() {
+        let code = "import x from \"a\"; // line\n/* block */ if (true) { this.value = new Foo(0x1F + Bar) }\nconst t = `text`; const r = /a+/; const j = <p>words</p>;";
+        let mut output = String::new();
+        write_highlighted_js(&mut output, code, &NameKinds::default()).unwrap();
+        for part in [
+            "<span class=\"kn\">import</span>",
+            "<span class=\"c1\">// line</span>",
+            "<span class=\"cm\">/* block */</span>",
+            "<span class=\"k\">if</span>",
+            "<span class=\"kc\">true</span>",
+            "<span class=\"bp\">this</span>",
+            "<span class=\"o\">=</span>",
+            "<span class=\"nc\">Foo</span>",
+            "<span class=\"mi\">0x1F</span>",
+            "<span class=\"nc\">Bar</span>",
+            "<span class=\"sb\">`text`</span>",
+            "<span class=\"sr\">/a+/</span>",
+            "words",
+        ] {
+            assert!(output.contains(part), "{part} not in {output}");
+        }
+    }
+
     /// `write_highlighted_cpp` gives a declaration keywords, types, a function name and
     /// punctuation their classes.
     #[test]

@@ -455,7 +455,7 @@ mod tests {
         join_path, relative_project_path, split_path, strip_directory, walk_project_files,
     };
     use crate::language::Language;
-    use crate::project_testing::write_project_directory;
+    use crate::project_testing::{load_memory_project, write_project_directory};
     use std::path::Path;
 
     /// The path helpers handle the empty directory and the absence of a separator.
@@ -653,5 +653,20 @@ mod tests {
         let rust_files = walk_project_files(directory.path(), Language::Rust);
         assert_eq!(rust_files.len(), 1);
         assert_eq!(rust_files[0].path, "src/demo/main.rs");
+    }
+
+    /// A directory with an `index` file is a target for its TypeScript package.
+    #[test]
+    fn a_directory_with_an_index_file_is_a_typescript_target() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/shapes/index.ts", "export const sides = 3;\n"),
+        ]);
+        let layout = &project.index.layout;
+        let root = &project.settings.project_root;
+        let found = layout
+            .resolve_target(Some("src/shapes"), root, root)
+            .unwrap();
+        assert_eq!(layout.source_modules[found].module_path, "demo.shapes");
     }
 }

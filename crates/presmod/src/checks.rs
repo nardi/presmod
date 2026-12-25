@@ -1156,4 +1156,18 @@ mod tests {
             );
         }
     }
+
+    /// The message for `PMI004` names the `export *` statement in a JavaScript/TypeScript
+    /// project.
+    #[test]
+    fn the_glob_message_for_typescript_names_the_export_statement() {
+        let files = [
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/index.ts", "export const sides = 3;\n"),
+        ];
+        assert_eq!(
+            write_project_message(&files, Rule::GlobReexport, None),
+            "The `export *` statement re-exports items without their names."
+        );
+    }
 }

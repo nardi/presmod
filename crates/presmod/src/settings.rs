@@ -1363,4 +1363,13 @@ PMC001 = "off"
             ["cpp"]
         );
     }
+
+    /// The settings of a JavaScript/TypeScript project are in the `typescript` table.
+    #[test]
+    fn typescript_settings_are_in_the_typescript_table() {
+        assert_eq!(
+            created_settings_path(Language::TypeScript, &toml::Table::new()),
+            ["typescript"]
+        );
+    }
 }

@@ -397,4 +397,17 @@ mod tests {
         assert_eq!(store.find("c.py"), None);
         assert!(store.get(first).has_syntax_errors());
     }
+
+    /// A TypeScript file reports its syntax errors and has no module-level statements.
+    #[test]
+    fn typescript_files_have_no_statements() {
+        let broken = SourceFile::parse(
+            Language::TypeScript,
+            "a.ts".to_owned(),
+            "const = ;\n".to_owned(),
+        );
+        assert_eq!(broken.language(), Language::TypeScript);
+        assert!(broken.has_syntax_errors());
+        assert!(broken.statements().is_empty());
+    }
 }

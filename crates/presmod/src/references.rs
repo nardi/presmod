@@ -672,4 +672,24 @@ mod tests {
         assert!(!is_dotted_path(Language::Python, "a."));
         assert!(!is_dotted_path(Language::Python, "a.2b"));
     }
+
+    /// A JavaScript/TypeScript file name refers to a module in the same package, and
+    /// `index.ts` refers to the package.
+    #[test]
+    fn script_file_names_refer_to_modules() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/a.ts", "export function draw() {}\n"),
+            ("src/b.utils.ts", "export function erase() {}\n"),
+        ]);
+        let resolver = resolver(&project.index, "demo.a", None);
+        let package = project.index.find_module("demo").unwrap();
+        let utilities = project.index.find_module("demo.b_utils").unwrap();
+        for (content, module) in [("index.ts", package), ("b.utils.ts", utilities)] {
+            assert!(matches!(
+                resolver.resolve_code_span(content),
+                ReferenceResolution::Linked(LinkTarget::Poster { module: found }) if found == module
+            ));
+        }
+    }
 }

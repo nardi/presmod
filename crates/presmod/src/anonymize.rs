@@ -1227,4 +1227,40 @@ mod tests {
         assert_eq!(before.macro_calls.len(), after.macro_calls.len());
         assert_eq!(after.macro_calls[0].name, "TEST_CASE");
     }
+
+    /// The function `Anonymizer::source` replaces the names, literals and comments in a
+    /// TypeScript file and keeps the keywords and the test functions.
+    #[test]
+    fn typescript_identifiers_literals_and_comments_are_replaced() {
+        let source = "// Secret helper\nexport function loginUser(token: string) {\n  return token + `tail ${42}` + /etc/.source + 'pass\\n\\\ncontinued';\n}\nconst view = <p>hidden words</p>;\ntest(\"logs in\", () => loginUser(\"abc\"));\n";
+        let result = Anonymizer::new()
+            .source(Language::TypeScript, "demo.tsx", source)
+            .unwrap();
+        for secret in [
+            "Secret",
+            "loginUser",
+            "token",
+            "tail",
+            "42",
+            "etc",
+            "pass",
+            "hidden",
+            "logs",
+            "abc",
+        ] {
+            assert!(!result.contains(secret), "{secret} in {result}");
+        }
+        assert!(result.contains("export function "), "{result}");
+        assert!(result.contains("test(\""), "{result}");
+        assert_eq!(result.lines().count(), source.lines().count());
+    }
+
+    /// The function `Anonymizer::source` returns no text for a TypeScript file with a
+    /// syntax error.
+    #[test]
+    fn typescript_with_a_syntax_error_is_not_anonymized() {
+        let result =
+            Anonymizer::new().source(Language::TypeScript, "demo.ts", "const secret = ;\n");
+        assert_eq!(result, None);
+    }
 }

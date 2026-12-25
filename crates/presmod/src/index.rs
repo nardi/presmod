@@ -823,4 +823,22 @@ mod tests {
         assert_eq!(index.module_path(ModuleId(0)), "demo");
         assert_eq!(to_module_id(usize::MAX), ModuleId(u32::MAX));
     }
+
+    /// A default import of a module refers to the definition that the module exports as
+    /// `default`.
+    #[test]
+    fn a_default_import_refers_to_the_default_export() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/a.ts", "export default function draw() {}\n"),
+        ]);
+        let module = project.index.find_module("demo.a").unwrap();
+        assert_eq!(
+            project.index.resolve_attribute(module, "default", 0),
+            NameTarget::Definition {
+                module,
+                name: "draw",
+            }
+        );
+    }
 }
