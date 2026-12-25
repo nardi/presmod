@@ -402,7 +402,8 @@ define_rules! {
                       each behavior that a reader must know.",
             },
             Rust: {
-                details: "The test module is the `tests` module at the end of the file.",
+                details: "The test module is the `tests` module at the end of the file. A file with \
+                          `#[cfg(test)] mod tests;` violates `PMT002` and not `PMT001`.",
                 fix: "Add `#[cfg(test)] mod tests { ... }` at the end of the file. Add `//!` comments \
                       and one `#[test]` function for each behavior that a reader must know.",
             },
@@ -419,7 +420,12 @@ define_rules! {
                       demonstrations follow the code that they show.",
         profiles: {
             Rust: {
-                fix: "Write `#[cfg(test)] mod tests { ... }` as the last item of the file.",
+                details: "`#[cfg(test)] mod tests;` declares a `tests` module in another file, such as \
+                          `src/tests.rs`. That file is not a source module, so it has no poster and \
+                          no rule applies to it. The poster of the declaring file has no \
+                          demonstrations, but the file does not also violate `PMT001` and `PMC001`.",
+                fix: "Write `#[cfg(test)] mod tests { ... }` as the last item of the file. If the tests \
+                      are in another file, move them into this module.",
             },
         },
     },
@@ -860,7 +866,8 @@ defines each helper and fixture above the tests that use it.
 - The public interface contains the items that are not private and the items that `pub use` \
 items bind, in the order of their declarations. The `#[cfg(test)]` module `tests` is not in it.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A \
-`#[test]` function is a demonstration, and a module in `tests` is a chapter.
+`#[test]` function is a demonstration, and a module in `tests` is a chapter. The file of a \
+`#[cfg(test)] mod tests;` declaration is not a source module and has no poster.
 - Each module is in its own file. An `impl` block is in the module of its type, or for a \
 trait `impl`, in the package of the trait or of the type.
 - The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in \

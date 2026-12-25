@@ -5,7 +5,7 @@
 //! tests can run them without a terminal. The parsing of the command line arguments is
 //! in `cli.rs`, and the server mode is in `server.rs`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -325,14 +325,31 @@ where
         .filter(|violation| violation.severity == Severity::Error)
         .count();
     let file_noun = if file_count == 1 { "file" } else { "files" };
+    // The paths of external test files have their own warning, which names the reason.
+    let mut test_paths: HashSet<String> = HashSet::new();
+    let projects = loaded_projects
+        .iter()
+        .zip(&checked_projects)
+        .zip(&path_displays);
+    for ((loaded, (selection, _)), paths) in projects {
+        for (path, declaring_file) in find_skipped_test_paths(loaded, selection) {
+            let display = paths.display(path);
+            let _ = status.write_warning(format_args!(
+                "Skipped `{display}`, because it contains the tests of `{}`.",
+                paths.display(declaring_file)
+            ));
+            test_paths.insert(display);
+        }
+    }
     // A selected path that no checked file matches is reported with its package, so that a
     // silent pass stays visible in CI.
-    let skipped_paths = find_skipped_paths(
+    let mut skipped_paths = find_skipped_paths(
         &loaded_projects,
         &checked_projects,
         &checked_sets,
         &path_displays,
     );
+    skipped_paths.retain(|(display, _)| !test_paths.contains(display));
     for (display, packages) in &skipped_paths {
         let (package_noun, names) = if packages.len() == 1 {
             ("package", format!("`{}`", packages[0]))
@@ -361,6 +378,38 @@ where
         let _ = loaded.cache.save();
     }
     Ok(error_count > 0)
+}
+
+/// Returns each selected path whose source files are all external test files, with the path
+/// of the file that declares the `tests` module.
+///
+/// The linter does not check an external test file, so these paths give no violations.
+fn find_skipped_test_paths<'l>(
+    loaded: &'l LoadedProject,
+    selection: &'l CheckSelection,
+) -> Vec<(&'l str, &'l str)> {
+    let CheckSelection::Paths(paths) = selection else {
+        return Vec::new();
+    };
+    let external_test_files = &loaded.project.index.layout.external_test_files;
+    let find_external_test_file = |path: &str| {
+        external_test_files
+            .iter()
+            .find(|external| external.path == path)
+    };
+    paths
+        .iter()
+        .filter_map(|path| {
+            let mut selected_files = loaded
+                .files
+                .iter()
+                .filter(|file| file.path == *path || file.path.starts_with(&format!("{path}/")));
+            let first = find_external_test_file(&selected_files.next()?.path)?;
+            selected_files
+                .all(|file| find_external_test_file(&file.path).is_some())
+                .then_some((path.as_str(), first.declaring_file.as_str()))
+        })
+        .collect()
 }
 
 /// The options for `presmod diff`.

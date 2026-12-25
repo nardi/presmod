@@ -279,6 +279,9 @@ pub enum DemonstrationsSection<'a> {
     /// expected path of the test file, or `None` when the test module is part of the
     /// source file.
     MissingTestModule { expected_path: Option<&'a str> },
+    /// The Rust module declares its `tests` module with `mod tests;`, so the tests are in
+    /// another file.
+    ExternalTestModule,
     /// The test file name is the same for this module and the other modules.
     SharedTestFile { others: &'a [ModuleId] },
     /// The test file exists and contains no tests.

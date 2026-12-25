@@ -20,6 +20,7 @@ use crate::poster_model::{
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
+use crate::summaries::TestModule;
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// The files and the data that a poster is created from.
@@ -85,6 +86,11 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
         (TestFileState::Found { .. }, Some(test_file)) if is_rust => {
             if has_inline_tests(source) {
                 create_demonstrations_section(test_file, sink)
+            } else if matches!(
+                index.module(module).summary.test_module,
+                TestModule::External { .. }
+            ) {
+                DemonstrationsSection::ExternalTestModule
             } else if has_definitions {
                 sink.report(Rule::MissingTestModule, file, ViolationLocation::File, None);
                 DemonstrationsSection::MissingTestModule {
@@ -131,7 +137,8 @@ pub fn create_poster<'a>(inputs: &PosterInputs<'a>, sink: &mut ViolationSink<'a>
 /// reports `PMC001` and `PMC002`.
 ///
 /// `PMC001` and `PMC002` need the module's own test file. Without one, `PMT001` or `PMT004`
-/// already explains the missing demonstrations.
+/// already explains the missing demonstrations. `PMC001` also needs a `tests` module in the
+/// same file, because `PMT002` explains the missing demonstrations otherwise.
 fn complete_definitions<'a>(
     inputs: &PosterInputs<'a>,
     entries: &mut [InterfaceEntry<'a>],
@@ -153,7 +160,10 @@ fn complete_definitions<'a>(
         };
         let name_use = demonstrated.remove(entry.name).unwrap_or_default();
         definition.demonstrations = name_use.demonstrations;
-        if definition.demonstrations.is_empty() && !name_use.in_setup_code {
+        if definition.demonstrations.is_empty()
+            && !name_use.in_setup_code
+            && !matches!(demonstrations, DemonstrationsSection::ExternalTestModule)
+        {
             sink.report(
                 Rule::UndemonstratedItem,
                 file,
@@ -212,7 +222,7 @@ mod tests {
     use crate::poster_model::InterfaceSection;
     use crate::poster_model::Numbering;
     use crate::poster_model::Poster;
-    use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, load_memory_project, render_markdown_poster};
     use crate::rules::Rule;
     use crate::settings::RuleLevels;
     use crate::violations::ViolationSink;
@@ -313,5 +323,57 @@ mod tests {
             []
         );
         assert_eq!(rules_for("__all__ = []\n"), [Rule::MissingModuleDocs]);
+    }
+
+    /// The crate `demo` with `#[cfg(test)] mod tests;` and the tests in `src/tests.rs`.
+    const EXTERNAL_TESTS_FILES: &[(&str, &str)] = &[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        (
+            "src/lib.rs",
+            "//! Contains `double`, which doubles a number.\n\n/// Returns `number` times two.\npub fn double(number: u32) -> u32 {\n    number * 2\n}\n\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "src/tests.rs",
+            "use crate::double;\n\n/// Doubles a small number.\n#[test]\nfn small_number() {\n    assert_eq!(double(2), 4);\n}\n",
+        ),
+    ];
+
+    /// The poster of a module with an external `tests` module has a note in place of the
+    /// demonstrations, also when the tests file does not exist.
+    ///
+    /// The poster has no `PMT001` and no `PMC001`, and the linter reports `PMT002`.
+    #[test]
+    fn an_external_test_module_has_a_note_on_the_poster() {
+        for files in [EXTERNAL_TESTS_FILES, &EXTERNAL_TESTS_FILES[..2]] {
+            let (markdown, violations) = render_markdown_poster(files, "demo");
+            assert_eq!(violations, []);
+            assert!(
+                markdown
+                    .contains("> **PMT002** The `tests` module of this module is in another file"),
+                "{markdown}"
+            );
+            assert!(!markdown.contains("## Contents"), "{markdown}");
+        }
+        let settings = "[package]\nname = \"demo\"\n\n[package.metadata.presmod.lint.rules]\nPMT002 = \"off\"\n";
+        let (markdown, violations) =
+            render_markdown_poster(&[("Cargo.toml", settings), EXTERNAL_TESTS_FILES[1]], "demo");
+        assert_eq!(violations, []);
+        assert!(!markdown.contains("## Demonstrations"), "{markdown}");
+    }
+
+    /// A module without a `tests` module with `#[cfg(test)]` violates `PMT001` and `PMC001`.
+    #[test]
+    fn a_module_without_a_test_module_is_still_reported() {
+        let source = EXTERNAL_TESTS_FILES[1].1;
+        for text in [
+            source.replace("\n#[cfg(test)]\nmod tests;\n", ""),
+            source.replace("#[cfg(test)]\n", ""),
+        ] {
+            let files = [EXTERNAL_TESTS_FILES[0], ("src/lib.rs", text.as_str())];
+            let (_, violations) = render_markdown_poster(&files, "demo");
+            let rules: Vec<Rule> = violations.into_iter().map(|(rule, _)| rule).collect();
+            assert!(rules.contains(&Rule::MissingTestModule), "{rules:?}");
+            assert!(rules.contains(&Rule::UndemonstratedItem), "{rules:?}");
+        }
     }
 }

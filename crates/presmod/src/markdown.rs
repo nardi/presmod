@@ -1053,6 +1053,20 @@ impl<'a, W: Write> PosterWriter<'_, 'a, '_, W> {
                 }
                 Ok(())
             }
+            DemonstrationsSection::ExternalTestModule => {
+                if self.poster.shows_note(Rule::MisplacedTestModule) {
+                    self.output
+                        .write_str("## Demonstrations {#demonstrations}\n\n")?;
+                    write_note(
+                        self.output,
+                        Rule::MisplacedTestModule,
+                        format_args!(
+                            "The `tests` module of this module is in another file, so the poster has no demonstrations."
+                        ),
+                    )?;
+                }
+                Ok(())
+            }
             DemonstrationsSection::SharedTestFile { others } => {
                 if self.poster.shows_note(Rule::SharedTestFile) {
                     self.output

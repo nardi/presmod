@@ -308,6 +308,83 @@ fn the_language_option_reads_a_project_file_without_a_table() {
     assert!(read_stderr(&output).contains("No `Cargo.toml` is in"));
 }
 
+/// Creates a Rust project whose `src/lib.rs` declares the tests in `src/tests.rs`.
+fn create_external_tests_project() -> TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let source = "//! Contains `double`, which doubles a number.\n\n/// Returns `number` times two.\npub fn double(number: u32) -> u32 {\n    number * 2\n}\n\n#[cfg(test)]\nmod tests;\n";
+    let tests = "use crate::double;\n\n/// Doubles a small number.\n#[test]\nfn small_number() {\n    assert_eq!(double(2), 4);\n}\n";
+    fs::create_dir(directory.path().join("src")).unwrap();
+    for (path, text) in [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+        ("src/tests.rs", tests),
+    ] {
+        fs::write(directory.path().join(path), text).unwrap();
+    }
+    directory
+}
+
+/// `#[cfg(test)] mod tests;` violates only `PMT002`, with and without a cached summary.
+#[test]
+fn check_reports_an_external_tests_module_once() {
+    let directory = create_external_tests_project();
+    for _ in 0..2 {
+        let output = run_presmod(directory.path(), &["check"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            read_stdout(&output),
+            "src/lib.rs:8: error[PMT002] The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file.\n"
+        );
+    }
+}
+
+/// `check` skips an external test file with a warning, `show` returns an error for it, and
+/// `diff` compares its declaring module.
+#[test]
+fn commands_do_not_read_an_external_test_file_as_a_module() {
+    let directory = create_external_tests_project();
+    let root = directory.path();
+    for arguments in [
+        &["check", "src/tests.rs"][..],
+        &["check", "--stdin-filename", "src/tests.rs"],
+    ] {
+        let output = run_presmod_with_input(root, arguments, "fn helper() {}\n");
+        assert!(output.status.success());
+        assert_eq!(read_stdout(&output), "");
+        let status = read_stderr(&output);
+        assert!(
+            status
+                .contains("Skipped `src/tests.rs`, because it contains the tests of `src/lib.rs`."),
+            "{status}"
+        );
+        // The path has only the warning that names the reason.
+        assert!(!status.contains("matches no checked file"), "{status}");
+    }
+    let output = run_presmod(root, &["show", "--print", "src/tests.rs"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = read_stderr(&output);
+    assert!(
+        error.contains("The file `src/tests.rs` contains the tests of `src/lib.rs`"),
+        "{error}"
+    );
+
+    run_git(root, &["init", "--quiet"]);
+    run_git(root, &["add", "."]);
+    run_git(
+        root,
+        &["commit", "--quiet", "--message", "chore: Add the crate"],
+    );
+    let source = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    let inline = source.replace("mod tests;", "mod tests {\n    //! Doubles numbers.\n\n    use crate::double;\n\n    /// Doubles a small number.\n    #[test]\n    fn small_number() {\n        assert_eq!(double(2), 4);\n    }\n}");
+    fs::write(root.join("src/lib.rs"), inline).unwrap();
+    fs::remove_file(root.join("src/tests.rs")).unwrap();
+    let output = run_presmod(root, &["diff", "--print"]);
+    assert!(output.status.success(), "{}", read_stderr(&output));
+    let changes = read_stdout(&output);
+    assert!(changes.contains("# `demo`"), "{changes}");
+    assert!(!changes.contains("demo::tests"), "{changes}");
+}
+
 #[test]
 fn check_paths_and_the_exit_status_apply_to_each_language() {
     let directory = copy_mixed_fixture(true);

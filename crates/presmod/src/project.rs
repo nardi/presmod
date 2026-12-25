@@ -6,13 +6,14 @@
 //! from the cache where it can, and `Project::parse_module` parses the files for a poster
 //! when a command needs them.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use crate::cache::Cache;
-use crate::frontend::{discover_layout, summarize_file};
+use crate::frontend::{discover_layout, find_test_module_files, summarize_file};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
 use crate::layout::{LayoutError, ProjectFile};
@@ -119,7 +120,7 @@ impl Project {
         reader: &mut R,
         cache: &mut Cache,
     ) -> Result<Project, ProjectError> {
-        let layout = discover_layout(&settings, files).map_err(ProjectError::Layout)?;
+        let mut layout = discover_layout(&settings, files.clone()).map_err(ProjectError::Layout)?;
         let mut sources = SourceStore::new(settings.language);
         let mut module_sources = Vec::with_capacity(layout.source_modules.len());
         let mut companion_sources = Vec::with_capacity(layout.source_modules.len());
@@ -158,6 +159,27 @@ impl Project {
             module_summaries.push(summary);
             module_sources.push(file);
             companion_sources.push(companions);
+        }
+        let external_test_files = find_test_module_files(&layout, &module_summaries);
+        if !external_test_files.is_empty() {
+            // The layout is created again without the external test files, because a module
+            // is a package only when its directory contains other modules.
+            let external_paths: HashSet<&str> = external_test_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect();
+            let is_module: Vec<bool> = layout
+                .source_modules
+                .iter()
+                .map(|module| !external_paths.contains(module.file.path.as_str()))
+                .collect();
+            let mut remaining_files = files;
+            remaining_files.retain(|file| !external_paths.contains(file.path.as_str()));
+            layout = discover_layout(&settings, remaining_files).map_err(ProjectError::Layout)?;
+            layout.external_test_files = external_test_files;
+            retain_positions(&mut module_summaries, &is_module);
+            retain_positions(&mut module_sources, &is_module);
+            retain_positions(&mut companion_sources, &is_module);
         }
         let mut test_sources = Vec::with_capacity(layout.test_files.len());
         let mut test_summaries = Vec::with_capacity(layout.test_files.len());
@@ -243,6 +265,12 @@ impl Project {
     pub fn test_source(&self, test_file: usize) -> Option<&SourceFile> {
         self.test_sources[test_file].map(|file| self.sources.get(file))
     }
+}
+
+/// Removes the values from `values` whose position in `is_retained` is false.
+fn retain_positions<T>(values: &mut Vec<T>, is_retained: &[bool]) {
+    let mut flags = is_retained.iter();
+    values.retain(|_| flags.next().is_some_and(|flag| *flag));
 }
 
 /// Reads and parses one file and adds it to the store.
@@ -591,5 +619,66 @@ mod tests {
             files: Default::default(),
         };
         assert_eq!(memory_reader.summary_key(&file), SummaryKey::Uncached);
+    }
+
+    /// A file that a parent module declares with `#[cfg(test)] mod tests;` is not a source
+    /// module, and its parent is a package only if it has other modules.
+    #[test]
+    fn external_test_files_are_not_source_modules() {
+        let words = "//! Counts words.\n\n#[cfg(test)]\nmod tests;\n";
+        let project = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "//! Counts words.\n"),
+            (
+                "src/plain.rs",
+                "//! Has no test configuration.\n\nmod tests;\n",
+            ),
+            ("src/plain/tests.rs", "//! Is a source module.\n"),
+            ("src/words.rs", words),
+            ("src/words/tests.rs", "mod helpers;\n"),
+            ("src/words/tests/helpers.rs", "fn help() {}\n"),
+            ("src/zebras.rs", "//! Counts zebras.\n"),
+        ]);
+        let index = &project.index;
+        let module_paths: Vec<&str> = index
+            .module_ids()
+            .map(|module| index.module_path(module))
+            .collect();
+        assert_eq!(
+            module_paths,
+            [
+                "demo",
+                "demo.plain",
+                "demo.plain.tests",
+                "demo.words",
+                "demo.zebras",
+            ]
+        );
+        assert!(index.is_package(index.find_module("demo.plain").unwrap()));
+        assert!(!index.is_package(index.find_module("demo.words").unwrap()));
+        // Each position has the summary and the parsed file of the same module.
+        let zebras = index.find_module("demo.zebras").unwrap();
+        assert_eq!(
+            index.module(zebras).summary.docstring_summary.as_deref(),
+            Some("Counts zebras.")
+        );
+        assert_eq!(project.module_source(zebras).unwrap().path, "src/zebras.rs");
+        assert_eq!(
+            project
+                .test_source(index.test_file(zebras).unwrap())
+                .unwrap()
+                .path,
+            "src/zebras.rs"
+        );
+        let external_paths: Vec<&str> = index
+            .layout
+            .external_test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(
+            external_paths,
+            ["src/words/tests.rs", "src/words/tests/helpers.rs"]
+        );
     }
 }

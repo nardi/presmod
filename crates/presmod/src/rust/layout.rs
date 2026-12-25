@@ -1,20 +1,24 @@
 //! Contains `discover_rust_layout`, which finds the crate, its modules and its test
-//! files from the paths of the Rust files.
+//! files from the paths of the Rust files, and `find_external_test_files`, which finds
+//! the files that are not modules because they contain the tests of another file.
 //!
 //! The module tree comes from the file names, as the `mod` declarations do for a crate
 //! without `#[path]` attributes. This keeps the layout independent of the file content,
 //! so the cache can decide from the file metadata alone whether to read a file. A file
 //! that no `mod` declaration reaches is still a module, and the rules for modules
-//! apply to it.
+//! apply to it. The only declaration that changes the layout is `#[cfg(test)] mod tests;`,
+//! which the summaries contain.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::language::Language;
 use crate::layout::{
-    LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, join_path, split_path,
-    strip_directory,
+    ExternalTestFile, LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, join_path,
+    normalize_path, path_to_string, split_path, strip_directory,
 };
 use crate::settings::Settings;
+use crate::summaries::{FileSummary, TestModule};
 
 /// A crate that has a `src/lib.rs` file.
 struct CrateCandidate {
@@ -143,6 +147,64 @@ pub fn discover_rust_layout(
     ))
 }
 
+/// Returns the dotted path of the module that `declaring_module` declares with
+/// `#[cfg(test)] mod tests;`, or `None` if the file is not a source module.
+///
+/// A `path` from a `#[path]` attribute is relative to the directory of the declaring file.
+fn find_declared_test_module<'l>(
+    layout: &'l ProjectLayout,
+    declaring_module: &SourceModuleFile,
+    path: Option<&str>,
+) -> Option<&'l str> {
+    let position = match path {
+        None => layout.find_module(&format!("{}.tests", declaring_module.module_path)),
+        Some(path) => {
+            let directory = split_path(&declaring_module.file.path).0;
+            let file_path = normalize_path(&Path::new(directory).join(path));
+            layout.find_module_file(&path_to_string(&file_path))
+        }
+    }?;
+    Some(&layout.source_modules[position].module_path)
+}
+
+/// Returns the files that contain an external `tests` module or a module below it, with
+/// `summaries` as the summaries of the source modules in `layout`.
+///
+/// A `#[path]` attribute can also name the declaring file or the file of a parent module.
+/// Such a file stays a source module, so the crate root is never in the result.
+pub fn find_external_test_files(
+    layout: &ProjectLayout,
+    summaries: &[FileSummary],
+) -> Vec<ExternalTestFile> {
+    let is_in_module = |module_path: &str, parent: &str| {
+        module_path
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut external_test_files: Vec<ExternalTestFile> = Vec::new();
+    for (module, summary) in layout.source_modules.iter().zip(summaries) {
+        let TestModule::External { path } = &summary.test_module else {
+            continue;
+        };
+        let test_module = find_declared_test_module(layout, module, path.as_deref())
+            .filter(|test_module| !is_in_module(&module.module_path, test_module));
+        external_test_files.extend(
+            layout
+                .source_modules
+                .iter()
+                .filter(|candidate| {
+                    test_module.is_some_and(|parent| is_in_module(&candidate.module_path, parent))
+                })
+                .map(|candidate| ExternalTestFile {
+                    path: candidate.file.path.clone(),
+                    module_path: candidate.module_path.clone(),
+                    declaring_file: module.file.path.clone(),
+                }),
+        );
+    }
+    external_test_files
+}
+
 /// Creates the record for the module in one file.
 ///
 /// The files `lib.rs` and `mod.rs` and a file `name.rs` next to a directory `name` are
@@ -179,12 +241,14 @@ fn create_rust_module(
 
 #[cfg(test)]
 mod tests {
-    //! Tests for the module tree that `discover_rust_layout` finds.
+    //! Tests for the module tree that `discover_rust_layout` finds, and for the test files
+    //! that `find_external_test_files` finds.
 
-    use super::discover_rust_layout;
+    use super::{discover_rust_layout, find_external_test_files};
     use crate::layout::LayoutError;
     use crate::layout::ProjectFile;
     use crate::settings::Settings;
+    use crate::summaries::{AllItems, CInterface, FileSummary, TestModule};
 
     /// Creates the project files for the paths.
     fn create_files(paths: &[&str]) -> Vec<ProjectFile> {
@@ -329,5 +393,114 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layout.source_modules.len(), 1);
+    }
+
+    /// The summary of a module, which declares an external `tests` module or no `tests` module.
+    fn create_summary(test_module: TestModule) -> FileSummary {
+        FileSummary {
+            docstring_summary: None,
+            all_items: AllItems::Undeclared,
+            definitions: Vec::new(),
+            imports: Vec::new(),
+            extern_items: Vec::new(),
+            c_interface: CInterface::Empty,
+            tests: Vec::new(),
+            has_macro_items: false,
+            test_module,
+        }
+    }
+
+    /// Returns the external test files among `paths`, each with its declaring file. Each
+    /// declaration is a file with its `#[path]` attribute.
+    fn find_test_files(
+        paths: &[&str],
+        declarations: &[(&str, Option<&str>)],
+    ) -> Vec<(String, String)> {
+        let layout = discover_rust_layout(&create_settings(), create_files(paths)).unwrap();
+        let summaries: Vec<FileSummary> = layout
+            .source_modules
+            .iter()
+            .map(|module| {
+                let declaration = declarations
+                    .iter()
+                    .find(|(declaring_file, _)| *declaring_file == module.file.path);
+                create_summary(declaration.map_or(TestModule::Absent, |(_, path)| {
+                    TestModule::External {
+                        path: path.map(str::to_owned),
+                    }
+                }))
+            })
+            .collect();
+        find_external_test_files(&layout, &summaries)
+            .into_iter()
+            .map(|file| (file.path, file.declaring_file))
+            .collect()
+    }
+
+    /// The file of a `mod tests;` declaration is `tests.rs` or `tests/mod.rs` in the module
+    /// directory, and the modules below it are also test files.
+    #[test]
+    fn an_external_test_module_is_in_the_module_directory() {
+        let paths = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "src/tests/helpers.rs",
+            "src/tests_of_time.rs",
+            "src/words.rs",
+            "src/words/tests/mod.rs",
+            "src/shapes/mod.rs",
+            "src/shapes/tests.rs",
+        ];
+        let find = |declaring_file| find_test_files(&paths, &[(declaring_file, None)]);
+        let expected =
+            |path: &str, declaring_file: &str| (path.to_owned(), declaring_file.to_owned());
+        assert_eq!(
+            find("src/lib.rs"),
+            [
+                expected("src/tests.rs", "src/lib.rs"),
+                expected("src/tests/helpers.rs", "src/lib.rs"),
+            ]
+        );
+        assert_eq!(
+            find("src/words.rs"),
+            [expected("src/words/tests/mod.rs", "src/words.rs")]
+        );
+        assert_eq!(
+            find("src/shapes/mod.rs"),
+            [expected("src/shapes/tests.rs", "src/shapes/mod.rs")]
+        );
+        // The file of this declaration does not exist.
+        assert_eq!(find("src/tests_of_time.rs"), []);
+        assert_eq!(find_test_files(&paths, &[]), []);
+    }
+
+    /// A `#[path]` attribute is relative to the directory of the declaring file, and it cannot
+    /// turn the declaring file or a parent module into a test file.
+    #[test]
+    fn a_path_attribute_selects_the_test_file() {
+        let paths = [
+            "src/lib.rs",
+            "src/words.rs",
+            "src/words/count.rs",
+            "src/words_tests.rs",
+        ];
+        let find = |declaring_file, path| {
+            let test_files = find_test_files(&paths, &[(declaring_file, Some(path))]);
+            test_files
+                .into_iter()
+                .map(|(test_file, _)| test_file)
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            find("src/words.rs", "words_tests.rs"),
+            ["src/words_tests.rs"]
+        );
+        assert_eq!(
+            find("src/words/count.rs", "../words_tests.rs"),
+            ["src/words_tests.rs"]
+        );
+        assert_eq!(find("src/words.rs", "../tests/words.rs"), [""; 0]);
+        assert_eq!(find("src/words.rs", "words.rs"), [""; 0]);
+        assert_eq!(find("src/words.rs", "lib.rs"), [""; 0]);
     }
 }

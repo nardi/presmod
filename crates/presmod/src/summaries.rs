@@ -88,14 +88,15 @@ pub enum CInterface {
 }
 
 /// The `tests` module with `#[cfg(test)]` in a Rust file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestModule {
     /// The file has no such module, or the file is not a Rust source module.
     Absent,
     /// The module has its body in the file.
     Inline,
-    /// The file has the declaration `mod tests;`, and the body is in another file.
-    External,
+    /// The file has the declaration `mod tests;`, and the body is in another file. The
+    /// path is the value of the `#[path]` attribute, or `None` without the attribute.
+    External { path: Option<String> },
 }
 
 /// The facts about one file that the index and the other posters need.
