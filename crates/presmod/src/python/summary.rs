@@ -18,6 +18,7 @@ use crate::python::interface::{
 use crate::sources::SourceFile;
 use crate::summaries::{
     AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternItem, FileRole, FileSummary,
+    TestModule,
 };
 
 /// Returns whether a function name is a test function name for pytest.
@@ -131,6 +132,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         c_interface,
         tests,
         has_macro_items: false,
+        test_module: TestModule::Absent,
     }
 }
 

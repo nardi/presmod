@@ -87,6 +87,17 @@ pub enum CInterface {
     Declared(Vec<String>),
 }
 
+/// The `tests` module with `#[cfg(test)]` in a Rust file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestModule {
+    /// The file has no such module, or the file is not a Rust source module.
+    Absent,
+    /// The module has its body in the file.
+    Inline,
+    /// The file has the declaration `mod tests;`, and the body is in another file.
+    External,
+}
+
 /// The facts about one file that the index and the other posters need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
@@ -108,6 +119,11 @@ pub struct FileSummary {
     /// the summary does not list, so the checks for imported names skip such a module.
     #[serde(default)]
     pub has_macro_items: bool,
+    /// The `tests` module in a Rust source module.
+    ///
+    /// The field has no `serde` default. A cached summary without the field therefore
+    /// does not load, and `presmod` reads the file again.
+    pub test_module: TestModule,
 }
 
 /// Merges the summary of a companion file, such as a `.pxd` or `.pyi` file, into the
@@ -184,7 +200,7 @@ mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
         AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternItem, FileRole,
-        FileSummary, merge_companion_summary,
+        FileSummary, TestModule, merge_companion_summary,
     };
     use crate::imports::{ImportBinding, ImportLocation, ImportSummary, ModuleFile};
     use crate::language::Language;
@@ -207,6 +223,7 @@ mod tests {
             c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         };
         let companion = FileSummary {
             docstring_summary: Some("Companion docs.".to_owned()),
@@ -248,6 +265,7 @@ mod tests {
             ]),
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         };
         merge_companion_summary(&mut module, "src/demo/_native.pxd", 0, companion);
         assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
@@ -288,6 +306,7 @@ mod tests {
             c_interface: CInterface::Empty,
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         };
         let companion = FileSummary {
             docstring_summary: None,
@@ -301,6 +320,7 @@ mod tests {
             c_interface: CInterface::Declared(vec!["ignored".to_owned()]),
             tests: Vec::new(),
             has_macro_items: false,
+            test_module: TestModule::Absent,
         };
         merge_companion_summary(&mut module, "src/demo/_native.pyi", 0, companion);
         assert!(module.all_items.contains("run"));

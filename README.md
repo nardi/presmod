@@ -922,7 +922,7 @@ A language profile maps the terms of the convention to one language. It also add
 | Item docs | Docstring | `///` comments |
 | Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level |
 | Re-exported item | Item that an import binds | Item that a `pub use` item binds |
-| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order |
+| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order, without the test module |
 | Demonstration | Test function | `#[test]` function |
 | Chapter | Test class | Module in the `tests` module |
 
@@ -964,7 +964,7 @@ A Rust module is a source file. The module path follows from the file path, as i
 
 A Rust path on the command line and in the docs uses `::` as the separator. It can start with `crate` for the top-level module. In the docs, it can also start with `self` or `super`, which are relative to the module of the docs. In the docs in the `tests` module, `super` is the source module. A path with `.` as the separator, such as `demo.tokens`, is also accepted.
 
-The test module is the inline `#[cfg(test)] mod tests` at the end of the source module, so both modules are in one file. A module in the `tests` module is a chapter. The docs for a chapter are its `///` comments or the `//!` comments in its body.
+The test module is the inline `#[cfg(test)] mod tests` at the end of the source module, so both modules are in one file. The test module is not part of the public interface, whatever its visibility is. Other modules can therefore share the helpers in a `pub(crate) mod tests`. A module in the `tests` module is a chapter. The docs for a chapter are its `///` comments or the `//!` comments in its body.
 
 A project import is a top-level `use` item. For the storyline, the declaration of a function is its signature. The declaration of another item, such as a struct or a trait, is the whole item.
 
