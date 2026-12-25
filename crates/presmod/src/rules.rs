@@ -598,7 +598,8 @@ define_rules! {
             Rust: {
                 details: "An import from a module that contains a macro item is skipped, because \
                           `presmod` does not expand macros. An import of the `#[cfg(test)]` module \
-                          `tests` does not violate the rule, so that modules can share test helpers.",
+                          `tests` does not violate the rule, so that modules can share test helpers. A `use` item \
+                          in a chapter is checked in the same way as one in `tests`.",
                 fix: "Import an item that is in the interface, or make the item `pub` in the module that \
                       defines it.",
             },

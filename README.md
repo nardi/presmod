@@ -980,7 +980,7 @@ A project import is a top-level `use` item. For the storyline, the declaration o
 The Rust profile has these limits:
 
 - `presmod` does not expand macros. An item that a macro defines is not in the public interface, and [`PMS002`](#pms002) skips an import from a module that contains an item-level macro.
-- `presmod` collects only the top-level `use` items as imports. A path in a function body is not an import for [`PMS003`](#pms003), [`PMS001`](#pms001) and [`PMS002`](#pms002).
+- `presmod` collects as imports only the `use` items at the top level of a file, in its `tests` module and in the chapters. A path in a function body is not an import for [`PMS003`](#pms003), [`PMS001`](#pms001) and [`PMS002`](#pms002).
 - A demonstration uses a defined item when the body of the test contains the item name as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
 - Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
 - [`PMC002`](#pmc002) reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).

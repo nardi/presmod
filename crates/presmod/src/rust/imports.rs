@@ -163,11 +163,46 @@ pub fn collect_rust_imports(items: &[Item], scope: &UseScope<'_>) -> Vec<ImportS
     imports
 }
 
+/// Returns the bindings of the `use` declarations in the chapters of a `tests` module,
+/// which are the modules that `items` declare with a body.
+///
+/// `module_path` is the module path of the module that contains `items`. A module inside a
+/// chapter is read as well.
+pub fn collect_chapter_imports(items: &[Item], module_path: &str) -> Vec<ImportSummary> {
+    let mut imports = Vec::new();
+    for item in items {
+        let Item::Mod(chapter) = item else {
+            continue;
+        };
+        let Some((_, content)) = &chapter.content else {
+            continue;
+        };
+        let child_modules = find_child_modules(content);
+        let scope = UseScope {
+            module_path: format!("{module_path}.{}", chapter.ident),
+            child_modules: &child_modules,
+        };
+        imports.extend(
+            collect_rust_imports(content, &scope)
+                .into_iter()
+                .map(|import| ImportSummary {
+                    location: ImportLocation::Chapter,
+                    ..import
+                }),
+        );
+        imports.extend(collect_chapter_imports(content, &scope.module_path));
+    }
+    imports
+}
+
 #[cfg(test)]
 mod tests {
     //! Tests for the resolution of the paths in `use` declarations.
 
-    use super::{UseScope, collect_rust_imports, create_use_bindings, find_child_modules};
+    use super::{
+        UseScope, collect_chapter_imports, collect_rust_imports, create_use_bindings,
+        find_child_modules,
+    };
     use crate::imports::ImportBinding;
     use crate::imports::ImportLocation;
     use std::collections::HashSet;
@@ -273,6 +308,26 @@ mod tests {
             assert_eq!(import.line, line);
             assert_eq!(import.location, ImportLocation::ModuleLevel);
         }
+    }
+
+    /// Chapter imports have the scope of their chapter, and a module without a body has none.
+    #[test]
+    fn chapter_imports_resolve_from_the_chapter() {
+        let file = syn::parse_file(
+            "use super::top;\n\nmod chapter {\n    use super::super::shared;\n}\n\nmod external;\n",
+        )
+        .unwrap();
+        let imports = collect_chapter_imports(&file.items, "demo.a.tests");
+        assert_eq!(imports.len(), 1);
+        assert_eq!(
+            imports[0].binding,
+            ImportBinding::Name {
+                module: "demo.a".to_owned(),
+                name: "shared".to_owned(),
+                bound_name: "shared".to_owned(),
+            }
+        );
+        assert_eq!(imports[0].location, ImportLocation::Chapter);
     }
 
     /// Text that is not a `use` declaration makes the helper panic.

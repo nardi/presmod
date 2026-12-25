@@ -943,6 +943,42 @@ mod tests {
             );
         }
 
+        /// `PMS001` and `PMS002` check the `use` items in a chapter as those in `tests`,
+        /// and `super` resolves from the chapter.
+        #[test]
+        fn rust_chapter_imports_are_checked() {
+            let words = concat!(
+                "//! Counts words.\n\nfn hidden() {}\n\n#[cfg(test)]\nmod tests {\n",
+                "    //! Demonstrations.\n\n",
+                "    mod chapter {\n",
+                "        //! A chapter.\n\n",
+                "        use crate::words::hidden;\n",
+                "        use super::super::missing;\n",
+                "        use super::helper;\n",
+                "        use crate::words::deep::inner;\n\n",
+                "        mod nested {\n",
+                "            use super::super::super::absent;\n",
+                "        }\n",
+                "    }\n}\n",
+            );
+            let violations = find_project_import_violations(&[
+                ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+                ("src/lib.rs", "//! Counts words.\n"),
+                ("src/words.rs", words),
+                ("src/words/deep.rs", "//! Goes deep.\n"),
+                ("src/words/deep/inner.rs", "//! Goes deeper.\n"),
+            ]);
+            assert_eq!(
+                violations,
+                [
+                    hidden("src/words.rs", "demo::words::hidden"),
+                    hidden("src/words.rs", "demo::words::missing"),
+                    downward("src/words.rs", "demo::words::deep::inner"),
+                    hidden("src/words.rs", "demo::words::absent"),
+                ]
+            );
+        }
+
         /// A test file is checked as its source module, and a test file without one is skipped.
         #[test]
         fn a_test_file_is_checked_as_its_source_module() {

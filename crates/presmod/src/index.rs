@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::imports::{
-    ImportBinding, ImportGraph, ImportSummary, OrderedUnit, UnitImport, order_by_dependencies,
+    ImportBinding, ImportGraph, ImportLocation, ImportSummary, OrderedUnit, UnitImport,
+    order_by_dependencies,
 };
 use crate::layout::{ProjectLayout, TestFileLookup};
 use crate::summaries::{DefinitionSummary, FileSummary};
@@ -298,6 +299,8 @@ impl ProjectIndex {
     }
 
     /// Returns the target of `name` from the import bindings, if an import binds it.
+    ///
+    /// An import in a chapter binds no name here.
     pub fn resolve_import_binding(
         &self,
         imports: &[ImportSummary],
@@ -305,7 +308,10 @@ impl ProjectIndex {
         depth: usize,
     ) -> Option<NameTarget<'_>> {
         // A later import replaces an earlier one, so the search starts at the end.
-        for import in imports.iter().rev() {
+        let visible_imports = imports
+            .iter()
+            .filter(|import| import.location != ImportLocation::Chapter);
+        for import in visible_imports.clone().rev() {
             match &import.binding {
                 ImportBinding::Module {
                     bound_name,
@@ -336,7 +342,7 @@ impl ProjectIndex {
                 _ => {}
             }
         }
-        for import in imports {
+        for import in visible_imports {
             let ImportBinding::Star { module } = &import.binding else {
                 continue;
             };
@@ -643,6 +649,22 @@ mod tests {
             index.resolve_attribute(star, "missing", 0),
             NameTarget::Unresolved
         );
+    }
+
+    /// An import in a chapter binds no name in the namespace of the test file.
+    #[test]
+    fn chapter_imports_bind_no_name() {
+        let project = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            (
+                "src/lib.rs",
+                "//! Demo.\n\n#[cfg(test)]\nmod tests {\n    //! Demonstrations.\n\n    mod chapter {\n        use crate as root;\n        use std::fmt::*;\n    }\n}\n",
+            ),
+        ]);
+        let index = &project.index;
+        let imports = &index.test_summaries[0].imports;
+        assert_eq!(imports.len(), 2);
+        assert_eq!(index.resolve_import_binding(imports, "root", 0), None);
     }
 
     /// A name imported in a cycle of modules does not resolve.
