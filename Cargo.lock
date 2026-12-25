@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "presmod-wasm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "presmod",
  "serde_json",
