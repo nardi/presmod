@@ -107,17 +107,24 @@ pub enum LayoutError {
     PackageNotFound,
     /// The package in the `package` setting has no `__init__.py` file.
     ConfiguredPackageNotFound { package: String },
+    /// A Rust project has no library crate, or more than one and no `package` setting.
+    CrateNotFound,
+    /// No library crate has the name in the `package` setting of a Rust project.
+    ConfiguredCrateNotFound { package: String },
     /// The command line target is not a module path or a file in the package.
     TargetNotFound { target: String },
+    /// The command needs one crate, and the target or the paths do not select one member
+    /// of the workspace. `members` contains the name and the directory of each member.
+    MemberNotSelected { members: Vec<(String, String)> },
     /// The command line target is a test file that has no source module.
     OrphanTestFile { path: String },
+    /// The project has no source file in the language of the project.
+    NoSourceFiles,
     /// The command line target is a file with the `tests` module of another file.
     ExternalTestFile {
         path: String,
         declaring_file: String,
     },
-    /// The project has no source file in the language of the project.
-    NoSourceFiles,
 }
 
 impl fmt::Display for LayoutError {
@@ -131,12 +138,38 @@ impl fmt::Display for LayoutError {
                 formatter,
                 "The package `{package}` has no `__init__.py` file in `src/{package}` or `{package}`."
             ),
+            Self::CrateNotFound => formatter.write_str(
+                "The project does not have exactly one library crate. A library crate has a \
+                 `src/lib.rs` file, or the file in `path` in its `[lib]` table. To select one of \
+                 several crates, set `package` in `[package.metadata.presmod]` or \
+                 `[workspace.metadata.presmod]` to the name of the crate.",
+            ),
+            Self::ConfiguredCrateNotFound { package } => write!(
+                formatter,
+                "No library crate has the name `{package}`, which is the value of `package` in \
+                 `[package.metadata.presmod]` or `[workspace.metadata.presmod]`. The name is the \
+                 name of the directory that contains `src/lib.rs`, or the package name for the \
+                 crate in the project root."
+            ),
             Self::TargetNotFound { target } => write!(
                 formatter,
                 "`{target}` is not a module path, a source module, a test file or a package directory."
             ),
             Self::NoSourceFiles => {
                 formatter.write_str("The project has no C/C++ source files outside the test root.")
+            }
+            Self::MemberNotSelected { members } => {
+                let crates: Vec<String> = members
+                    .iter()
+                    .map(|(name, directory)| format!("`{name}` in `{directory}`"))
+                    .collect();
+                write!(
+                    formatter,
+                    "The command needs one crate of the workspace. Give a module path, a file or \
+                     a directory in one of the crates, or run the command in the directory of a \
+                     crate. The crates are {}.",
+                    crates.join(", ")
+                )
             }
             Self::OrphanTestFile { path } => {
                 write!(
@@ -191,6 +224,21 @@ pub(crate) fn path_to_string(path: &Path) -> String {
 /// The walk skips hidden files and directories and the files that a gitignore file
 /// ignores, also outside a git repository.
 pub fn walk_project_files(project_root: &Path, language: Language) -> Vec<ProjectFile> {
+    walk_matching_files(project_root, |path| {
+        path.extension().is_some_and(|extension| {
+            language
+                .source_extensions()
+                .contains(&extension.to_str().unwrap_or_default())
+        })
+    })
+}
+
+/// Returns the files in the project whose path passes `is_selected`, with the same order
+/// and the same skipped files as `walk_project_files`.
+pub(crate) fn walk_matching_files(
+    project_root: &Path,
+    is_selected: impl Fn(&Path) -> bool,
+) -> Vec<ProjectFile> {
     let walker = ignore::WalkBuilder::new(project_root)
         .require_git(false)
         .sort_by_file_path(Ord::cmp)
@@ -198,11 +246,7 @@ pub fn walk_project_files(project_root: &Path, language: Language) -> Vec<Projec
     let mut files = Vec::new();
     for entry in walker.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|extension| {
-            !language
-                .source_extensions()
-                .contains(&extension.to_str().unwrap_or_default())
-        }) {
+        if !is_selected(path) {
             continue;
         }
         let Some(metadata) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else {
@@ -476,7 +520,8 @@ mod tests {
     use super::{
         ExternalTestFile, LayoutError, ProjectFile, ProjectLayout, SourceModuleFile,
         TestFileLookup, TestLayout, canonicalize_existing_part, join_path, normalize_path,
-        path_to_string, relative_project_path, split_path, strip_directory, walk_project_files,
+        path_to_string, relative_project_path, split_path, strip_directory, walk_matching_files,
+        walk_project_files,
     };
     use crate::language::Language;
     use crate::project_testing::write_project_directory;
@@ -606,6 +651,17 @@ mod tests {
         assert_eq!(with_test_file.find_source_module(0), &[0]);
     }
 
+    /// The selection sees the path of each file, so it can select files by their names.
+    #[test]
+    fn files_are_selected_by_their_path() {
+        let directory = write_project_directory(&[("Cargo.toml", ""), ("src/lib.rs", "")]);
+        let files = walk_matching_files(directory.path(), |path| {
+            path.file_name().is_some_and(|name| name == "Cargo.toml")
+        });
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["Cargo.toml"]);
+    }
+
     /// A `LayoutError` has a message that names the missing package, target or source module.
     #[test]
     fn layout_errors_have_messages_with_the_names() {
@@ -613,6 +669,36 @@ mod tests {
             LayoutError::PackageNotFound
                 .to_string()
                 .starts_with("No package was found.")
+        );
+        let message = LayoutError::CrateNotFound.to_string();
+        assert!(message.contains("`src/lib.rs`"), "{message}");
+        assert!(
+            message.contains("`[package.metadata.presmod]`"),
+            "{message}"
+        );
+        assert!(
+            message.contains("`[workspace.metadata.presmod]`"),
+            "{message}"
+        );
+        let message = LayoutError::ConfiguredCrateNotFound {
+            package: "demo".to_owned(),
+        }
+        .to_string();
+        assert!(message.contains("`demo`"), "{message}");
+        assert!(
+            message.contains("`[package.metadata.presmod]`"),
+            "{message}"
+        );
+        let members = LayoutError::MemberNotSelected {
+            members: vec![
+                ("first".to_owned(), "crates/first".to_owned()),
+                ("second".to_owned(), "crates/second".to_owned()),
+            ],
+        };
+        assert!(
+            members.to_string().ends_with(
+                "The crates are `first` in `crates/first`, `second` in `crates/second`."
+            )
         );
         let configured = LayoutError::ConfiguredPackageNotFound {
             package: "demo".to_owned(),

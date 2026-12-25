@@ -25,6 +25,7 @@ use crate::layout::relative_project_path;
 use crate::project_loading::{LoadOptions, LoadedProject, load_projects};
 use crate::settings::{presmod_settings_path, read_project_file};
 use crate::terminal::{Spinner, StatusWriter};
+use crate::workspaces::find_enclosing_workspace;
 
 /// A file that the user attaches to the report, such as a screenshot.
 pub struct ReportAttachment {
@@ -152,13 +153,16 @@ pub fn assemble_report(options: &ReportOptions) -> Result<AssembledReport, Comma
     }
 
     let mut configs: Vec<(String, Vec<u8>)> = Vec::new();
-    for language in Language::ALL {
-        let name = language.project_file_name();
-        let path = project_root.join(name);
-        if !path.is_file() {
+    for (name, directory, language) in list_config_files(
+        &project_root,
+        &loaded_projects,
+        options.anonymize,
+        &mut anonymizer,
+    ) {
+        if !directory.join(language.project_file_name()).is_file() {
             continue;
         }
-        let text = read_project_file(&project_root, language)?;
+        let text = read_project_file(&directory, language)?;
         // Only the presmod settings are relevant to a problem report. The rest of the
         // project file can contain private data, such as package names or dependencies.
         let Some(settings) = presmod_settings_table(language, &text) else {
@@ -284,6 +288,47 @@ pub fn write_archive_to<W: Write + std::io::Seek>(
         .finish()
         .map_err(|error| CommandError::Output(error.into()))?;
     Ok(())
+}
+
+/// Returns the project files whose settings apply to the loaded projects, as the name in the
+/// archive, the directory and the language. They are the project files in the project root
+/// and in the workspace members, and the `Cargo.toml` file of the workspace when the project
+/// root is a member.
+fn list_config_files(
+    project_root: &Path,
+    loaded_projects: &[LoadedProject],
+    anonymize: bool,
+    anonymizer: &mut Anonymizer,
+) -> Vec<(String, PathBuf, Language)> {
+    let mut files: Vec<(String, PathBuf, Language)> = Language::ALL
+        .into_iter()
+        .map(|language| {
+            let name = language.project_file_name().to_owned();
+            (name, project_root.to_path_buf(), language)
+        })
+        .collect();
+    for loaded in loaded_projects {
+        let settings = &loaded.project.settings;
+        if settings.crate_directory.is_empty() {
+            continue;
+        }
+        let path = format!("{}/Cargo.toml", settings.crate_directory);
+        let name = if anonymize {
+            anonymizer.archive_path(&path)
+        } else {
+            path
+        };
+        let directory = project_root.join(&settings.crate_directory);
+        files.push((name, directory, Language::Rust));
+    }
+    if let Some(location) = find_enclosing_workspace(project_root) {
+        files.push((
+            "workspace/Cargo.toml".to_owned(),
+            location.workspace_root,
+            Language::Rust,
+        ));
+    }
+    files
 }
 
 /// Returns the content of a file for the report, or records the exclusion reason and
@@ -478,6 +523,7 @@ mod tests {
     use crate::commands::{CheckOptions, ViolationFormat, run_check};
     use crate::language::Language;
     use crate::project_loading::LoadOptions;
+    use crate::project_testing::{WORKSPACE_FILES, write_project_directory};
     use crate::terminal::StatusWriter;
     use anstream::{AutoStream, ColorChoice};
     use std::fs;
@@ -515,6 +561,44 @@ mod tests {
             fs::write(full, content).unwrap();
         }
         fs::write(root.join("logo.png"), [0u8, 159, 146, 150, 0, 0]).unwrap();
+    }
+
+    /// The report for a workspace contains the settings of the workspace and of each member,
+    /// and an anonymized report does not contain the directory of a member.
+    #[test]
+    fn a_workspace_report_contains_the_settings_of_the_members() {
+        let directory = write_project_directory(WORKSPACE_FILES);
+        let list_configs = |current_directory: &Path, anonymize: bool| -> Vec<String> {
+            let summary = build_report(&ReportOptions {
+                current_directory,
+                paths: &[],
+                message: "",
+                attachments: &[],
+                anonymize,
+                output: None,
+            })
+            .unwrap();
+            summary
+                .included
+                .into_iter()
+                .filter(|path| path.starts_with("config/"))
+                .collect()
+        };
+        let root = directory.path();
+        assert_eq!(
+            list_configs(root, false),
+            ["config/Cargo.toml", "config/crates/first/Cargo.toml"]
+        );
+        let anonymized = list_configs(root, true);
+        assert_eq!(anonymized.len(), 2);
+        assert!(
+            anonymized.iter().all(|path| !path.contains("first")),
+            "{anonymized:?}"
+        );
+        assert_eq!(
+            list_configs(&root.join("crates/first"), false),
+            ["config/Cargo.toml", "config/workspace/Cargo.toml"]
+        );
     }
 
     /// Report archive contains only relevant files.

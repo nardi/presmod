@@ -38,7 +38,7 @@ use crate::html::{PageTheme, write_error_page_html};
 use crate::language::{Language, SETTINGS_FILE_NAME};
 use crate::poster_output::render_poster;
 use crate::project::ProjectError;
-use crate::project_loading::{LoadOptions, load_project};
+use crate::project_loading::{LoadOptions, LoadedProject, TargetBase, load_target_project};
 use crate::terminal::StatusWriter;
 
 /// The time without file events after which the watcher reports a change, so that the
@@ -166,6 +166,20 @@ async fn read_report_form(
     Ok(form)
 }
 
+/// Loads the project for a page. A path in `target` is relative to the project root.
+fn load_page_project(
+    state: &ServerState,
+    uses_cache: bool,
+    target: Option<&str>,
+) -> Result<LoadedProject, CommandError> {
+    let options = LoadOptions {
+        current_directory: &state.current_directory,
+        uses_cache,
+        override_file: None,
+    };
+    load_target_project(options, target, TargetBase::ProjectRoot)
+}
+
 /// Handles `POST /report`: builds the report archive for the current page and returns it
 /// as a download.
 async fn create_report(State(state): State<ServerState>, mut multipart: Multipart) -> Response {
@@ -178,13 +192,10 @@ async fn create_report(State(state): State<ServerState>, mut multipart: Multipar
     respond_from_blocking_task(move || {
         // The archive contains only the file of the page that the user is looking at. A
         // page that does not exist is an error, and the top package is the page for `/`.
-        let loaded = load_project(LoadOptions {
-            current_directory: &state.current_directory,
-            uses_cache: state.uses_cache,
-            override_file: None,
-        })?;
+        let target = form.target.as_deref();
+        let loaded = load_page_project(&state, state.uses_cache, target)?;
         let project_root = loaded.project.settings.project_root.clone();
-        let module = resolve_module(&loaded, form.target.as_deref(), &project_root)?;
+        let module = resolve_module(&loaded, target, &project_root)?;
         let paths = [PathBuf::from(loaded.project.index.module_file(module))];
         let assembled = crate::report::assemble_report(&crate::report::ReportOptions {
             current_directory: &state.current_directory,
@@ -276,11 +287,7 @@ async fn render_page(state: ServerState, target: Option<String>, query: PageQuer
             let page = diff.write_page(directory, state.uses_cache, target.as_deref(), theme)?;
             return Ok(Html(page).into_response());
         }
-        let mut loaded = load_project(LoadOptions {
-            current_directory: &state.current_directory,
-            uses_cache: state.uses_cache,
-            override_file: None,
-        })?;
+        let mut loaded = load_page_project(&state, state.uses_cache, target.as_deref())?;
         let project_root = loaded.project.settings.project_root.clone();
         let module = resolve_module(&loaded, target.as_deref(), &project_root)?;
         let page = render_poster(&mut loaded, module, RenderedKind::Page, theme)?;
@@ -297,11 +304,7 @@ async fn redirect_file(
     RoutePath(path): RoutePath<String>,
 ) -> Response {
     respond_from_blocking_task(move || {
-        let loaded = load_project(LoadOptions {
-            current_directory: &state.current_directory,
-            uses_cache: false,
-            override_file: None,
-        })?;
+        let loaded = load_page_project(&state, false, Some(&path))?;
         let project_root = loaded.project.settings.project_root.clone();
         let module = resolve_module(&loaded, Some(&path), &project_root)?;
         let location = format!("/{}", loaded.project.index.module_path(module));
@@ -436,11 +439,15 @@ pub fn serve_pages<W: Write, S: RawStream + AsLockedWrite>(
     let current_directory = &options.current_directory;
     let (first_path, project_settings, watches, diff) = match options.pages {
         ServedPages::Posters { target } => {
-            let loaded = load_project(LoadOptions {
-                current_directory,
-                uses_cache: options.uses_cache,
-                override_file: None,
-            })?;
+            let loaded = load_target_project(
+                LoadOptions {
+                    current_directory,
+                    uses_cache: options.uses_cache,
+                    override_file: None,
+                },
+                target.as_deref(),
+                TargetBase::CurrentDirectory,
+            )?;
             let module = resolve_module(&loaded, target.as_deref(), current_directory)?;
             let module_path = loaded.project.index.module_path(module).to_owned();
             (module_path, loaded.project.settings, true, None)
@@ -517,7 +524,7 @@ mod tests {
     use crate::git::RevisionRange;
     use crate::git_testing::{create_repository, run_git, write_files};
     use crate::language::Language;
-    use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::project_testing::{DEMO_FILES, WORKSPACE_FILES, write_project_directory};
     use crate::terminal::StatusWriter;
     use anstream::{AutoStream, ColorChoice};
     use axum::body::{Body, to_bytes};
@@ -585,6 +592,25 @@ mod tests {
         assert_eq!(location.as_deref(), Some("/demo.parse"));
         let (status, _, _) = request(&state, "/file/src/demo/missing.py").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// In the root of a workspace, the first name of the module path selects the member.
+    ///
+    /// The page without a module path is an error that lists the members.
+    #[tokio::test]
+    async fn a_workspace_serves_the_modules_of_each_member() {
+        let directory = write_project_directory(WORKSPACE_FILES);
+        let state = create_state(directory.path());
+        let (status, body, _) = request(&state, "/first.tokens").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Splits text."));
+        let (status, _, _) = request(&state, "/second_crate").await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, location) = request(&state, "/file/crates/second/src/lib.rs").await;
+        assert_eq!(location.as_deref(), Some("/second_crate"));
+        let (status, body, _) = request(&state, "/").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("crates/second"), "{body}");
     }
 
     /// `POST /report` returns a zip archive with the anonymized files of the target page.

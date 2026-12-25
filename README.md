@@ -706,6 +706,42 @@ Each table has its own `package` setting, which selects the top-level package or
 
 All other commands are single-language. They'll raise an error if no language is selected and the project root has a `presmod` table for more than one language.
 
+### Cargo workspaces
+
+In the root of a Cargo workspace without a `[package]` table, `presmod check` checks each member that has a library, and prints paths relative to the workspace root. To check one member, give its directory, as in `presmod check crates/first`. A workspace root that also has a `[package]` table is checked as a single crate.
+
+The members are the directories in `members` in the `[workspace]` table, without the directories in `exclude`. Members without a library are skipped, and so are directories that match a pattern in `members` but have no `Cargo.toml` file. Cargo also adds path dependencies in the workspace root to the members, but `presmod` does not, so list them in `members` to check them.
+
+The `[workspace.metadata.presmod]` table contains the settings for all members, and `[package.metadata.presmod]` in a member overrides them:
+
+```toml
+# Cargo.toml
+[workspace]
+members = ["crates/*"]
+
+[workspace.metadata.presmod.lint]
+exclude = ["crates/*/src/generated/**"]
+
+[workspace.metadata.presmod.lint.rules]
+PMC001 = "error"
+PMC002 = "warning"
+
+# crates/first/Cargo.toml
+[package.metadata.presmod.lint.rules]
+PMC001 = "off"
+```
+
+In this example, `PMC001` is off and `PMC002` is a warning in `crates/first`. The levels are combined per rule. A member that sets `include` or `exclude` replaces the list from the workspace. Paths and patterns are relative to the directory of the `Cargo.toml` file that contains them. The inherited settings also apply when you run `presmod` in the directory of a member.
+
+If `[workspace.metadata.presmod]` has a `package` setting, the project is only the crate with that name. In that case, `presmod` reads the settings for the crate only from the root `Cargo.toml` file. A `package` setting is not inherited by the members.
+
+The other commands use the workspace as follows:
+
+- `presmod show` and the poster server select the member from the first name in the module path, as in `first::tokens`, or from a file path. Without a target there is no page for the whole workspace, so the command prints an error that lists the members.
+- `presmod diff` compares one member, which you select with a path, as in `presmod diff crates/first`.
+
+A poster has no links to the modules of other members.
+
 ### Coverage reports
 
 The analysis that `presmod` performs is entirely static, and so it does not actually run any test code. However, it is a goal of the PresMod convention to use a systematic structure to ensure good test coverage, as in rule [`PMC002`](#pmc002). To check this rule, `presmod` can read a coverage report with `presmod check --coverage`. The format of the report depends on the language. For a [mixed project](#mixed-projects), repeat the `--coverage` argument with one report file for each language. Coverage is measured per module (i.e. a module should test itself), as part of the convention.
@@ -759,7 +795,7 @@ Instead of the project file, a `presmod.toml` file in the project root can conta
 
 `presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files. A C/C++ project has no project file, so `presmod` also selects C/C++ when the project root contains a build file and no other language is selected. The [C/C++ profile](#cc) lists the build files.
 
-The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
+The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables. The section [Cargo workspaces](#cargo-workspaces) describes how the settings of a workspace and its members are combined.
 
 ```toml
 [tool.presmod]
