@@ -7,6 +7,7 @@
 //! applies the rule levels and sorts the result for the output.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt::{self, Write};
 
 use crate::coverage::CoverageReport;
@@ -73,6 +74,32 @@ pub fn find_violation_path(index: &ProjectIndex, file: ViolationFile) -> &str {
 /// and in the selection.
 pub fn is_checked(project: &Project, selection: &CheckSelection, path: &str) -> bool {
     project.settings.lint.scope.contains(path) && selection.contains(path)
+}
+
+/// Returns the paths of the files that `check_project` checks for `selection`, sorted and
+/// without duplicates.
+///
+/// The layout lists the source file of each Rust module again as its test file, because
+/// the tests are in the source file. The result lists such a file once.
+pub fn collect_checked_paths<'a>(
+    project: &'a Project,
+    selection: &CheckSelection,
+) -> BTreeSet<&'a str> {
+    let layout = &project.index.layout;
+    layout
+        .source_modules
+        .iter()
+        .flat_map(|module| {
+            std::iter::once(module.file.path.as_str()).chain(
+                module
+                    .companions
+                    .iter()
+                    .map(|companion| companion.path.as_str()),
+            )
+        })
+        .chain(layout.test_files.iter().map(|file| file.path.as_str()))
+        .filter(|path| is_checked(project, selection, path))
+        .collect()
 }
 
 /// Returns the modules whose posters `check_project` creates for a selection.
@@ -490,7 +517,10 @@ pub fn write_violation_message<W: Write>(
 #[cfg(test)]
 mod tests {
     //! Shows how violation messages are written.
-    use super::{is_checked, select_checked_modules, write_item_list, write_violation_message};
+    use super::{
+        collect_checked_paths, is_checked, select_checked_modules, write_item_list,
+        write_violation_message,
+    };
     use crate::checks::CheckSelection;
     use crate::index::to_module_id;
     use crate::project::Project;
@@ -527,6 +557,20 @@ mod tests {
         let mut output = String::new();
         write_violation_message(&mut output, &project.index, &violation).unwrap();
         output
+    }
+
+    /// `collect_checked_paths` lists a Rust file once, because the layout also lists it as its
+    /// own test file.
+    #[test]
+    fn collect_checked_paths_lists_each_rust_file_once() {
+        let project = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "//! Demo.\n"),
+        ]);
+        let paths: Vec<&str> = collect_checked_paths(&project, &CheckSelection::All)
+            .into_iter()
+            .collect();
+        assert_eq!(paths, ["src/lib.rs"]);
     }
 
     /// Messages name the modules only for a shared test file reported on a source module.

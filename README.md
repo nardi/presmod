@@ -219,7 +219,7 @@ Found 0 errors and 1 warning.
 $ cd ../rust
 $ presmod check
 src/tokens.rs:54: warning[PMD004] The test `token` has no `///` comments.
-     Checked 4 files in 0ms
+     Checked 2 files in 0ms
 Found 0 errors and 1 warning.
 ```
 
