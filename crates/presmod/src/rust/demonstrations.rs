@@ -13,7 +13,7 @@ use proc_macro2::{Ident, LineColumn, TokenTree};
 use ruff_text_size::{TextRange, TextSize};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Attribute, Item, ItemFn, ItemMacro, ItemMod, Meta, Visibility};
+use syn::{Attribute, Item, ItemFn, ItemMacro, ItemMod, Meta, UseTree, Visibility};
 
 use crate::code_blocks::{find_comment_start, read_code_block};
 use crate::docstrings::Docstring;
@@ -29,6 +29,7 @@ use crate::rust::interface::{
 };
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
+use crate::summaries::DefinitionSummary;
 use crate::titles::{GeneratedTitleReason, Title, select_title};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
@@ -48,10 +49,63 @@ fn read_inner_docstring<'a>(source: &'a SourceFile, module: &ItemMod) -> Option<
         .find_map(|line| find_rust_document(source, line))
 }
 
+/// The prefix of the entry for the name of a called method. An identifier cannot start
+/// with this prefix.
+const METHOD_PREFIX: &str = ".";
+
+/// The prefix of the entry for a name that a `use` item imports.
+const IMPORT_PREFIX: &str = "use ";
+
+/// Adds the names of the variables that a format string captures, such as `name` in
+/// `{name:>width$}`.
+///
+/// The text does not have to be a format string. A name in braces counts in each string
+/// literal of a macro call, because the macro is not expanded.
+fn collect_captured_names(text: &str, names: &mut Vec<String>) {
+    let is_name_character = |character: char| character.is_alphanumeric() || character == '_';
+    // Two braces are an escaped brace, which does not start a capture.
+    for field in text.replace("{{", "").split('{').skip(1) {
+        let Some((field, _)) = field.split_once('}') else {
+            continue;
+        };
+        let (name, specification) = field.split_once(':').unwrap_or((field, ""));
+        // A width or a precision with `$` is also a variable.
+        let parameters = specification.split('$').rev().skip(1).filter_map(|part| {
+            part.rsplit(|character| !is_name_character(character))
+                .next()
+        });
+        names.extend(
+            std::iter::once(name)
+                .chain(parameters)
+                .filter(|name| !name.starts_with(|first: char| first.is_ascii_digit()))
+                .filter(|name| !name.is_empty() && name.chars().all(is_name_character))
+                .map(str::to_owned),
+        );
+    }
+}
+
+/// Adds the last name of each path in a `use` tree, or `*` for a glob.
+fn collect_imported_names(tree: &UseTree, names: &mut Vec<String>) {
+    let name = match tree {
+        UseTree::Path(path) => return collect_imported_names(&path.tree, names),
+        UseTree::Group(group) => {
+            for item in &group.items {
+                collect_imported_names(item, names);
+            }
+            return;
+        }
+        UseTree::Name(name) => name.ident.to_string(),
+        UseTree::Rename(rename) => rename.ident.to_string(),
+        UseTree::Glob(_) => "*".to_owned(),
+    };
+    names.push(format!("{IMPORT_PREFIX}{name}"));
+}
+
 /// Collects the identifiers in a syntax tree, including the tokens in macro calls.
 #[derive(Default)]
 struct IdentifierCollector {
-    /// The identifiers, which can repeat.
+    /// The identifiers, which can repeat. The name of a called method also has an entry
+    /// with `METHOD_PREFIX`.
     identifiers: Vec<String>,
 }
 
@@ -65,12 +119,28 @@ impl IdentifierCollector {
 
     /// Adds the identifiers in a token stream and in the groups in it.
     fn collect_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        let mut follows_dot = false;
         for token in tokens {
+            let is_dot = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '.');
             match token {
-                TokenTree::Ident(identifier) => self.identifiers.push(identifier.to_string()),
+                TokenTree::Ident(identifier) => {
+                    // A field name also follows a dot. The macro is not expanded, so a
+                    // field counts as a method.
+                    if follows_dot {
+                        self.identifiers
+                            .push(format!("{METHOD_PREFIX}{identifier}"));
+                    }
+                    self.identifiers.push(identifier.to_string());
+                }
                 TokenTree::Group(group) => self.collect_tokens(group.stream()),
-                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+                TokenTree::Literal(literal) => {
+                    if let Ok(text) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                        collect_captured_names(&text.value(), &mut self.identifiers);
+                    }
+                }
+                TokenTree::Punct(_) => {}
             }
+            follows_dot = is_dot;
         }
     }
 }
@@ -78,6 +148,12 @@ impl IdentifierCollector {
 impl<'ast> Visit<'ast> for IdentifierCollector {
     fn visit_ident(&mut self, identifier: &'ast proc_macro2::Ident) {
         self.identifiers.push(identifier.to_string());
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.identifiers
+            .push(format!("{METHOD_PREFIX}{}", call.method));
+        syn::visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
@@ -173,6 +249,8 @@ struct RustTestReader<'a, 's> {
     sink: &'s mut ViolationSink<'a>,
     /// The identifiers in the items that are part of a code block, except `use` items.
     setup_identifiers: IdentifierCollector,
+    /// The entries for the names that the `use` items import.
+    imported_names: Vec<String>,
 }
 
 impl<'a> RustTestReader<'a, '_> {
@@ -405,8 +483,11 @@ impl<'a> RustTestReader<'a, '_> {
     /// Adds the identifiers in an item of a code block to the setup identifiers. A `use`
     /// item only imports names, so it does not count as a use.
     fn collect_setup_item(&mut self, item: &Item) {
-        if !matches!(item, Item::Use(_)) {
-            self.setup_identifiers.visit_item(item);
+        match item {
+            Item::Use(declaration) => {
+                collect_imported_names(&declaration.tree, &mut self.imported_names);
+            }
+            _ => self.setup_identifiers.visit_item(item),
         }
     }
 
@@ -436,6 +517,7 @@ pub fn create_rust_demonstrations_section<'a>(
         file,
         sink,
         setup_identifiers: IdentifierCollector::default(),
+        imported_names: Vec::new(),
     };
     let module_line = find_start_line(module.ident.span());
     let introduction = read_inner_docstring(source, module);
@@ -514,12 +596,14 @@ pub fn create_rust_demonstrations_section<'a>(
         .iter()
         .filter(|item| matches!(item, TestFileItem::Chapter(_)))
         .count();
-    let setup_identifiers = reader.setup_identifiers.identifiers;
+    let mut setup_identifiers = reader.setup_identifiers.identifiers;
     // A `tests` module without a test function still has content that the poster shows,
     // and its helpers and macro calls can use the items of the module.
     if introduction.is_none() && items.is_empty() && setup_identifiers.is_empty() {
         return DemonstrationsSection::NoTests;
     }
+    // The imports are added last, because a module with only `use` items has no tests.
+    setup_identifiers.append(&mut reader.imported_names);
     let numbering = match chapter_count {
         0 | 1 => Numbering::SingleChapter,
         _ => Numbering::MultipleChapters,
@@ -539,6 +623,10 @@ pub fn create_rust_demonstrations_section<'a>(
 /// the item. The same holds for the items in the code blocks between the demonstrations,
 /// such as helper functions and constants. The comparison does not resolve the
 /// identifier, so a local variable with the name of an item counts as a use.
+///
+/// A trait is also used by a call of one of its methods, if a `use` item imports the
+/// trait or has a glob. The receiver type of the call is not resolved, so a method with
+/// the same name on an unrelated type counts.
 pub fn find_rust_demonstrated_items<'i>(
     index: &'i ProjectIndex,
     module: ModuleId,
@@ -546,10 +634,33 @@ pub fn find_rust_demonstrated_items<'i>(
 ) -> HashMap<&'i str, ItemUse> {
     let definitions = &index.module(module).summary.definitions;
     let mut demonstrated: HashMap<&'i str, ItemUse> = HashMap::new();
+    let setup_identifiers: &[String] = match section {
+        DemonstrationsSection::TestFile {
+            setup_identifiers, ..
+        } => setup_identifiers,
+        _ => &[],
+    };
+    // A `use` item in a function body adds the plain name of the trait to the identifiers.
+    let is_imported = |name: &str| {
+        setup_identifiers.iter().any(|entry| {
+            entry
+                .strip_prefix(IMPORT_PREFIX)
+                .is_some_and(|imported| imported == name || imported == "*")
+        })
+    };
+    let is_used = |definition: &DefinitionSummary, identifiers: &[String]| {
+        identifiers.contains(&definition.name)
+            || (is_imported(&definition.name)
+                && definition.method_names.iter().any(|method| {
+                    identifiers
+                        .iter()
+                        .any(|entry| entry.strip_prefix(METHOD_PREFIX) == Some(method.as_str()))
+                }))
+    };
     for (position, demonstration) in section.demonstrations().enumerate() {
         let position = u16::try_from(position).unwrap_or(u16::MAX);
         for definition in definitions {
-            if demonstration.identifiers.contains(&definition.name) {
+            if is_used(definition, &demonstration.identifiers) {
                 demonstrated
                     .entry(&definition.name)
                     .or_default()
@@ -558,17 +669,12 @@ pub fn find_rust_demonstrated_items<'i>(
             }
         }
     }
-    if let DemonstrationsSection::TestFile {
-        setup_identifiers, ..
-    } = section
-    {
-        for definition in definitions {
-            if setup_identifiers.contains(&definition.name) {
-                demonstrated
-                    .entry(&definition.name)
-                    .or_default()
-                    .in_setup_code = true;
-            }
+    for definition in definitions {
+        if is_used(definition, setup_identifiers) {
+            demonstrated
+                .entry(&definition.name)
+                .or_default()
+                .in_setup_code = true;
         }
     }
     demonstrated
@@ -1109,5 +1215,72 @@ const LAST: u32 = 1;
                 in_setup_code: true
             }
         );
+    }
+
+    /// Returns the names that `PMC001` reports for a crate root with `items` and a `tests`
+    /// module with `body`.
+    fn list_undemonstrated_names(items: &str, body: &str) -> Vec<String> {
+        let library = format!(
+            "//! Demo.\n\n{items}\n#[cfg(test)]\nmod tests {{\n    //! Demonstrations.\n\n{body}\n}}\n"
+        );
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", library.as_str()),
+        ];
+        render_markdown_poster(&files, "demo")
+            .1
+            .into_iter()
+            .filter(|(rule, _)| *rule == Rule::UndemonstratedItem)
+            .filter_map(|(_, subject)| subject)
+            .collect()
+    }
+
+    /// An inline capture in a format string is a use, also as a width or a precision.
+    #[test]
+    fn a_format_capture_is_a_use() {
+        let items = "/// A.\npub const FILTER: u32 = 1;\n/// B.\npub const WIDTH: usize = 2;\n";
+        for (text, expected) in [
+            ("{FILTER:>WIDTH$}", Vec::new()),
+            ("{FILTER:.WIDTH$?}", Vec::new()),
+            ("{{FILTER}} {0} {}", vec!["FILTER", "WIDTH"]),
+            ("{FILTER", vec!["FILTER", "WIDTH"]),
+        ] {
+            let body =
+                format!("    #[test]\n    fn formats() {{\n        format!(\"{text}\");\n    }}");
+            assert_eq!(list_undemonstrated_names(items, &body), expected, "{text}");
+        }
+    }
+
+    /// One use of a name counts for each `cfg` alternative with that name.
+    #[test]
+    fn a_use_counts_for_each_alternative_of_a_name() {
+        let items = "/// A.\n#[cfg(unix)]\npub fn start() {}\n/// B.\n#[cfg(not(unix))]\npub fn start() {}\n";
+        let body = "    #[test]\n    fn starts() {\n        start();\n    }";
+        assert_eq!(list_undemonstrated_names(items, body), Vec::<String>::new());
+    }
+
+    /// A method call is a use of an imported trait that has a method with that name.
+    #[test]
+    fn a_method_call_is_a_use_of_an_imported_trait() {
+        let items = "/// A.\npub trait Area {\n    /// The unit.\n    const UNIT: u32;\n    /// The area.\n    fn area(&self) -> u32;\n}\n";
+        for (import, call, is_used) in [
+            ("use crate::{Area, Square};", "square.area();", true),
+            ("use crate::Area as _;", "square.area();", true),
+            ("use super::*;", "assert_eq!(square.area(), 4);", true),
+            ("use crate::Square;", "square.area();", false),
+            ("use crate::Area;", "square.sides();", false),
+            ("use crate::Area;", "area();", false),
+        ] {
+            let test = format!(
+                "    {import}\n\n    #[test]\n    fn measures() {{\n        {call}\n    }}"
+            );
+            let helper = format!(
+                "    {import}\n\n    fn measure() {{\n        {call}\n    }}\n\n    #[test]\n    fn runs() {{}}"
+            );
+            for body in [test, helper] {
+                let names = list_undemonstrated_names(items, &body);
+                assert_eq!(names.is_empty(), is_used, "{body}");
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use proc_macro2::{LineColumn, Span};
 use ruff_text_size::TextRange;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, ExprLit, Item, ItemMod, Lit, Visibility};
+use syn::{Attribute, Expr, ExprLit, Item, ItemMod, Lit, TraitItem, Visibility};
 
 use crate::docstrings::{Docstring, StringKind, create_summary};
 use crate::imports::ImportSummary;
@@ -299,6 +299,21 @@ pub fn read_declaration_text<'a>(source: &'a SourceFile, rust_item: &RustItem<'_
     source.text[start.to_usize()..end.to_usize()].trim_end()
 }
 
+/// Returns the names of the methods of a trait, or an empty list for another item.
+fn collect_method_names(item: &Item) -> Vec<String> {
+    let Item::Trait(definition) = item else {
+        return Vec::new();
+    };
+    definition
+        .items
+        .iter()
+        .filter_map(|trait_item| match trait_item {
+            TraitItem::Fn(method) => Some(method.sig.ident.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Returns the identifiers in a text.
 fn collect_identifiers(text: &str, names: &mut HashSet<String>) {
     names.extend(
@@ -384,6 +399,7 @@ fn summarize_module(
             summary: read_item_docstring(source, rust_item.item)
                 .map(|docstring| create_summary(&docstring)),
             line: u32::try_from(rust_item.header_start.line).unwrap_or(u32::MAX),
+            method_names: collect_method_names(rust_item.item),
         })
         .collect();
     // The interface names are in declaration order, with the re-exports in their place.

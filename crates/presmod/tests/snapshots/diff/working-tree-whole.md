@@ -191,6 +191,8 @@ Re-exported as:
 
 - `demo.tokenize`
 
+> Demonstrated in: ~~[1.1](#test_words)~~ <ins>[1.1](#test_last)</ins>, ~~[1.2](#test_old_name)~~ <ins>[1.2](#test_words)</ins>, ~~[1.4](#test_last)~~ <ins>[1.3](#test_new_name)</ins>, ~~[1.6](#test_unnamed)~~ <ins>[1.4](#test_added), [1.6](#test_renamed)</ins>, [2](#TestEdges)
+
 ## Demonstrations {#demonstrations}
 
 > ```diff

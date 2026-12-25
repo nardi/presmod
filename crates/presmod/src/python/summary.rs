@@ -55,6 +55,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
                 .docstring(source)
                 .map(|docstring| create_summary(&docstring)),
             line: source.line_number(definition.name_start()),
+            method_names: Vec::new(),
         })
         .collect();
     let base = match role {
@@ -84,6 +85,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
                     kind: definition.kind,
                     summary: definition.docstring.clone(),
                     line: definition.line,
+                    method_names: Vec::new(),
                 });
             }
         }

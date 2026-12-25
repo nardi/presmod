@@ -152,13 +152,15 @@ fn complete_definitions<'a>(
     let file = ViolationFile::SourceModule {
         module: inputs.module,
     };
-    let mut demonstrated =
+    let demonstrated =
         find_demonstrated_items(inputs.index, inputs.module, test_file.index, demonstrations);
     for entry in entries {
         let EntryOrigin::Definition(definition) = &mut entry.origin else {
             continue;
         };
-        let name_use = demonstrated.remove(entry.name).unwrap_or_default();
+        // A name can have more than one definition, one for each `cfg` alternative, and a
+        // use of the name counts for each of them.
+        let name_use = demonstrated.get(entry.name).cloned().unwrap_or_default();
         definition.demonstrations = name_use.demonstrations;
         if definition.demonstrations.is_empty()
             && !name_use.in_setup_code
