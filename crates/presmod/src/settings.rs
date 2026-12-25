@@ -14,8 +14,8 @@ use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::language::{
-    Language, LanguageError, SETTINGS_FILE_NAME, detect_language, detect_languages,
-    has_cpp_build_file, has_settings_file_table,
+    Language, LanguageError, PACKAGE_FILE_NAME, SETTINGS_FILE_NAME, detect_language,
+    detect_languages, has_build_file, has_settings_file_table,
 };
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
@@ -123,10 +123,8 @@ pub enum SettingsError {
     },
 }
 
-/// Returns one text for each language, created by `describe`, as a list with "or"
-/// before the last text.
-fn list_alternatives(describe: impl Fn(Language) -> String) -> String {
-    let texts = Language::ALL.map(describe);
+/// Returns the texts as a list with "or" before the last text.
+fn list_alternatives(texts: &[String]) -> String {
     let (last, others) = texts
         .split_last()
         .expect("More than one language is supported.");
@@ -136,22 +134,31 @@ fn list_alternatives(describe: impl Fn(Language) -> String) -> String {
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ProjectNotFound { start } => write!(
-                formatter,
-                "No project file ({}) is in `{}` or a parent directory.",
-                list_alternatives(|language| format!("`{}`", language.project_file_name())),
-                start.display()
-            ),
+            Self::ProjectNotFound { start } => {
+                let mut names: Vec<String> = Language::ALL
+                    .iter()
+                    .map(|language| format!("`{}`", language.project_file_name()))
+                    .collect();
+                // Two languages can have the same project file.
+                names.dedup();
+                names.push(format!("`{PACKAGE_FILE_NAME}`"));
+                write!(
+                    formatter,
+                    "No project file ({}) is in `{}` or a parent directory.",
+                    list_alternatives(&names),
+                    start.display()
+                )
+            }
             Self::AmbiguousLanguage { directory } => write!(
                 formatter,
                 "`{}` contains more than one project file. Add a `presmod` table to at \
                  least one of them: {}.",
                 directory.display(),
-                list_alternatives(|language| format!(
+                list_alternatives(&Language::ALL.map(|language| format!(
                     "`{}` in `{}`",
                     language.settings_table_name(),
                     language.project_file_name()
-                ))
+                )))
             ),
             Self::MultipleLanguages { directory } => write!(
                 formatter,
@@ -267,24 +274,42 @@ pub fn load_language_settings(
 ) -> Result<Settings, SettingsError> {
     let text = read_project_file(&project_root, language)?;
     let mut settings = parse_language_settings(language, project_root, &text)?;
-    if language == Language::Cpp && settings.project_name.is_none() {
-        settings.project_name = read_cpp_project_name(&settings.project_root);
+    if !language.has_project_file() {
+        settings.project_name = find_build_file_name(language, |name| {
+            std::fs::read_to_string(settings.project_root.join(name)).ok()
+        })
+        .or_else(|| {
+            settings
+                .project_root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
     }
     Ok(settings)
 }
 
-/// Returns the project name of a C/C++ project, which is the name in the `project` call
-/// of `CMakeLists.txt` or `meson.build`, or else the name of the root directory.
-fn read_cpp_project_name(project_root: &Path) -> Option<String> {
-    ["CMakeLists.txt", "meson.build"]
-        .iter()
-        .filter_map(|name| std::fs::read_to_string(project_root.join(name)).ok())
-        .find_map(|text| find_project_call_name(&text))
-        .or_else(|| {
-            project_root
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
+/// Returns the project name from the build files of a language that has no project file
+/// with settings, or `None` if no build file contains a name.
+///
+/// For C/C++, it is the name in the `project` call of `CMakeLists.txt` or `meson.build`.
+/// For JavaScript/TypeScript, it is the `name` in `package.json`. The function `read_file`
+/// returns the text of the file with the given name in the project root.
+pub(crate) fn find_build_file_name(
+    language: Language,
+    read_file: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match language {
+        Language::Python | Language::Rust => None,
+        Language::Cpp => ["CMakeLists.txt", "meson.build"]
+            .into_iter()
+            .filter_map(read_file)
+            .find_map(|text| find_project_call_name(&text)),
+        Language::TypeScript => {
+            let package: serde_json::Value =
+                serde_json::from_str(&read_file(PACKAGE_FILE_NAME)?).ok()?;
+            package.get("name")?.as_str().map(str::to_owned)
+        }
+    }
 }
 
 /// Returns the first argument of the first `project(` call in the text of a CMake or
@@ -415,6 +440,7 @@ pub(crate) fn created_settings_path(
         }
         Language::Rust => &["package", "metadata", "presmod"],
         Language::Cpp => &["cpp"],
+        Language::TypeScript => &["typescript"],
     }
 }
 
@@ -450,6 +476,7 @@ pub(crate) fn presmod_settings_path(
             }
         }
         Language::Cpp => table.contains_key("cpp").then_some(&["cpp"]),
+        Language::TypeScript => table.contains_key("typescript").then_some(&["typescript"]),
     }
 }
 
@@ -466,10 +493,19 @@ fn read_presmod_value(language: Language, table: &toml::Table) -> Option<&toml::
 ///
 /// The directory must have the settings of one language only. `presmod check` reads all
 /// languages and uses `find_project_languages` instead.
+///
+/// A directory that only `package.json` selects is the result when no directory above it
+/// has a project in another language. Many projects in other languages contain a directory
+/// with web files and a `package.json` file. A `[typescript]` table in `presmod.toml`
+/// makes such a directory a project of its own.
 pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> {
     let mut directory = Some(start);
+    let mut package_directory = None;
     while let Some(candidate) = directory {
         match detect_language(candidate) {
+            Ok(Some(language)) if is_package_file_selection(candidate, language) => {
+                package_directory.get_or_insert(candidate);
+            }
             Ok(Some(language)) => return Ok((candidate.to_path_buf(), language)),
             Ok(None) => {}
             Err(LanguageError::Ambiguous) => {
@@ -485,9 +521,19 @@ pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> 
         }
         directory = candidate.parent();
     }
-    Err(SettingsError::ProjectNotFound {
-        start: start.to_path_buf(),
-    })
+    package_directory
+        .map(|directory| (directory.to_path_buf(), Language::TypeScript))
+        .ok_or_else(|| SettingsError::ProjectNotFound {
+            start: start.to_path_buf(),
+        })
+}
+
+/// Returns whether only `package.json` selects `language` in `directory`, so that a
+/// project above the directory takes precedence.
+fn is_package_file_selection(directory: &Path, language: Language) -> bool {
+    language == Language::TypeScript
+        && !std::fs::read_to_string(directory.join(SETTINGS_FILE_NAME))
+            .is_ok_and(|text| has_settings_file_table(language, &text))
 }
 
 /// Returns the first directory from `start` upward that contains a project file, with
@@ -497,24 +543,30 @@ pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> 
 /// language, and the list contains only that language. The project files of the other
 /// languages do not matter then, so this also reads a directory that `detect_languages`
 /// calls ambiguous.
+///
+/// Without `requested`, a directory that only `package.json` selects has the low
+/// precedence that `find_project` describes.
 pub fn find_project_languages(
     start: &Path,
     requested: Option<Language>,
 ) -> Result<(PathBuf, Vec<Language>), SettingsError> {
     let mut directory = Some(start);
+    let mut package_directory = None;
     while let Some(candidate) = directory {
         if let Some(language) = requested {
             let has_settings_file = std::fs::read_to_string(candidate.join(SETTINGS_FILE_NAME))
                 .is_ok_and(|text| has_settings_file_table(language, &text));
             let has_project_file = language.has_project_file()
                 && candidate.join(language.project_file_name()).is_file();
-            let has_build_file = language == Language::Cpp && has_cpp_build_file(candidate);
-            if has_project_file || has_build_file || has_settings_file {
+            if has_project_file || has_build_file(candidate, language) || has_settings_file {
                 return Ok((candidate.to_path_buf(), vec![language]));
             }
         } else {
             match detect_languages(candidate) {
                 Ok(languages) if languages.is_empty() => {}
+                Ok(languages) if is_package_file_selection(candidate, languages[0]) => {
+                    package_directory.get_or_insert(candidate);
+                }
                 Ok(languages) => return Ok((candidate.to_path_buf(), languages)),
                 Err(_) => {
                     return Err(SettingsError::AmbiguousLanguage {
@@ -524,6 +576,9 @@ pub fn find_project_languages(
             }
         }
         directory = candidate.parent();
+    }
+    if let Some(directory) = package_directory {
+        return Ok((directory.to_path_buf(), vec![Language::TypeScript]));
     }
     Err(match requested {
         Some(language) => SettingsError::LanguageNotFound {
@@ -562,7 +617,7 @@ pub fn parse_language_settings(
     let name_table = match language {
         Language::Python => file.get("project"),
         Language::Rust => file.get("package"),
-        Language::Cpp => None,
+        Language::Cpp | Language::TypeScript => None,
     };
     let project_name = name_table
         .and_then(|table| table.get("name"))
@@ -907,7 +962,7 @@ PMC001 = "off"
         let missing = load_settings(Path::new("/")).err().unwrap();
         assert_eq!(
             missing.to_string(),
-            "No project file (`pyproject.toml`, `Cargo.toml` or `presmod.toml`) is in `/` or a parent directory."
+            "No project file (`pyproject.toml`, `Cargo.toml`, `presmod.toml` or `package.json`) is in `/` or a parent directory."
         );
     }
 
@@ -922,7 +977,7 @@ PMC001 = "off"
         assert_eq!(
             error.to_string(),
             format!(
-                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml`, `[package.metadata.presmod]` in `Cargo.toml` or `[cpp]` in `presmod.toml`.",
+                "`{}` contains more than one project file. Add a `presmod` table to at least one of them: `[tool.presmod]` in `pyproject.toml`, `[package.metadata.presmod]` in `Cargo.toml`, `[cpp]` in `presmod.toml` or `[typescript]` in `presmod.toml`.",
                 directory.path().display()
             )
         );

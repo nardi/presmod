@@ -126,6 +126,8 @@ pub struct FileSummary {
     /// the summary does not list, so the checks for imported names skip such a module.
     #[serde(default)]
     pub has_macro_items: bool,
+    /// For a JavaScript/TypeScript module, the local name of the default export.
+    pub default_export: Option<String>,
     /// The headers that `cdef extern from` statements name in a Cython file. The index does
     /// not resolve them, because the headers are modules of another language.
     pub extern_headers: Vec<ExternHeader>,
@@ -190,6 +192,17 @@ pub fn merge_companion_summary(
     }
 }
 
+/// The directory and the name of a JavaScript/TypeScript package, which map the relative
+/// path in an import to a module path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecifierScope<'p> {
+    /// The name of the top-level package.
+    pub package: &'p str,
+    /// The directory with the source files, relative to the project root. It is empty if
+    /// that directory is the project root.
+    pub package_root: &'p str,
+}
+
 /// The role of a file in the project, which sets the base for relative imports.
 #[derive(Clone, Copy)]
 pub enum FileRole<'p> {
@@ -209,6 +222,10 @@ pub enum FileRole<'p> {
     CppCompanion { module_path: &'p str },
     /// A C/C++ test file, with the name of the top-level package.
     CppTests { package: &'p str },
+    /// A JavaScript/TypeScript source module, with the scope for its imports.
+    TypeScriptModule(SpecifierScope<'p>),
+    /// A JavaScript/TypeScript test file, with the scope for its imports.
+    TypeScriptTests(SpecifierScope<'p>),
 }
 
 #[cfg(test)]

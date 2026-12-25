@@ -18,7 +18,7 @@ use crate::language::Language;
 use crate::layout::{LayoutError, ProjectFile};
 use crate::settings::Settings;
 use crate::sources::{FileId, SourceFile, SourceStore};
-use crate::summaries::{FileRole, FileSummary, merge_companion_summary};
+use crate::summaries::{FileRole, FileSummary, SpecifierScope, merge_companion_summary};
 
 /// The source of the file content for a project.
 pub trait FileReader {
@@ -141,6 +141,10 @@ impl Project {
                 Language::Cpp => FileRole::CppModule {
                     module_path: &module.module_path,
                 },
+                Language::TypeScript => FileRole::TypeScriptModule(SpecifierScope {
+                    package: &layout.package,
+                    package_root: &layout.package_root,
+                }),
             };
             let (mut summary, file) =
                 summarize_project_file(&module.file, role, None, reader, cache, &mut sources)?;
@@ -176,6 +180,13 @@ impl Project {
                     FileRole::CppTests {
                         package: &layout.package,
                     },
+                    None,
+                ),
+                Language::TypeScript => (
+                    FileRole::TypeScriptTests(SpecifierScope {
+                        package: &layout.package,
+                        package_root: &layout.package_root,
+                    }),
                     None,
                 ),
                 // The tests of a Rust module are in the file of the module, so the file

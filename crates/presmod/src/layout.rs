@@ -96,7 +96,7 @@ pub enum LayoutError {
     /// The command line target is a test file that has no source module.
     OrphanTestFile { path: String },
     /// The project has no source file in the language of the project.
-    NoSourceFiles,
+    NoSourceFiles { language: Language },
 }
 
 impl fmt::Display for LayoutError {
@@ -114,9 +114,11 @@ impl fmt::Display for LayoutError {
                 formatter,
                 "`{target}` is not a module path, a source module, a test file or a package directory."
             ),
-            Self::NoSourceFiles => {
-                formatter.write_str("The project has no C/C++ source files outside the test root.")
-            }
+            Self::NoSourceFiles { language } => write!(
+                formatter,
+                "The project has no {} source files outside the test root.",
+                language.name()
+            ),
             Self::OrphanTestFile { path } => {
                 write!(
                     formatter,
@@ -330,14 +332,19 @@ impl ProjectLayout {
         };
         // An empty package root contains every path, so the test root must come first.
         let relative = if self.package_root.is_empty() {
-            strip_directory(path, test_root)
+            strip_directory(path, test_root).or(Some(path.as_str()))
         } else {
             strip_directory(path, &self.package_root).or_else(|| strip_directory(path, test_root))
         }
         .expect("Each test file is in the package root or in the test root.");
         let (directory, name) = split_path(relative);
-        self.modules_by_test_name
-            .get(&(directory.to_owned(), name.to_owned()))
+        let find = |directory: &str, name: String| {
+            self.modules_by_test_name.get(&(directory.to_owned(), name))
+        };
+        // A test in `__tests__` belongs to a module in the parent directory.
+        let (parent, container) = split_path(directory);
+        find(directory, name.to_owned())
+            .or_else(|| find(parent, join_path(container, name)))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -378,8 +385,17 @@ impl ProjectLayout {
             .ok_or_else(not_found)?;
         let init_path = join_path(&relative, "__init__.py");
         let init_pxd_path = join_path(&relative, "__init__.pxd");
+        let index_file = self
+            .language
+            .source_extensions()
+            .iter()
+            .filter(|_| self.language == Language::TypeScript)
+            .find_map(|extension| {
+                self.find_module_file(&join_path(&relative, &format!("index.{extension}")))
+            });
         if let Some(index) = self
             .find_module_file(&relative)
+            .or(index_file)
             .or_else(|| self.find_module_file(&init_path))
             .or_else(|| self.find_module_file(&init_pxd_path))
         {
@@ -578,7 +594,10 @@ mod tests {
             "The test file `tests/test_orphan.py` has no source module, so it has no poster."
         );
         assert_eq!(
-            LayoutError::NoSourceFiles.to_string(),
+            LayoutError::NoSourceFiles {
+                language: Language::Cpp
+            }
+            .to_string(),
             "The project has no C/C++ source files outside the test root."
         );
     }

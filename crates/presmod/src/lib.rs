@@ -55,6 +55,7 @@ pub mod highlighting;
 pub mod html;
 pub mod imports;
 pub mod index;
+pub mod js_syntax;
 pub mod language;
 pub mod layout;
 pub mod line_diff;
@@ -87,4 +88,5 @@ pub mod terminal;
 #[cfg(test)]
 mod testing;
 pub mod titles;
+pub mod typescript;
 pub mod violations;

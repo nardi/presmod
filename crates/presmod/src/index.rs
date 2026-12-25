@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use crate::imports::{
     ImportBinding, ImportGraph, ImportSummary, OrderedUnit, UnitImport, order_by_dependencies,
 };
+use crate::language::Language;
 use crate::layout::{ProjectLayout, TestFileLookup};
 use crate::summaries::{DefinitionSummary, FileSummary};
 
@@ -177,6 +178,11 @@ impl ProjectIndex {
         &self.layout.source_modules[module.index()].module_path
     }
 
+    /// Returns the language of the project.
+    pub fn language(&self) -> Language {
+        self.layout.language
+    }
+
     /// Returns `path`, a dotted path, with the separator of the language of the project.
     ///
     /// The result is for text that people read. Links, file names and cache keys use the dotted path.
@@ -280,6 +286,11 @@ impl ProjectIndex {
             return NameTarget::Unresolved;
         }
         let summary = &self.module(module).summary;
+        // An import of `default` refers to the definition that the module exports as such.
+        let name = match &summary.default_export {
+            Some(default_export) if name == "default" => default_export.as_str(),
+            _ => name,
+        };
         if let Some(definition) = summary
             .definitions
             .iter()

@@ -304,7 +304,9 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
         | FileRole::TestFile
         | FileRole::CppModule { .. }
         | FileRole::CppCompanion { .. }
-        | FileRole::CppTests { .. } => FileSummary {
+        | FileRole::CppTests { .. }
+        | FileRole::TypeScriptModule(_)
+        | FileRole::TypeScriptTests(_) => FileSummary {
             docstring_summary,
             ..FileSummary::default()
         },

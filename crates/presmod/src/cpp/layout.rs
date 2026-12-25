@@ -205,7 +205,9 @@ pub fn discover_cpp_layout(
             .push(file);
     }
     if groups.is_empty() {
-        return Err(LayoutError::NoSourceFiles);
+        return Err(LayoutError::NoSourceFiles {
+            language: settings.language,
+        });
     }
     let directories = collect_package_directories(&groups);
     let mut source_modules: Vec<SourceModuleFile> = groups
@@ -583,7 +585,7 @@ mod tests {
     #[test]
     fn a_project_without_source_files_is_an_error() {
         let result = discover_cpp_layout(&create_settings("[cpp]\n"), create_files(&[]));
-        assert!(matches!(result, Err(LayoutError::NoSourceFiles)));
+        assert!(matches!(result, Err(LayoutError::NoSourceFiles { .. })));
     }
 
     /// The package name comes from the project name when the `package` setting is missing,

@@ -104,7 +104,11 @@ pub fn summarize_cpp_file(source: &SourceFile, role: FileRole<'_>) -> FileSummar
             (read_package(module_path), Some(module_path))
         }
         FileRole::CppTests { package } | FileRole::SourceModule { package } => (package, None),
-        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => ("", None),
+        FileRole::TestFile
+        | FileRole::RustModule { .. }
+        | FileRole::RustTests { .. }
+        | FileRole::TypeScriptModule(_)
+        | FileRole::TypeScriptTests(_) => ("", None),
     };
     let scope = IncludeScope {
         package,

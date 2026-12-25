@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::command_error::CommandError;
-use crate::language::{CPP_BUILD_FILES, Language, SETTINGS_FILE_NAME, choose_languages};
+use crate::language::{Language, SETTINGS_FILE_NAME, choose_languages, select_build_file_language};
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, Project, SummaryKey};
-use crate::settings::{find_project_call_name, merge_settings_file, parse_language_settings};
+use crate::settings::{find_build_file_name, merge_settings_file, parse_language_settings};
 
 /// Reads files from a map of contents, for a project that is not on disk.
 pub struct MemoryReader {
@@ -63,10 +63,9 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
         })
         .collect();
     let presmod_file = find_file_text(files, SETTINGS_FILE_NAME);
-    let has_build_file = files
-        .iter()
-        .any(|(path, _)| CPP_BUILD_FILES.contains(&path.as_str()));
-    match choose_languages(&project_files, presmod_file, has_build_file).as_deref() {
+    let build_file_language =
+        select_build_file_language(|name| find_file_text(files, name).is_some());
+    match choose_languages(&project_files, presmod_file, build_file_language).as_deref() {
         Ok([first, ..]) => *first,
         _ => Language::Python,
     }
@@ -88,11 +87,10 @@ pub fn load_memory_project(files: &[(String, String)]) -> Result<Project, Comman
         find_file_text(files, SETTINGS_FILE_NAME),
     )?;
     let mut settings = parse_language_settings(language, PathBuf::from("/project"), &project_text)?;
-    if language == Language::Cpp && settings.project_name.is_none() {
-        settings.project_name = ["CMakeLists.txt", "meson.build"]
-            .into_iter()
-            .filter_map(|name| find_file_text(files, name))
-            .find_map(find_project_call_name);
+    if !language.has_project_file() {
+        settings.project_name = find_build_file_name(language, |name| {
+            find_file_text(files, name).map(str::to_owned)
+        });
     }
     let extensions: Vec<String> = language
         .source_extensions()

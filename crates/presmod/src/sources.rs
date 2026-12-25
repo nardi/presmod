@@ -1,5 +1,6 @@
 //! Contains `SourceStore`, which contains the source text and the syntax tree for each
-//! parsed file, and `SourceFile`, the entry for one file in Python, Rust or C/C++.
+//! parsed file, and `SourceFile`, the entry for one file in Python, Rust,
+//! C/C++ or JavaScript/TypeScript.
 //!
 //! The poster types borrow string slices from the files in the store, so the store is
 //! created before the posters and is not changed while they exist.
@@ -10,6 +11,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::cpp_syntax::{CppFile, scan_cpp};
 use crate::cython::{CythonFile, is_cython_path, scan_cython};
+use crate::js_syntax::{JsFile, parse_js};
 use crate::language::Language;
 use crate::rust_syntax::{RustSyntax, parse_rust_file};
 
@@ -21,9 +23,12 @@ pub enum SyntaxTree {
     Rust(RustSyntax),
     /// The declarations, includes and documentation comments of a C/C++ file.
     Cpp(CppFile),
+    /// The declarations, exports, imports, tests and documentation comments of a
+    /// JavaScript/TypeScript file.
+    TypeScript(JsFile),
 }
 
-/// The source text and the syntax tree for one Python, Rust or C/C++ file.
+/// The source text and the syntax tree for one file in the language of a project.
 pub struct SourceFile {
     /// The path relative to the project root, with `/` as the separator.
     pub path: String,
@@ -47,7 +52,8 @@ impl SourceFile {
     /// recover, so a Rust file with an error has an empty syntax tree. An error in the
     /// body of a Rust function outside test code is not found, because `parse_rust_file`
     /// removes these bodies. The C/C++ scanner reads the declarations without
-    /// preprocessing, as `scan_cpp` describes.
+    /// preprocessing, as `scan_cpp` describes. The JavaScript/TypeScript parser recovers
+    /// from some syntax errors, as `parse_js` describes.
     pub fn parse(language: Language, path: String, text: String) -> SourceFile {
         let line_starts = std::iter::once(0)
             .chain(
@@ -68,6 +74,7 @@ impl SourceFile {
             }
             Language::Rust => SyntaxTree::Rust(parse_rust_file(&text)),
             Language::Cpp => SyntaxTree::Cpp(scan_cpp(&text)),
+            Language::TypeScript => SyntaxTree::TypeScript(parse_js(&path, &text)),
         };
         let cython =
             (language == Language::Python && is_cython_path(&path)).then(|| scan_cython(&text));
@@ -86,6 +93,7 @@ impl SourceFile {
             SyntaxTree::Python(_) => Language::Python,
             SyntaxTree::Rust(_) => Language::Rust,
             SyntaxTree::Cpp(_) => Language::Cpp,
+            SyntaxTree::TypeScript(_) => Language::TypeScript,
         }
     }
 
@@ -95,22 +103,24 @@ impl SourceFile {
             SyntaxTree::Python(parsed) => parsed.has_syntax_errors(),
             SyntaxTree::Rust(syntax) => syntax.has_errors,
             SyntaxTree::Cpp(file) => file.has_errors,
+            SyntaxTree::TypeScript(file) => file.has_errors,
         }
     }
 
-    /// Returns the module-level statements, which are empty for a Rust or C/C++ file.
+    /// Returns the module-level statements, which are empty for a file that is not a Python
+    /// file.
     pub fn statements(&self) -> &[Stmt] {
         match &self.syntax {
             SyntaxTree::Python(parsed) => &parsed.syntax().body,
-            SyntaxTree::Rust(_) | SyntaxTree::Cpp(_) => &[],
+            SyntaxTree::Rust(_) | SyntaxTree::Cpp(_) | SyntaxTree::TypeScript(_) => &[],
         }
     }
 
-    /// Returns the syntax tree of a Rust file, or `None` for a Python file.
+    /// Returns the syntax tree of a Rust file, or `None` for another file.
     pub fn rust(&self) -> Option<&RustSyntax> {
         match &self.syntax {
-            SyntaxTree::Python(_) | SyntaxTree::Cpp(_) => None,
             SyntaxTree::Rust(syntax) => Some(syntax),
+            SyntaxTree::Python(_) | SyntaxTree::Cpp(_) | SyntaxTree::TypeScript(_) => None,
         }
     }
 
@@ -118,7 +128,16 @@ impl SourceFile {
     pub fn cpp(&self) -> Option<&CppFile> {
         match &self.syntax {
             SyntaxTree::Cpp(file) => Some(file),
-            SyntaxTree::Python(_) | SyntaxTree::Rust(_) => None,
+            SyntaxTree::Python(_) | SyntaxTree::Rust(_) | SyntaxTree::TypeScript(_) => None,
+        }
+    }
+
+    /// Returns the facts from the syntax tree of a JavaScript/TypeScript file, or `None`
+    /// for another file.
+    pub fn typescript(&self) -> Option<&JsFile> {
+        match &self.syntax {
+            SyntaxTree::TypeScript(file) => Some(file),
+            SyntaxTree::Python(_) | SyntaxTree::Rust(_) | SyntaxTree::Cpp(_) => None,
         }
     }
 
