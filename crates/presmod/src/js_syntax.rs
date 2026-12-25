@@ -905,7 +905,8 @@ impl<'s> JsReader<'s> {
     /// Returns the code in `span` without a leading `declare` and a trailing `;`. Each line
     /// after the first loses the indentation of the line on which the code starts.
     fn read_code(&self, span: Span) -> String {
-        let code = slice_span(self.text, span);
+        // The span starts with whitespace when it starts after a decorator.
+        let code = slice_span(self.text, span).trim_start();
         let code = code
             .strip_prefix("declare")
             .filter(|rest| rest.starts_with(char::is_whitespace))
@@ -1358,6 +1359,21 @@ const FRAGMENT_CONTEXTS: &[(&str, &str)] = &[
 /// the fragment, the tokens come from a scan that does not recognize regular expressions,
 /// JSX text and the expressions in templates.
 pub(crate) fn lex_js(text: &str) -> Vec<JsLexeme> {
+    // The parser returns no token for a hashbang line, so its lexeme is added here.
+    if text.starts_with("#!") {
+        let end = text.find(['\r', '\n']).unwrap_or(text.len());
+        let hashbang = JsLexeme {
+            kind: JsLexemeKind::Comment,
+            start: 0,
+            end,
+        };
+        let rest = lex_js(&text[end..]).into_iter().map(|lexeme| JsLexeme {
+            start: lexeme.start + end,
+            end: lexeme.end + end,
+            ..lexeme
+        });
+        return std::iter::once(hashbang).chain(rest).collect();
+    }
     for source_type in [SourceType::tsx(), SourceType::ts()] {
         for (prefix, suffix) in FRAGMENT_CONTEXTS {
             if let Some(lexemes) = lex_in_context(text, prefix, suffix, source_type) {
@@ -1425,7 +1441,6 @@ fn classify_token(token: &Token, names: &[u32]) -> JsLexemeKind {
         Kind::Str => JsLexemeKind::String,
         Kind::RegExp => JsLexemeKind::RegularExpression,
         Kind::JSXText => JsLexemeKind::JsxText,
-        Kind::HashbangComment => JsLexemeKind::Comment,
         Kind::NoSubstitutionTemplate
         | Kind::TemplateHead
         | Kind::TemplateMiddle
@@ -1533,4 +1548,1415 @@ fn measure_quoted_text(text: &str, quote: char) -> usize {
         }
     }
     text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Shows which declarations, imports, exports, comments, test calls and lexemes the
+    //! reader returns for JavaScript and TypeScript code.
+    use super::{
+        JsDeclaration, JsDocs, JsExport, JsExportSource, JsFile, JsImport, JsImportBinding, JsKind,
+        JsLexeme, JsLexemeKind, JsTestCall, JsTestKind, lex_js, parse_js,
+    };
+    use crate::summaries::DefinitionKindName;
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+
+    /// Parses `text` as a TypeScript file.
+    fn parse_ts(text: &str) -> JsFile {
+        parse_js("sample.ts", text)
+    }
+
+    /// Returns the names of the top-level declarations of `file`, in source order.
+    fn declaration_names(file: &JsFile) -> Vec<&str> {
+        file.declarations
+            .iter()
+            .map(|declaration| declaration.name.as_str())
+            .collect()
+    }
+
+    /// Returns the kind and the text of each lexeme in `lexemes`, which are lexemes of `text`.
+    fn pair_lexemes(text: &str, lexemes: Vec<JsLexeme>) -> Vec<(JsLexemeKind, &str)> {
+        lexemes
+            .into_iter()
+            .map(|lexeme| (lexeme.kind, &text[lexeme.start..lexeme.end]))
+            .collect()
+    }
+
+    /// Returns the kind and the text of each lexeme that `lex_js` returns for `text`.
+    fn lex_pairs(text: &str) -> Vec<(JsLexemeKind, &str)> {
+        pair_lexemes(text, lex_js(text))
+    }
+
+    /// Returns the kind and the text of each lexeme that `scan_lexemes` returns for `text`.
+    fn scan_pairs(text: &str) -> Vec<(JsLexemeKind, &str)> {
+        pair_lexemes(text, super::scan_lexemes(text))
+    }
+
+    /// Returns the text inside each byte range of `ranges`.
+    fn range_texts<'t>(text: &'t str, ranges: &[(u32, u32)]) -> Vec<&'t str> {
+        ranges
+            .iter()
+            .map(|(start, end)| &text[*start as usize..*end as usize])
+            .collect()
+    }
+
+    /// Returns an import of `specifier` on `line` that adds `binding`.
+    fn static_import(
+        specifier: &str,
+        binding: JsImportBinding,
+        type_only: bool,
+        line: u32,
+    ) -> JsImport {
+        JsImport {
+            specifier: specifier.to_owned(),
+            binding,
+            type_only,
+            is_dynamic: false,
+            line,
+        }
+    }
+
+    /// Returns the binding of the named import `imported` that is called `local`.
+    fn named_binding(imported: &str, local: &str) -> JsImportBinding {
+        JsImportBinding::Name {
+            imported: imported.to_owned(),
+            local: local.to_owned(),
+        }
+    }
+
+    /// Returns the binding of a default import that is called `local`.
+    fn default_binding(local: &str) -> JsImportBinding {
+        JsImportBinding::Default {
+            local: local.to_owned(),
+        }
+    }
+
+    /// Returns the binding of a namespace import that is called `local`.
+    fn namespace_binding(local: &str) -> JsImportBinding {
+        JsImportBinding::Namespace {
+            local: local.to_owned(),
+        }
+    }
+
+    /// `parse_js` reads a function, a class, an interface, a type alias, an enum and a namespace.
+    #[test]
+    fn parse_js_reads_each_kind_of_declaration() {
+        let text = "\
+export function add(left: number, right: number): number {
+  return left + right;
+}
+export class Shape {
+  area(): number {
+    return 0;
+  }
+}
+export interface Named {
+  name: string;
+}
+export type Identifier = string;
+export enum Color {
+  Red,
+}
+export namespace Shapes {
+  export const sides = 4;
+}
+";
+        let file = parse_ts(text);
+        let kinds: Vec<(&str, JsKind)> = file
+            .declarations
+            .iter()
+            .map(|declaration| (declaration.name.as_str(), declaration.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("add", JsKind::Function),
+                ("Shape", JsKind::Class),
+                ("Named", JsKind::Interface),
+                ("Identifier", JsKind::TypeAlias),
+                ("Color", JsKind::Enum),
+                ("Shapes", JsKind::Namespace),
+            ]
+        );
+    }
+
+    /// `parse_js` keeps the code of each declaration without its body, `export`, or the trailing `;`.
+    #[test]
+    fn parse_js_keeps_the_signature_of_each_declaration() {
+        let text = "\
+export function add(left: number, right: number): number {
+  return left + right;
+}
+export class Shape {
+  area(): number {
+    return 0;
+  }
+}
+export interface Named {
+  name: string;
+}
+export type Identifier = string;
+export enum Color {
+  Red,
+}
+export namespace Shapes {
+  export const sides = 4;
+}
+";
+        let file = parse_ts(text);
+        let signatures: Vec<&str> = file
+            .declarations
+            .iter()
+            .map(|declaration| declaration.signature.as_str())
+            .collect();
+        assert_eq!(
+            signatures,
+            vec![
+                "function add(left: number, right: number): number",
+                "class Shape {\n  area(): number;\n}",
+                "interface Named {\n  name: string;\n}",
+                "type Identifier = string",
+                "enum Color {\n  Red,\n}",
+                "namespace Shapes",
+            ]
+        );
+    }
+
+    /// `parse_js` reads the module of an ambient `declare module` block as a namespace.
+    #[test]
+    fn parse_js_reads_an_ambient_module_as_a_namespace() {
+        let text = "\
+declare module \"pkg\" {
+  export const version: string;
+}
+declare global {
+  interface Window {}
+}
+";
+        let file = parse_ts(text);
+        let found: Vec<(&str, JsKind, &str)> = file
+            .declarations
+            .iter()
+            .map(|declaration| {
+                (
+                    declaration.name.as_str(),
+                    declaration.kind,
+                    declaration.signature.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("pkg", JsKind::Namespace, "module \"pkg\""),
+                ("global", JsKind::Namespace, "global"),
+            ]
+        );
+    }
+
+    /// `parse_js` reads each name of a variable statement as its own declaration.
+    #[test]
+    fn parse_js_reads_each_name_of_a_variable_statement() {
+        let text = "\
+export const first = 1, second = 2;
+const { alpha, beta: gamma } = source;
+let [left, right] = pair;
+";
+        let file = parse_ts(text);
+        let found: Vec<(&str, &str, u32, u32)> = file
+            .declarations
+            .iter()
+            .map(|declaration| {
+                (
+                    declaration.name.as_str(),
+                    declaration.signature.as_str(),
+                    declaration.line,
+                    declaration.end_line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("first", "const first = 1", 1, 1),
+                ("second", "const second = 2", 1, 1),
+                ("alpha", "const alpha", 2, 2),
+                ("gamma", "const gamma", 2, 2),
+                ("left", "let left", 3, 3),
+                ("right", "let right", 3, 3),
+            ]
+        );
+        assert_eq!(
+            file.exports
+                .iter()
+                .map(|export| export.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "second"]
+        );
+    }
+
+    /// `parse_js` reports a variable whose initializer is a function as a function.
+    #[test]
+    fn parse_js_reads_a_variable_holding_a_function_as_a_function() {
+        let text = "\
+let arrow = (value: number) => value * 2;
+const expression = function (text: string) {
+  return text;
+};
+";
+        let file = parse_ts(text);
+        let found: Vec<(&str, JsKind, &str)> = file
+            .declarations
+            .iter()
+            .map(|declaration| {
+                (
+                    declaration.name.as_str(),
+                    declaration.kind,
+                    declaration.signature.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("arrow", JsKind::Function, "let arrow = (value: number)"),
+                (
+                    "expression",
+                    JsKind::Function,
+                    "const expression = function (text: string)"
+                ),
+            ]
+        );
+    }
+
+    /// `parse_js` keeps a short literal initializer and omits any other initializer.
+    #[test]
+    fn parse_js_keeps_only_short_literal_initializers() {
+        let text = "\
+const count = 3;
+const label = \"a\";
+const negative = -1;
+const template = `plain`;
+const interpolated = `a${count}`;
+const call = build(1);
+const longText = \"this string is longer than forty bytes in total\";
+const multiline = `line
+break`;
+let pending;
+";
+        let file = parse_ts(text);
+        let signatures: Vec<&str> = file
+            .declarations
+            .iter()
+            .map(|declaration| declaration.signature.as_str())
+            .collect();
+        assert_eq!(
+            signatures,
+            vec![
+                "const count = 3",
+                "const label = \"a\"",
+                "const negative = -1",
+                "const template = `plain`",
+                "const interpolated",
+                "const call",
+                "const longText",
+                "const multiline",
+                "let pending",
+            ]
+        );
+    }
+
+    /// `parse_js` reads the public members of a class and omits the hidden members.
+    #[test]
+    fn parse_js_reads_the_public_members_of_a_class() {
+        let text = "\
+export class Account {
+  owner: string = \"anon\";
+  private balance = 0;
+  protected audit(): void {}
+  #secret = 1;
+  static count = 0;
+  accessor limit = 10;
+  declared;
+  [key: string]: unknown;
+  static {
+    Account.count += 1;
+  }
+  /** @internal */
+  reset(): void {}
+  constructor(readonly id: string) {}
+  deposit(amount: number): number {
+    return this.balance += amount;
+  }
+  run(
+    first: number,
+    second: string,
+  ): void {}
+}
+";
+        let file = parse_ts(text);
+        assert_eq!(
+            file.declarations[0].signature,
+            "class Account {\n  owner: string = \"anon\";\n  static count = 0;\n  accessor limit = 10;\n  declared;\n  [key: string]: unknown;\n  constructor(readonly id: string);\n  deposit(amount: number): number;\n  run(\n    first: number,\n    second: string,\n  ): void;\n}"
+        );
+    }
+
+    /// `parse_js` reads a class without public members as a class without a body.
+    #[test]
+    fn parse_js_reads_an_empty_class_without_a_body() {
+        let file = parse_ts("export class Empty {}\n");
+        assert_eq!(file.declarations[0].signature, "class Empty");
+        assert_eq!(file.declarations[0].kind, JsKind::Class);
+    }
+
+    /// `parse_js` removes member decorators from a class signature without blank lines.
+    #[test]
+    fn parse_js_removes_member_decorators_without_blank_lines() {
+        let text = "export class A {\n  @log\n  run() {}\n  @log stop() {}\n}\n";
+        let file = parse_ts(text);
+        assert_eq!(
+            file.declarations[0].signature,
+            "class A {\n  run();\n  stop();\n}"
+        );
+    }
+
+    /// `parse_js` starts a class declaration at a decorator that precedes `export`.
+    #[test]
+    fn parse_js_starts_a_decorated_class_at_its_decorator() {
+        let text = "@sealed\nexport class Sealed {}\n";
+        let file = parse_ts(text);
+        assert_eq!(file.declarations[0].start, 0);
+        assert_eq!(file.declarations[0].line, 1);
+        assert_eq!(file.declarations[0].end_line, 2);
+    }
+
+    /// `parse_js` gives a declaration the documentation comment directly above it.
+    #[test]
+    fn parse_js_gives_a_declaration_its_documentation_comment() {
+        let text = "\
+/**
+ * Adds numbers.
+ *
+ * @param left The first value.
+ */
+export function add(left: number) {}
+";
+        let file = parse_ts(text);
+        assert_eq!(
+            file.declarations[0].docs,
+            Some(JsDocs {
+                text: "Adds numbers.\n\n@param left The first value.".to_owned(),
+                line: 1,
+                end_line: 5,
+            })
+        );
+    }
+
+    /// `parse_js` reads the position and the code of a variable declaration.
+    #[test]
+    fn parse_js_reads_the_position_of_a_declaration() {
+        let file = parse_ts("export const value = 1;\n");
+        assert_eq!(
+            file.declarations,
+            vec![JsDeclaration {
+                name: "value".to_owned(),
+                kind: JsKind::Variable,
+                signature: "const value = 1".to_owned(),
+                docs: None,
+                line: 1,
+                end_line: 1,
+                start: 0,
+                end: 23,
+            }]
+        );
+    }
+
+    /// `parse_js` removes the indentation from a comment that has no leading `*` on each line.
+    #[test]
+    fn parse_js_removes_the_indentation_of_a_comment_without_gutters() {
+        let text = "\
+/**
+   Indented line.
+   Second line.
+   */
+export const value = 1;
+";
+        let file = parse_ts(text);
+        let docs = file.declarations[0].docs.as_ref().expect("docs");
+        assert_eq!(docs.text, "Indented line.\nSecond line.");
+    }
+
+    /// `parse_js` gives no documentation to a license, a banner, a copyright or a plain comment.
+    #[test]
+    fn parse_js_gives_no_docs_to_license_banners_and_plain_comments() {
+        let text = "\
+/* Plain comment. */
+export const plain = 1;
+/** @license MIT */
+export const licensed = 2;
+/** Copyright 2024 Example. */
+export const copyright = 3;
+/*********/
+export const banner = 4;
+// Line comment.
+export const line = 5;
+";
+        let file = parse_ts(text);
+        assert_eq!(file.module_docs, None);
+        assert!(
+            file.declarations
+                .iter()
+                .all(|declaration| declaration.docs.is_none())
+        );
+        assert_eq!(file.declarations.len(), 5);
+    }
+
+    /// `parse_js` gives no documentation to a declaration that follows a trailing comment.
+    #[test]
+    fn parse_js_gives_no_docs_after_a_trailing_comment() {
+        let text = "const first = 1; // Note.\nexport const second = 2;\n";
+        let file = parse_ts(text);
+        assert_eq!(file.declarations[1].docs, None);
+    }
+
+    /// `parse_js` gives no documentation across a blank line and keeps the comment as file docs.
+    #[test]
+    fn parse_js_reads_a_comment_before_a_blank_line_as_file_docs() {
+        let text = "/** Helpers for parsing. */\n\nexport const value = 1;\n";
+        let file = parse_ts(text);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Helpers for parsing.");
+        assert_eq!(file.declarations[0].docs, None);
+    }
+
+    /// `parse_js` reads the documentation of a declaration that is above other comments.
+    #[test]
+    fn parse_js_reads_docs_above_other_comments() {
+        let text = "const first = 1;\n/** Adds. */\n// Between.\nexport const second = 2;\n";
+        let file = parse_ts(text);
+        let docs = file.declarations[1].docs.as_ref().expect("docs");
+        assert_eq!(docs.text, "Adds.");
+    }
+
+    /// `parse_js` reads a documentation comment as the file docs when it is the only comment.
+    #[test]
+    fn parse_js_reads_a_comment_in_a_file_without_statements_as_file_docs() {
+        let file = parse_ts("/** Only a comment. */\n");
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Only a comment.");
+        assert_eq!(module_docs.line, 1);
+        assert_eq!(file.preamble_end_line, 1);
+    }
+
+    /// `parse_js` reads a file with no text as an empty file.
+    #[test]
+    fn parse_js_reads_an_empty_file_as_an_empty_file() {
+        assert_eq!(parse_ts(""), JsFile::default());
+    }
+
+    /// `parse_js` reads a comment that is followed by a directive as the file docs.
+    #[test]
+    fn parse_js_reads_a_comment_before_a_directive_as_file_docs() {
+        let text = "/** Module docs. */\n\"use strict\";\nexport const value = 1;\n";
+        let file = parse_ts(text);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Module docs.");
+    }
+
+    /// `parse_js` reads a comment before a re-export as the file docs.
+    #[test]
+    fn parse_js_reads_a_comment_before_a_re_export_as_file_docs() {
+        let text = "/** Re-exports. */\nexport * from \"./all.js\";\n";
+        let file = parse_ts(text);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Re-exports.");
+        assert_eq!(file.exports.len(), 1);
+
+        let named = "/** Names. */\nexport { first } from \"./first.js\";\n";
+        let file = parse_ts(named);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Names.");
+    }
+
+    /// `parse_js` reads a file comment that starts with a tag and removes the module tags.
+    #[test]
+    fn parse_js_removes_the_module_tags_from_file_docs() {
+        let text = "\
+/**
+ * @packageDocumentation
+ * Shapes for the demo.
+ * @module shapes
+ */
+import { Shape } from \"./shape\";
+";
+        let file = parse_ts(text);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Shapes for the demo.");
+        assert_eq!(module_docs.line, 1);
+        assert_eq!(module_docs.end_line, 5);
+        assert_eq!(file.preamble_end_line, 6);
+    }
+
+    /// `parse_js` keeps the text after a `@file` tag in the file docs.
+    #[test]
+    fn parse_js_keeps_the_text_after_a_file_tag() {
+        let file = parse_ts("/** @file Parser helpers. */\nexport const value = 1;\n");
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "Parser helpers.");
+    }
+
+    /// `parse_js` reads the first comment as the file docs when a second comment follows it.
+    #[test]
+    fn parse_js_reads_the_first_of_two_comments_as_file_docs() {
+        let text = "/** One. */\n/** Two. */\nexport const value = 1;\n";
+        let file = parse_ts(text);
+        let module_docs = file.module_docs.as_ref().expect("module docs");
+        assert_eq!(module_docs.text, "One.");
+        let docs = file.declarations[0].docs.as_ref().expect("docs");
+        assert_eq!(docs.text, "Two.");
+    }
+
+    /// `parse_js` gives no documentation to a declaration that the file docs already use.
+    #[test]
+    fn parse_js_gives_no_docs_to_a_declaration_that_follows_file_docs() {
+        let text = "/** Module. */\n\nexport const value = 1;\n";
+        let file = parse_ts(text);
+        assert_eq!(file.declarations[0].docs, None);
+    }
+
+    /// `parse_js` reads the declaration docs of a comment that does not document the file.
+    #[test]
+    fn parse_js_reads_a_comment_before_a_declaration_as_its_docs() {
+        let text = "/** Adds numbers. */\nexport function add() {}\n";
+        let file = parse_ts(text);
+        assert_eq!(file.module_docs, None);
+        let docs = file.declarations[0].docs.as_ref().expect("docs");
+        assert_eq!(docs.text, "Adds numbers.");
+    }
+
+    /// `parse_js` gives no documentation to a declaration when the comment is empty.
+    #[test]
+    fn parse_js_gives_no_docs_for_an_empty_documentation_comment() {
+        let file = parse_ts("/** */\nexport const value = 1;\n");
+        assert_eq!(file.declarations[0].docs, None);
+    }
+
+    /// `parse_js` reads the line of the first and the last line comments of a documentation
+    /// block for a test call.
+    #[test]
+    fn parse_js_reads_line_comments_as_the_docs_of_a_test() {
+        let text = "\
+describe(\"Group\", () => {
+  // eslint-disable-next-line no-undef
+  // Checks the first case.
+  it(\"first\", () => {});
+  /// <reference types=\"node\" />
+  // ----
+  it(\"second\", () => {});
+});
+";
+        let file = parse_ts(text);
+        let chapter = &file.tests[0];
+        assert_eq!(
+            chapter.children[0].docs.as_ref().expect("docs").text,
+            "Checks the first case."
+        );
+        assert_eq!(chapter.children[1].docs, None);
+    }
+
+    /// `parse_js` ignores line comments for the declarations that have only line comments.
+    #[test]
+    fn parse_js_ignores_line_comments_above_a_declaration() {
+        let file = parse_ts("// Checks the value.\nexport const value = 1;\n");
+        assert_eq!(file.declarations[0].docs, None);
+    }
+
+    /// `parse_js` reads the default export of a function, a class and an interface.
+    #[test]
+    fn parse_js_reads_the_default_export_of_a_named_declaration() {
+        let function = parse_ts("export default function greet() {}\n");
+        assert_eq!(function.default_export.as_deref(), Some("greet"));
+        assert_eq!(function.declarations[0].kind, JsKind::Function);
+        assert_eq!(
+            function.exports,
+            vec![JsExport {
+                name: "greet".to_owned(),
+                source: JsExportSource::Local {
+                    name: "greet".to_owned(),
+                },
+                type_only: false,
+                line: 1,
+            }]
+        );
+
+        let class = parse_ts("export default class {}\n");
+        assert_eq!(class.default_export.as_deref(), Some("default"));
+        assert_eq!(class.declarations[0].name, "default");
+        assert_eq!(class.declarations[0].kind, JsKind::Class);
+
+        let interface = parse_ts("export default interface Props {}\n");
+        assert_eq!(interface.default_export.as_deref(), Some("Props"));
+        assert_eq!(interface.declarations[0].kind, JsKind::Interface);
+    }
+
+    /// `parse_js` reads the default export of an expression as a declaration called `default`.
+    #[test]
+    fn parse_js_reads_the_default_export_of_an_expression() {
+        let arrow = parse_ts("export default (value: number) => value * 2;\n");
+        assert_eq!(arrow.declarations[0].name, "default");
+        assert_eq!(arrow.declarations[0].kind, JsKind::Function);
+        assert_eq!(arrow.declarations[0].signature, "(value: number)");
+
+        let literal = parse_ts("export default 42;\n");
+        assert_eq!(literal.declarations[0].signature, "default = 42");
+        assert_eq!(literal.declarations[0].kind, JsKind::Variable);
+
+        let long =
+            parse_ts("export default \"a string that is longer than forty bytes in all\";\n");
+        assert_eq!(long.declarations[0].signature, "default");
+
+        let call = parse_ts("export default build(1);\n");
+        assert_eq!(call.declarations[0].signature, "default");
+        assert_eq!(call.default_export.as_deref(), Some("default"));
+
+        let existing = parse_ts("const existing = 1;\nexport default existing;\n");
+        assert_eq!(existing.default_export.as_deref(), Some("existing"));
+        assert_eq!(declaration_names(&existing), vec!["existing"]);
+    }
+
+    /// `parse_js` reads a function or class without a name as a declaration called `default`.
+    #[test]
+    fn parse_js_names_an_unnamed_default_function_default() {
+        let file = parse_ts("export default function () {}\n");
+        assert_eq!(file.declarations[0].name, "default");
+        assert_eq!(file.declarations[0].kind, JsKind::Function);
+        assert_eq!(file.default_export.as_deref(), Some("default"));
+    }
+
+    /// `parse_js` reads an `export =` statement as the default export.
+    #[test]
+    fn parse_js_reads_an_export_assignment_as_the_default_export() {
+        let identifier = parse_ts("const legacy = 1;\nexport = legacy;\n");
+        assert_eq!(identifier.default_export.as_deref(), Some("legacy"));
+        assert_eq!(identifier.exports[0].name, "legacy");
+
+        let literal = parse_ts("export = 7;\n");
+        assert_eq!(literal.default_export.as_deref(), Some("default"));
+        assert_eq!(literal.declarations[0].signature, "default = 7");
+    }
+
+    /// `parse_js` reads each name of a local export list and the local name of a default export.
+    #[test]
+    fn parse_js_reads_a_local_export_list() {
+        let text = "\
+const local = 1;
+export { local, local as renamed, local as default };
+export type { Options };
+interface Options {}
+";
+        let file = parse_ts(text);
+        assert_eq!(file.default_export.as_deref(), Some("local"));
+        assert_eq!(
+            file.exports,
+            vec![
+                JsExport {
+                    name: "local".to_owned(),
+                    source: JsExportSource::Local {
+                        name: "local".to_owned(),
+                    },
+                    type_only: false,
+                    line: 2,
+                },
+                JsExport {
+                    name: "renamed".to_owned(),
+                    source: JsExportSource::Local {
+                        name: "local".to_owned(),
+                    },
+                    type_only: false,
+                    line: 2,
+                },
+                JsExport {
+                    name: "Options".to_owned(),
+                    source: JsExportSource::Local {
+                        name: "Options".to_owned(),
+                    },
+                    type_only: true,
+                    line: 3,
+                },
+            ]
+        );
+    }
+
+    /// `parse_js` reads each re-export as a `from` export, and a namespace re-export as a
+    /// `namespace` export.
+    #[test]
+    fn parse_js_reads_each_kind_of_re_export() {
+        let text = "\
+export * from \"./all.js\";
+export * as tools from \"./tools.js\";
+export type * from \"./types.js\";
+export { first, second as renamed } from \"./module.js\";
+export type { Options } from \"./types.js\";
+";
+        let file = parse_ts(text);
+        let found: Vec<(&str, JsExportSource, bool, u32)> = file
+            .exports
+            .iter()
+            .map(|export| {
+                (
+                    export.name.as_str(),
+                    export.source.clone(),
+                    export.type_only,
+                    export.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "",
+                    JsExportSource::Star {
+                        module: "./all.js".to_owned(),
+                    },
+                    false,
+                    1,
+                ),
+                (
+                    "tools",
+                    JsExportSource::Namespace {
+                        module: "./tools.js".to_owned(),
+                    },
+                    false,
+                    2,
+                ),
+                (
+                    "",
+                    JsExportSource::Star {
+                        module: "./types.js".to_owned(),
+                    },
+                    true,
+                    3,
+                ),
+                (
+                    "first",
+                    JsExportSource::From {
+                        module: "./module.js".to_owned(),
+                        name: "first".to_owned(),
+                    },
+                    false,
+                    4,
+                ),
+                (
+                    "renamed",
+                    JsExportSource::From {
+                        module: "./module.js".to_owned(),
+                        name: "second".to_owned(),
+                    },
+                    false,
+                    4,
+                ),
+                (
+                    "Options",
+                    JsExportSource::From {
+                        module: "./types.js".to_owned(),
+                        name: "Options".to_owned(),
+                    },
+                    true,
+                    5,
+                ),
+            ]
+        );
+    }
+
+    /// `parse_js` reads each overload of a function as a declaration and exports the name once.
+    #[test]
+    fn parse_js_reads_each_overload_as_a_declaration() {
+        let text = "\
+export const first = 1, second = 2;
+export function over(value: string): void;
+export function over(value: number): void;
+export function over(value: unknown) {}
+";
+        let file = parse_ts(text);
+        assert_eq!(
+            declaration_names(&file),
+            vec!["first", "second", "over", "over", "over"]
+        );
+        assert_eq!(
+            file.declarations[2].signature,
+            "function over(value: string): void"
+        );
+        assert_eq!(
+            file.declarations[4].signature,
+            "function over(value: unknown)"
+        );
+        let exported: Vec<(&str, u32)> = file
+            .exports
+            .iter()
+            .map(|export| (export.name.as_str(), export.line))
+            .collect();
+        assert_eq!(exported, vec![("first", 1), ("second", 1), ("over", 2)]);
+    }
+
+    /// `parse_js` reads each import form as one import for each name that it adds.
+    #[test]
+    fn parse_js_reads_each_kind_of_import() {
+        let text = "\
+import \"./polyfill.js\";
+import fallback, { first, second as renamed } from \"./module.js\";
+import * as everything from \"./all.js\";
+import type { Options } from \"./types.js\";
+import { type Token, Kind } from \"./lexer.js\";
+import {} from \"./empty.js\";
+import local = require(\"legacy\");
+import type Legacy = require(\"legacy-types\");
+import Alias = Namespace.Member;
+";
+        let file = parse_ts(text);
+        assert_eq!(
+            file.imports,
+            vec![
+                static_import("./polyfill.js", JsImportBinding::SideEffect, false, 1),
+                static_import("./module.js", default_binding("fallback"), false, 2),
+                static_import("./module.js", named_binding("first", "first"), false, 2),
+                static_import("./module.js", named_binding("second", "renamed"), false, 2),
+                static_import("./all.js", namespace_binding("everything"), false, 3),
+                static_import("./types.js", named_binding("Options", "Options"), true, 4),
+                static_import("./lexer.js", named_binding("Token", "Token"), true, 5),
+                static_import("./lexer.js", named_binding("Kind", "Kind"), false, 5),
+                static_import("./empty.js", JsImportBinding::SideEffect, false, 6),
+                static_import("legacy", default_binding("local"), false, 7),
+                static_import("legacy-types", default_binding("Legacy"), true, 8),
+            ]
+        );
+    }
+
+    /// `parse_js` reads each `import()` expression and `import()` type with a string argument as
+    /// a dynamic import, in source order with the static imports.
+    #[test]
+    fn parse_js_reads_dynamic_imports_in_source_order() {
+        let text = "\
+const lazy = import(\"./lazy.js\");
+import eager from \"./eager.js\";
+type Shape = typeof import(\"./shape.js\");
+const name = \"x\";
+const computed = import(name);
+";
+        let file = parse_ts(text);
+        assert_eq!(
+            file.imports,
+            vec![
+                JsImport {
+                    specifier: "./lazy.js".to_owned(),
+                    binding: JsImportBinding::SideEffect,
+                    type_only: false,
+                    is_dynamic: true,
+                    line: 1,
+                },
+                static_import("./eager.js", default_binding("eager"), false, 2),
+                JsImport {
+                    specifier: "./shape.js".to_owned(),
+                    binding: JsImportBinding::SideEffect,
+                    type_only: true,
+                    is_dynamic: true,
+                    line: 3,
+                },
+            ]
+        );
+    }
+
+    /// `parse_js` reads the names that the file references, including the component of JSX.
+    #[test]
+    fn parse_js_reads_the_references_of_a_file() {
+        let text = "\
+const first = 1;
+const second = first + first;
+console.log(second);
+const view = <Widget label=\"x\"><span /></Widget>;
+";
+        let file = parse_js("sample.tsx", text);
+        let names = range_texts(text, &file.identifiers);
+        assert_eq!(
+            names,
+            vec!["first", "first", "console", "second", "Widget", "Widget"]
+        );
+    }
+
+    /// `parse_js` reads a `.js` file with JSX and an unknown extension with TSX syntax.
+    #[test]
+    fn parse_js_accepts_jsx_in_javascript_and_unknown_files() {
+        let javascript = parse_js("component.js", "export const view = <div />;\n");
+        assert!(!javascript.has_errors);
+        assert_eq!(declaration_names(&javascript), vec!["view"]);
+
+        let unknown = parse_js("notes.txt", "export const view = <p />;\n");
+        assert!(!unknown.has_errors);
+    }
+
+    /// `parse_js` reports a recoverable error and keeps the declarations that it reads.
+    #[test]
+    fn parse_js_reports_a_recoverable_error_and_keeps_the_declarations() {
+        let file = parse_ts("export function ok() {}\n\"unterminated\n");
+        assert!(file.has_errors);
+        assert_eq!(declaration_names(&file), vec!["ok"]);
+    }
+
+    /// `parse_js` returns an empty file with an error when the parser cannot recover.
+    #[test]
+    fn parse_js_returns_an_empty_file_when_the_parser_fails() {
+        let file = parse_ts("enum Color { 1 = 2 }\n");
+        assert_eq!(
+            file,
+            JsFile {
+                has_errors: true,
+                ..JsFile::default()
+            }
+        );
+    }
+
+    /// `JsKind::definition_kind` maps each kind to the definition kind of the summaries.
+    #[test]
+    fn js_kind_maps_to_a_definition_kind() {
+        assert_eq!(
+            JsKind::Function.definition_kind(),
+            DefinitionKindName::Function
+        );
+        assert_eq!(JsKind::Class.definition_kind(), DefinitionKindName::Class);
+        assert_eq!(
+            JsKind::Interface.definition_kind(),
+            DefinitionKindName::Class
+        );
+        assert_eq!(JsKind::Enum.definition_kind(), DefinitionKindName::Class);
+        assert_eq!(
+            JsKind::Namespace.definition_kind(),
+            DefinitionKindName::Class
+        );
+        assert_eq!(
+            JsKind::TypeAlias.definition_kind(),
+            DefinitionKindName::Attribute
+        );
+        assert_eq!(
+            JsKind::Variable.definition_kind(),
+            DefinitionKindName::Attribute
+        );
+    }
+
+    /// `parse_js` reads the test calls of a chapter with their titles, kinds and children.
+    #[test]
+    fn parse_js_reads_the_tests_of_a_chapter() {
+        let text = "\
+describe(\"Widget\", () => {
+  /** Adds two numbers. */
+  it(\"adds\", () => {});
+  test.skip(\"skipped\", () => {});
+  test.only(`only`, () => {});
+  suite.each(rows)(\"row\", () => {});
+});
+";
+        let file = parse_ts(text);
+        assert_eq!(file.tests.len(), 1);
+        let chapter: &JsTestCall = &file.tests[0];
+        assert_eq!(chapter.kind, JsTestKind::Chapter);
+        assert_eq!(chapter.title.as_deref(), Some("Widget"));
+        assert_eq!(chapter.name, "Widget");
+        assert_eq!(chapter.line, 1);
+        assert_eq!(chapter.end_line, 7);
+        let children: Vec<(&str, JsTestKind)> = chapter
+            .children
+            .iter()
+            .map(|child| (child.name.as_str(), child.kind))
+            .collect();
+        assert_eq!(
+            children,
+            vec![
+                ("adds", JsTestKind::Test),
+                ("skipped", JsTestKind::Test),
+                ("only", JsTestKind::Test),
+                ("row", JsTestKind::Chapter),
+            ]
+        );
+        assert_eq!(
+            chapter.children[0].docs.as_ref().expect("docs").text,
+            "Adds two numbers."
+        );
+        assert!(chapter.children[1].children.is_empty());
+    }
+
+    /// `parse_js` reads a test whose title is a template without expressions.
+    #[test]
+    fn parse_js_reads_a_title_from_a_template_without_expressions() {
+        let file = parse_ts("test(`plain title`, () => {});\n");
+        assert_eq!(file.tests[0].title.as_deref(), Some("plain title"));
+        assert_eq!(file.tests[0].name, "plain title");
+    }
+
+    /// `parse_js` names a test from its first argument when the argument has no string title.
+    #[test]
+    fn parse_js_names_a_test_from_its_first_argument_without_a_title() {
+        let text = "\
+it(`with ${value}`, () => {});
+it(makeTitle( \"a\",   \"b\" ), () => {});
+";
+        let file = parse_ts(text);
+        assert_eq!(file.tests[0].title, None);
+        assert_eq!(file.tests[0].name, "`with ${value}`");
+        assert_eq!(file.tests[1].title, None);
+        assert_eq!(file.tests[1].name, "makeTitle( \"a\", \"b\" )");
+    }
+
+    /// `parse_js` ignores a call that registers no test.
+    #[test]
+    fn parse_js_ignores_calls_that_register_no_test() {
+        let text = "\
+helper(\"x\", () => {});
+test.skip(condition);
+test.beforeEach(() => {});
+describe.foo(\"x\", () => {});
+console.log(\"x\");
+Deno(\"x\", () => {});
+it();
+const value = 1;
+await value;
+";
+        let file = parse_ts(text);
+        assert!(file.tests.is_empty());
+    }
+
+    /// `parse_js` ignores a test call whose callee starts with an expression that is not a name.
+    #[test]
+    fn parse_js_ignores_a_test_call_on_an_expression() {
+        let file = parse_ts("(flag ? suite : other).each(\"x\", () => {});\n");
+        assert!(file.tests.is_empty());
+    }
+
+    /// `find_function_body` returns no body for an expression that is not a function.
+    #[test]
+    fn find_function_body_returns_no_body_for_another_expression() {
+        let allocator = Allocator::default();
+        let expression = Parser::new(&allocator, "value", SourceType::ts())
+            .parse_expression()
+            .expect("expression");
+        assert!(super::find_function_body(&expression).is_none());
+    }
+
+    /// `parse_js` reads a test with `await`, a `describe` modifier and a `Deno` test.
+    #[test]
+    fn parse_js_reads_await_and_modifier_test_calls() {
+        let text = "\
+await test(\"awaited\", async () => {});
+test.describe(\"Playwright\", () => {});
+Deno.test(\"deno\", () => {});
+Deno.test.ignore(\"ignored\", () => {});
+describe.each`
+  a | b
+`(\"pair\", () => {});
+";
+        let file = parse_ts(text);
+        let found: Vec<(&str, JsTestKind)> = file
+            .tests
+            .iter()
+            .map(|test_call| (test_call.name.as_str(), test_call.kind))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("awaited", JsTestKind::Test),
+                ("Playwright", JsTestKind::Chapter),
+                ("deno", JsTestKind::Test),
+                ("ignored", JsTestKind::Test),
+                ("pair", JsTestKind::Chapter),
+            ]
+        );
+    }
+
+    /// `parse_js` reads a chapter that contains a function body and a test without a body.
+    #[test]
+    fn parse_js_reads_the_bodies_of_test_calls() {
+        let text = "\
+describe(\"fn\", function () { it(\"inner\", () => {}); });
+it(\"arrow\", () => check());
+it(\"reference\", helper);
+";
+        let file = parse_ts(text);
+        let chapter = &file.tests[0];
+        assert_eq!(chapter.children.len(), 1);
+        assert_eq!(chapter.children[0].name, "inner");
+        let body = chapter.body.expect("body");
+        assert_eq!(
+            text[body.0 as usize..body.1 as usize].trim(),
+            "it(\"inner\", () => {});"
+        );
+        assert_eq!(file.tests[1].body, None);
+        assert_eq!(file.tests[2].body, None);
+        assert_eq!(file.tests[2].title.as_deref(), Some("reference"));
+    }
+
+    /// `parse_js` reads the first and the last line of a test call, counted from 1.
+    #[test]
+    fn parse_js_reads_the_line_offsets_of_a_test_call() {
+        let file = parse_ts("\n\nit(\"third\", () => {});\n");
+        assert_eq!(file.tests[0].line, 3);
+        assert_eq!(file.tests[0].end_line, 3);
+        assert_eq!(file.tests[0].kind, JsTestKind::Test);
+    }
+
+    /// `parse_js` reads the docs of a test after a byte order mark at the start of the file.
+    #[test]
+    fn parse_js_reads_docs_after_a_byte_order_mark() {
+        let text = "\u{feff}// Doc line.\nit(\"after\", () => {});\n";
+        let file = parse_ts(text);
+        assert_eq!(file.tests[0].docs.as_ref().expect("docs").text, "Doc line.");
+    }
+
+    /// `parse_js` gives no docs to a test whose only comment is an instruction for a tool.
+    #[test]
+    fn parse_js_gives_no_docs_to_a_test_with_only_tool_comments() {
+        let text = "/// <reference types=\"node\" />\nit(\"tool\", () => {});\n";
+        let file = parse_ts(text);
+        assert_eq!(file.tests[0].docs, None);
+    }
+
+    /// `parse_js` reads the imports of a file that has no import statements.
+    #[test]
+    fn parse_js_reads_no_imports_when_there_are_none() {
+        let file = parse_ts("export const value = 1;\n");
+        assert!(file.imports.is_empty());
+        assert_eq!(file.preamble_end_line, 0);
+    }
+
+    /// `parse_js` sets the preamble end to the last import when the file has no docs.
+    #[test]
+    fn parse_js_sets_the_preamble_end_to_the_last_import() {
+        let text = "import { a } from \"./a\";\nimport b = require(\"b\");\nexport const c = 1;\n";
+        let file = parse_ts(text);
+        assert_eq!(file.preamble_end_line, 2);
+    }
+
+    /// `lex_js` classifies the keywords, names, punctuation, strings and comments of a statement.
+    #[test]
+    fn lex_js_classifies_the_tokens_of_a_statement() {
+        let text = "const value = \"text\"; // note\n";
+        assert_eq!(
+            lex_pairs(text),
+            vec![
+                (JsLexemeKind::Keyword, "const"),
+                (JsLexemeKind::Identifier, "value"),
+                (JsLexemeKind::Punctuation, "="),
+                (JsLexemeKind::String, "\"text\""),
+                (JsLexemeKind::Punctuation, ";"),
+                (JsLexemeKind::Comment, "// note"),
+            ]
+        );
+    }
+
+    /// `lex_js` classifies a hashbang line as a comment.
+    #[test]
+    fn lex_js_classifies_a_hashbang_line_as_a_comment() {
+        assert_eq!(
+            lex_pairs("#!/usr/bin/env node\nconst a = 1;")[..2],
+            [
+                (JsLexemeKind::Comment, "#!/usr/bin/env node"),
+                (JsLexemeKind::Keyword, "const"),
+            ]
+        );
+    }
+
+    /// `lex_js` returns the byte offsets of each lexeme, without the whitespace between them.
+    #[test]
+    fn lex_js_returns_the_byte_offsets_of_each_lexeme() {
+        assert_eq!(
+            lex_js("a = 1;\n"),
+            vec![
+                JsLexeme {
+                    kind: JsLexemeKind::Identifier,
+                    start: 0,
+                    end: 1,
+                },
+                JsLexeme {
+                    kind: JsLexemeKind::Punctuation,
+                    start: 2,
+                    end: 3,
+                },
+                JsLexeme {
+                    kind: JsLexemeKind::Number,
+                    start: 4,
+                    end: 5,
+                },
+                JsLexeme {
+                    kind: JsLexemeKind::Punctuation,
+                    start: 5,
+                    end: 6,
+                },
+            ]
+        );
+    }
+
+    /// `lex_js` classifies a keyword that is used as a name as an identifier.
+    #[test]
+    fn lex_js_classifies_a_keyword_used_as_a_name_as_an_identifier() {
+        let text = "const type = obj.type;\ntype Alias = string;\n";
+        assert_eq!(
+            lex_pairs(text),
+            vec![
+                (JsLexemeKind::Keyword, "const"),
+                (JsLexemeKind::Identifier, "type"),
+                (JsLexemeKind::Punctuation, "="),
+                (JsLexemeKind::Identifier, "obj"),
+                (JsLexemeKind::Punctuation, "."),
+                (JsLexemeKind::Identifier, "type"),
+                (JsLexemeKind::Punctuation, ";"),
+                (JsLexemeKind::Keyword, "type"),
+                (JsLexemeKind::Identifier, "Alias"),
+                (JsLexemeKind::Punctuation, "="),
+                (JsLexemeKind::Keyword, "string"),
+                (JsLexemeKind::Punctuation, ";"),
+            ]
+        );
+    }
+
+    /// `lex_js` classifies hexadecimal, separated and decimal numbers as numbers.
+    #[test]
+    fn lex_js_classifies_each_form_of_a_number_as_a_number() {
+        let text = "const numbers = [0x1f, 1_000, 3.5];\n";
+        let numbers: Vec<&str> = lex_pairs(text)
+            .into_iter()
+            .filter(|(kind, _)| *kind == JsLexemeKind::Number)
+            .map(|(_, token)| token)
+            .collect();
+        assert_eq!(numbers, vec!["0x1f", "1_000", "3.5"]);
+    }
+
+    /// `lex_js` classifies a template with and without an expression as a template.
+    #[test]
+    fn lex_js_classifies_the_parts_of_a_template() {
+        let text = "const plain = `text`;\nconst mixed = `a${first}b`;\n";
+        let templates: Vec<(JsLexemeKind, &str)> = lex_pairs(text)
+            .into_iter()
+            .filter(|(kind, _)| {
+                *kind != JsLexemeKind::Keyword && *kind != JsLexemeKind::Punctuation
+            })
+            .collect();
+        assert_eq!(
+            templates,
+            vec![
+                (JsLexemeKind::Identifier, "plain"),
+                (JsLexemeKind::Template, "`text`"),
+                (JsLexemeKind::Identifier, "mixed"),
+                (JsLexemeKind::Template, "`a${"),
+                (JsLexemeKind::Identifier, "first"),
+                (JsLexemeKind::Template, "}b`"),
+            ]
+        );
+    }
+
+    /// `lex_js` classifies a regular expression literal as a regular expression.
+    #[test]
+    fn lex_js_classifies_a_regular_expression_literal() {
+        let text = "const pattern = /ab+c/gi;\n";
+        assert!(lex_pairs(text).contains(&(JsLexemeKind::RegularExpression, "/ab+c/gi")));
+    }
+
+    /// `lex_js` classifies the text between JSX tags as JSX text.
+    #[test]
+    fn lex_js_classifies_the_text_of_jsx_as_jsx_text() {
+        let text = "<p>Hello world</p>";
+        let pairs = lex_pairs(text);
+        assert!(pairs.contains(&(JsLexemeKind::JsxText, "Hello world")));
+        assert!(pairs.contains(&(JsLexemeKind::Identifier, "p")));
+    }
+
+    /// `lex_js` classifies a private name and a label as identifiers.
+    #[test]
+    fn lex_js_classifies_a_private_name_and_a_label_as_identifiers() {
+        let private = lex_pairs("class Box { #secret = 1; }");
+        assert!(private.contains(&(JsLexemeKind::Identifier, "#secret")));
+
+        let label = lex_pairs("outer: for (;;) { break outer; }");
+        assert_eq!(label[0], (JsLexemeKind::Identifier, "outer"));
+        assert!(label.contains(&(JsLexemeKind::Identifier, "outer")));
+    }
+
+    /// `lex_js` reads a list of class members without the wrapping class.
+    #[test]
+    fn lex_js_reads_a_list_of_class_members_without_the_wrapping_class() {
+        let text = "value = 1;\nlabel(): void {}";
+        let lexemes = lex_js(text);
+        assert_eq!(lexemes[0].start, 0);
+        assert_eq!(lexemes[0].end, 5);
+        assert_eq!(&text[lexemes[0].start..lexemes[0].end], "value");
+        assert!(!lex_pairs(text).contains(&(JsLexemeKind::Keyword, "class")));
+        assert_eq!(lexemes.last().map(|lexeme| lexeme.end), Some(text.len()));
+    }
+
+    /// `scan_lexemes` classifies each kind of token in text without a parser.
+    #[test]
+    fn scan_lexemes_classifies_each_kind_of_token() {
+        let text = "} \u{20ac} 'a\\'b' 0.5 name if `t` \"x\n\u{e9}";
+        assert_eq!(
+            scan_pairs(text),
+            vec![
+                (JsLexemeKind::Punctuation, "}"),
+                (JsLexemeKind::Punctuation, "\u{20ac}"),
+                (JsLexemeKind::String, "'a\\'b'"),
+                (JsLexemeKind::Number, "0.5"),
+                (JsLexemeKind::Identifier, "name"),
+                (JsLexemeKind::Keyword, "if"),
+                (JsLexemeKind::Template, "`t`"),
+                (JsLexemeKind::String, "\"x"),
+                (JsLexemeKind::Identifier, "\u{e9}"),
+            ]
+        );
+    }
+
+    /// `scan_lexemes` reads each comment up to its end, or up to the end of the text.
+    #[test]
+    fn scan_lexemes_reads_comments_up_to_their_end() {
+        assert_eq!(
+            scan_pairs("} /* a */ b /* open"),
+            vec![
+                (JsLexemeKind::Punctuation, "}"),
+                (JsLexemeKind::Comment, "/* a */"),
+                (JsLexemeKind::Identifier, "b"),
+                (JsLexemeKind::Comment, "/* open"),
+            ]
+        );
+        assert_eq!(
+            scan_pairs("} // tail"),
+            vec![
+                (JsLexemeKind::Punctuation, "}"),
+                (JsLexemeKind::Comment, "// tail"),
+            ]
+        );
+    }
+
+    /// `scan_lexemes` reads a template up to its closing backtick, or up to the end of the text.
+    #[test]
+    fn scan_lexemes_reads_a_template_that_spans_lines() {
+        assert_eq!(
+            scan_pairs("} `a\nb`"),
+            vec![
+                (JsLexemeKind::Punctuation, "}"),
+                (JsLexemeKind::Template, "`a\nb`"),
+            ]
+        );
+        assert_eq!(
+            scan_pairs("} `abc"),
+            vec![
+                (JsLexemeKind::Punctuation, "}"),
+                (JsLexemeKind::Template, "`abc"),
+            ]
+        );
+    }
+
+    /// `lex_js` reads the tokens after a syntax error when the parser recovers from it.
+    #[test]
+    fn lex_js_reads_the_tokens_after_a_recovered_syntax_error() {
+        let text = "const value = ;\nconst other = \"text\";\n";
+        let pairs = lex_pairs(text);
+        assert_eq!(pairs.last(), Some(&(JsLexemeKind::Punctuation, ";")));
+        assert!(pairs.contains(&(JsLexemeKind::String, "\"text\"")));
+    }
 }
