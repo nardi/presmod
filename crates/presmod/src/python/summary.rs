@@ -63,7 +63,9 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         | FileRole::RustTests { .. }
         | FileRole::CppModule { .. }
         | FileRole::CppCompanion { .. }
-        | FileRole::CppTests { .. } => RelativeImportBase::TestFile,
+        | FileRole::CppTests { .. }
+        | FileRole::TypeScriptModule(_)
+        | FileRole::TypeScriptTests(_) => RelativeImportBase::TestFile,
     };
     let mut imports = collect_imports(source, base);
     let mut extern_items = Vec::new();
@@ -114,7 +116,9 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         | FileRole::RustTests { .. }
         | FileRole::CppModule { .. }
         | FileRole::CppCompanion { .. }
-        | FileRole::CppTests { .. } => {
+        | FileRole::CppTests { .. }
+        | FileRole::TypeScriptModule(_)
+        | FileRole::TypeScriptTests(_) => {
             for definition in &definition_nodes {
                 match definition.statement {
                     DefinitionStatement::Function(_) if is_test_function_name(definition.name) => {
@@ -144,7 +148,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         c_interface,
         tests,
         extern_headers,
-        has_macro_items: false,
+        ..FileSummary::default()
     }
 }
 

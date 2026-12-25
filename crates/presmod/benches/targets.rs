@@ -1,6 +1,6 @@
-//! Measures `presmod check` and `presmod show --print` on a generated Python project, on a
-//! generated Rust crate and on a generated C/C++ project, and fails when a command is
-//! slower than its target.
+//! Measures `presmod check` and `presmod show --print` on a generated Python project, Rust
+//! crate, C/C++ project and TypeScript project, and fails when a command is slower than
+//! its target.
 //!
 //! The generated Python project has the size of a typical package. It contains a top-level
 //! package with 7 subpackages, 63 private modules and one test file for each module, so
@@ -8,7 +8,8 @@
 //! with 63 public modules. It contains 71 Rust files with about 530 kB of code, and the
 //! tests of each module are at the end of its file. The generated C/C++ project has 7
 //! packages with 63 modules. Each module has a header, an implementation file and a test
-//! file, so the project has 189 files. Each measurement runs the release
+//! file, so the project has 189 files. The generated TypeScript project has 7 directories
+//! with 63 modules and one test file next to each module, so 126 files. Each measurement runs the release
 //! binary with a warm cache and takes the median time over several runs, so that one slow
 //! run does not fail the benchmark.
 
@@ -535,6 +536,109 @@ fn write_cpp_project(root: &Path) {
     }
 }
 
+/// Returns the source of one module of the generated TypeScript project.
+///
+/// Each module after the first imports a function from the previous module.
+fn create_typescript_module_source(subpackage: usize, module: usize) -> String {
+    let mut source = format!(
+        "/**\n * Computations for step {module} in part {subpackage}.\n *\n\
+         \x20* The functions in this module transform a list of numbers. Each function returns a\n\
+         \x20* new list and does not change its argument.\n */\n\n"
+    );
+    if module > 0 {
+        push_line(
+            &mut source,
+            &format!(
+                "import {{ compute_{}_0 }} from \"./{}\";\n",
+                module - 1,
+                create_module_name(module - 1)
+            ),
+        );
+    }
+    for function in 0..FUNCTION_COUNT {
+        let input = if module > 0 && function + 1 == FUNCTION_COUNT {
+            format!("compute_{}_0(values)", module - 1)
+        } else {
+            "values".to_string()
+        };
+        push_line(
+            &mut source,
+            &format!(
+                "/** Scales each value and adds its position. */\n\
+                 export function compute_{module}_{function}(values: number[], scale = {function}): number[] {{\n\
+                 \x20 const result: number[] = [];\n\
+                 \x20 for (const [index, value] of {input}.entries()) {{\n\
+                 \x20   if (value < 0) {{\n\
+                 \x20     result.push(-value * scale + index);\n\
+                 \x20   }} else if (value === 0) {{\n\
+                 \x20     result.push(index);\n\
+                 \x20   }} else {{\n\
+                 \x20     result.push(value * scale + index);\n\
+                 \x20   }}\n\
+                 \x20 }}\n\
+                 \x20 return result;\n\
+                 }}\n"
+            ),
+        );
+    }
+    source
+}
+
+/// Returns the test file of one module of the generated TypeScript project.
+fn create_typescript_test_source(subpackage: usize, module: usize) -> String {
+    let names: Vec<String> = (0..FUNCTION_COUNT)
+        .map(|function| format!("compute_{module}_{function}"))
+        .collect();
+    let mut source = format!(
+        "/** Step {module} in part {subpackage}. */\n\n\
+         import {{ describe, expect, test }} from \"vitest\";\n\
+         import {{ {} }} from \"./{}\";\n",
+        names.join(", "),
+        create_module_name(module)
+    );
+    for name in names {
+        push_line(
+            &mut source,
+            &format!(
+                "/** Scaling with `{name}`. */\n\
+                 describe(\"{name}\", () => {{\n\
+                 \x20 /** The result has the length of the input. */\n\
+                 \x20 test(\"keeps length\", () => {{\n\
+                 \x20   expect({name}([-1, 0, 2])).toHaveLength(3);\n\
+                 \x20 }});\n\n\
+                 \x20 /** An empty input gives an empty result. */\n\
+                 \x20 test(\"empty input\", () => {{\n\
+                 \x20   expect({name}([])).toEqual([]);\n\
+                 \x20 }});\n\
+                 }});\n"
+            ),
+        );
+    }
+    source
+}
+
+/// Writes the generated TypeScript project to `root`.
+fn write_typescript_project(root: &Path) {
+    fs::write(root.join("package.json"), "{\"name\": \"bench\"}\n").unwrap();
+    for subpackage in 0..SUBPACKAGE_COUNT {
+        let directory = root.join("src").join(create_subpackage_name(subpackage));
+        fs::create_dir_all(&directory).unwrap();
+        for module in 0..MODULE_COUNT {
+            let module_name = create_module_name(module);
+            fs::write(
+                directory.join(format!("{module_name}.ts")),
+                create_typescript_module_source(subpackage, module),
+            )
+            .unwrap();
+            fs::write(
+                directory.join(format!("{module_name}.test.ts")),
+                create_typescript_test_source(subpackage, module),
+            )
+            .unwrap();
+        }
+    }
+}
+
 /// Runs `presmod` with `arguments` in `root` and returns the time that the run took.
 fn measure_run(root: &Path, arguments: &[&str]) -> Duration {
     let start = Instant::now();
@@ -641,10 +745,17 @@ fn main() -> ExitCode {
     write_rust_project(rust_directory.path());
     let cpp_directory = tempfile::tempdir().unwrap();
     write_cpp_project(cpp_directory.path());
+    let typescript_directory = tempfile::tempdir().unwrap();
+    write_typescript_project(typescript_directory.path());
     let python_met = measure_project("Python", python_directory.path(), "bench.part_3._module_4");
     let rust_met = measure_project("Rust", rust_directory.path(), "bench.part_3.module_4");
     let cpp_met = measure_project("C/C++", cpp_directory.path(), "bench::part_3::module_4");
-    if python_met && rust_met && cpp_met {
+    let typescript_met = measure_project(
+        "TypeScript",
+        typescript_directory.path(),
+        "bench/part_3/module_4",
+    );
+    if python_met && rust_met && cpp_met && typescript_met {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

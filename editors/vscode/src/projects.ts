@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 /** The language ids of the source files that `presmod` reads, as VS Code names them. */
-export type SourceLanguage = "python" | "rust" | "cpp";
+export type SourceLanguage = "python" | "rust" | "cpp" | "typescript";
 
 /** A language that `presmod` reads, with the names and files that belong to it. */
 interface SourceLanguageProfile {
@@ -23,6 +23,12 @@ interface SourceLanguageProfile {
   /** The files that mark a project root. */
   projectFileNames: string[];
 }
+
+/**
+ * The file that selects JavaScript/TypeScript. Many projects in other languages have a
+ * directory with this file, so it marks a root only when no directory above has a project.
+ */
+const PACKAGE_FILE_NAME = "package.json";
 
 /** The languages that `presmod` reads. */
 const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
@@ -43,12 +49,19 @@ const SOURCE_LANGUAGES: SourceLanguageProfile[] = [
     // mark the root, as in the `presmod` command.
     projectFileNames: ["CMakeLists.txt", "meson.build", "compile_commands.json", "Makefile", "configure.ac", "presmod.toml"],
   },
+  {
+    id: "typescript",
+    languageIds: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+    name: "JavaScript/TypeScript",
+    extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+    projectFileNames: [PACKAGE_FILE_NAME],
+  },
 ];
 
 /** The language ids of the source files that `presmod` reads. */
 export const SOURCE_LANGUAGE_IDS: SourceLanguage[] = SOURCE_LANGUAGES.map((language) => language.id);
 
-/** The names of the languages that `presmod` reads, as alternatives, such as "Python, Rust or C/C++". */
+/** The names of the languages that `presmod` reads, as alternatives, such as "Python or Rust". */
 export const SOURCE_LANGUAGE_NAMES = formatAlternatives(SOURCE_LANGUAGES.map((language) => language.name));
 
 /** Returns `names` as a list of alternatives, with "or" before the last name. */
@@ -86,14 +99,21 @@ export function isProjectFile(filePath: string): boolean {
  * command in this directory and reads the paths in the output relative to it.
  */
 export function findProjectRoot(filePath: string, isFile: (candidate: string) => boolean = isExistingFile): string | undefined {
+  const rootFileNames = SOURCE_LANGUAGES.flatMap((language) => language.projectFileNames).filter(
+    (name) => name !== PACKAGE_FILE_NAME,
+  );
   let directory = path.dirname(filePath);
+  let packageDirectory: string | undefined;
   for (;;) {
-    if (SOURCE_LANGUAGES.some((language) => language.projectFileNames.some((name) => isFile(path.join(directory, name))))) {
+    if (rootFileNames.some((name) => isFile(path.join(directory, name)))) {
       return directory;
+    }
+    if (packageDirectory === undefined && isFile(path.join(directory, PACKAGE_FILE_NAME))) {
+      packageDirectory = directory;
     }
     const parent = path.dirname(directory);
     if (parent === directory) {
-      return undefined;
+      return packageDirectory;
     }
     directory = parent;
   }

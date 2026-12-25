@@ -1,0 +1,35 @@
+diff --git a/src/tokens.test.ts b/src/tokens.test.ts
+index 6a525a9..c712ae0 100644
+--- a/src/tokens.test.ts
++++ b/src/tokens.test.ts
+@@ -16,6 +16,12 @@ describe("basics", () => {
+     const texts = tokenize(SAMPLE_TEXT).map((token) => token.text);
+     expect(texts).toEqual(["a", "bc"]);
+   });
++
++  /** A separator replaces the whitespace. */
++  test("separator", () => {
++    const texts = tokenize("a,bc", ",").map((token) => token.text);
++    expect(texts).toEqual(["a", "bc"]);
++  });
+ });
+ 
+ /** Inputs that tend to break tokenizers. */
+diff --git a/src/tokens.ts b/src/tokens.ts
+index 44e9fed..ed4d446 100644
+--- a/src/tokens.ts
++++ b/src/tokens.ts
+@@ -6,10 +6,10 @@ export interface Token {
+   text: string;
+ }
+ 
+-/** Splits `text` at whitespace. */
+-export function tokenize(text: string): Token[] {
++/** Splits `text` at `separator`, or at whitespace without a separator. */
++export function tokenize(text: string, separator?: string): Token[] {
+   return text
+-    .split(/\s+/)
++    .split(separator ?? /\s+/)
+     .filter((word) => word !== "")
+     .map((word) => ({ text: word }));
+ }

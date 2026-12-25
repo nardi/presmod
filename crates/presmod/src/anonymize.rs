@@ -20,6 +20,7 @@ use syn::visit::Visit;
 
 use crate::cpp_syntax::{CPP_KEYWORDS, LexemeKind, NESTED_MACROS, is_cpp_float_literal, lex_cpp};
 use crate::cython::is_cython_path;
+use crate::js_syntax::{JsLexemeKind, lex_js};
 use crate::language::Language;
 use crate::sources::SourceFile;
 
@@ -29,6 +30,37 @@ const CYTHON_KEYWORDS: &[&str] = &[
     "cimport", "cdef", "cpdef", "ctypedef", "extern", "typedef", "public", "readonly", "api",
     "packed", "inline", "nogil", "noexcept", "struct", "union", "enum",
 ];
+
+/// The names that declare tests in JavaScript/TypeScript, and their modifiers.
+const JS_TEST_NAMES: &[&str] = &[
+    "describe",
+    "suite",
+    "test",
+    "it",
+    "only",
+    "skip",
+    "todo",
+    "each",
+    "concurrent",
+];
+
+/// Returns `literal` with each escape sequence replaced by the letter `a`, so that the
+/// replacement of letters cannot create an invalid escape sequence.
+fn remove_escapes(literal: &str) -> String {
+    let mut result = String::with_capacity(literal.len());
+    let mut characters = literal.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            // A backslash before a line break continues the string, so the line stays.
+            '\\' => result.push(match characters.next() {
+                Some('\n') => '\n',
+                _ => 'a',
+            }),
+            other => result.push(other),
+        }
+    }
+    result
+}
 
 /// Returns whether `word` must stay as it is in a C/C++ file. These are the keywords of C
 /// and C++, and the names of the test macros that the scanner recognizes.
@@ -284,6 +316,13 @@ impl Anonymizer {
             crate::sources::SyntaxTree::Cpp(_) => {
                 self.collect_cpp_replacements(text, 0, false, &mut replacements);
             }
+            crate::sources::SyntaxTree::TypeScript(syntax) => {
+                // The lexer cannot classify all tokens of a file with a syntax error.
+                if syntax.has_errors {
+                    return None;
+                }
+                self.collect_js_replacements(text, &mut replacements);
+            }
         }
         let mut text = apply_replacements(text, &replacements);
         if language == Language::Rust {
@@ -291,6 +330,29 @@ impl Anonymizer {
             text = apply_replacements(&text, &comments);
         }
         Some(text)
+    }
+
+    /// Collects the replacements for the identifiers, literals and comments in the
+    /// JavaScript/TypeScript text `text`. The names of the test functions stay, so that
+    /// the anonymized file contains the same tests.
+    fn collect_js_replacements(&mut self, text: &str, replacements: &mut Vec<(TextRange, String)>) {
+        for lexeme in lex_js(text) {
+            let slice = &text[lexeme.start..lexeme.end];
+            let replacement = match lexeme.kind {
+                JsLexemeKind::Identifier if JS_TEST_NAMES.contains(&slice) => None,
+                JsLexemeKind::Identifier => Some(self.placeholder(slice)),
+                JsLexemeKind::Number => Some("0".to_owned()),
+                JsLexemeKind::String => Some(self.anonymize_string_token(&remove_escapes(slice))),
+                JsLexemeKind::Template => Some(self.scramble(&remove_escapes(slice))),
+                JsLexemeKind::RegularExpression => Some("/a/".to_owned()),
+                JsLexemeKind::JsxText | JsLexemeKind::Comment => Some(self.scramble(slice)),
+                JsLexemeKind::Keyword | JsLexemeKind::Punctuation => None,
+            };
+            if let Some(replacement) = replacement {
+                let range = TextRange::new(text_size(lexeme.start), text_size(lexeme.end));
+                replacements.push((range, replacement));
+            }
+        }
     }
 
     /// Collects the replacements for the identifiers, literals and comments in the C/C++
@@ -1164,5 +1226,41 @@ mod tests {
         assert_eq!(before.includes.len(), after.includes.len());
         assert_eq!(before.macro_calls.len(), after.macro_calls.len());
         assert_eq!(after.macro_calls[0].name, "TEST_CASE");
+    }
+
+    /// The function `Anonymizer::source` replaces the names, literals and comments in a
+    /// TypeScript file and keeps the keywords and the test functions.
+    #[test]
+    fn typescript_identifiers_literals_and_comments_are_replaced() {
+        let source = "// Secret helper\nexport function loginUser(token: string) {\n  return token + `tail ${42}` + /etc/.source + 'pass\\n\\\ncontinued';\n}\nconst view = <p>hidden words</p>;\ntest(\"logs in\", () => loginUser(\"abc\"));\n";
+        let result = Anonymizer::new()
+            .source(Language::TypeScript, "demo.tsx", source)
+            .unwrap();
+        for secret in [
+            "Secret",
+            "loginUser",
+            "token",
+            "tail",
+            "42",
+            "etc",
+            "pass",
+            "hidden",
+            "logs",
+            "abc",
+        ] {
+            assert!(!result.contains(secret), "{secret} in {result}");
+        }
+        assert!(result.contains("export function "), "{result}");
+        assert!(result.contains("test(\""), "{result}");
+        assert_eq!(result.lines().count(), source.lines().count());
+    }
+
+    /// The function `Anonymizer::source` returns no text for a TypeScript file with a
+    /// syntax error.
+    #[test]
+    fn typescript_with_a_syntax_error_is_not_anonymized() {
+        let result =
+            Anonymizer::new().source(Language::TypeScript, "demo.ts", "const secret = ;\n");
+        assert_eq!(result, None);
     }
 }

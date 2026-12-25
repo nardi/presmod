@@ -7,7 +7,7 @@
 use presmod::cache::RenderedKind;
 use presmod::html::PageTheme;
 use presmod::index::to_module_id;
-use presmod::language::{CPP_BUILD_FILES, SETTINGS_FILE_NAME};
+use presmod::language::{CPP_BUILD_FILES, PACKAGE_FILE_NAME, SETTINGS_FILE_NAME};
 use presmod::memory::{detect_memory_language, load_memory_project};
 use presmod::poster_output::write_poster_output;
 use presmod::project::Project;
@@ -28,7 +28,7 @@ fn load_project(files_json: &str) -> Result<Project, String> {
     load_memory_project(&files).map_err(|error| format!("Cannot load the project: {error}."))
 }
 
-/// Returns the name of the language, `python`, `rust` or `cpp`, of a project that has the
+/// Returns the name of the language, `python`, `rust`, `cpp` or `typescript`, of a project that has the
 /// given project files and the given file names in its root. The rule is the one of the
 /// command line, so that the viewer and the command line load the same language.
 fn language_name(
@@ -45,23 +45,23 @@ fn language_name(
     .into_iter()
     .filter_map(|(path, text)| text.map(|text| (path.to_owned(), text)))
     .collect();
-    // A build file selects C/C++ by its name alone, so its text is not needed.
+    // A build file selects its language by its name alone, so its text is not needed.
     files.extend(
         root_files
             .iter()
-            .filter(|name| CPP_BUILD_FILES.contains(&name.as_str()))
+            .filter(|name| CPP_BUILD_FILES.contains(&name.as_str()) || *name == PACKAGE_FILE_NAME)
             .map(|name| (name.clone(), String::new())),
     );
     if files.is_empty() {
         return Err(
-            "The repository has no pyproject.toml, Cargo.toml, presmod.toml or C/C++ build file in its root."
+            "The repository has no pyproject.toml, Cargo.toml, package.json, presmod.toml or C/C++ build file in its root."
                 .to_owned(),
         );
     }
     Ok(detect_memory_language(&files).identifier())
 }
 
-/// Returns the name of the language, `python`, `rust` or `cpp`, of a project that has the
+/// Returns the name of the language, `python`, `rust`, `cpp` or `typescript`, of a project that has the
 /// given project files, which are `undefined` or `null` when the repository does not have
 /// them, and the names of the files in the root of the repository.
 #[wasm_bindgen]
@@ -97,11 +97,13 @@ fn module_list(project: &Project) -> String {
 /// file path `target`, with `theme` as `auto`, `light` or `dark`.
 fn render_page(project: &Project, target: &str, theme: &str) -> Result<String, String> {
     let index = &project.index;
-    // A Rust module path can use `::` as the separator.
-    let target = target.replace("::", ".");
-    let module = index
-        .find_module(&target)
-        .or_else(|| index.layout.find_module_file(&target).map(to_module_id))
+    // Each language has its own separators, such as `::` in Rust.
+    let module_path = index
+        .language()
+        .parse_module_path(target, &index.layout.package, None);
+    let module = module_path
+        .and_then(|path| index.find_module(&path))
+        .or_else(|| index.layout.find_module_file(target).map(to_module_id))
         .ok_or_else(|| format!("No module `{target}` in the project."))?;
     write_poster_output(
         project,
@@ -185,6 +187,26 @@ mod tests {
         assert_eq!(language_name(None, None, None, &build_file), Ok("cpp"));
         let table = Some("[cpp]\n".to_owned());
         assert_eq!(language_name(None, None, table, &none), Ok("cpp"));
+        let package_file = ["package.json".to_owned()];
+        assert_eq!(
+            language_name(None, None, None, &package_file),
+            Ok("typescript")
+        );
+    }
+
+    #[test]
+    fn a_typescript_project_loads_and_renders_a_poster_page() {
+        let files = serde_json::to_string(&vec![
+            ("package.json", "{\"name\": \"demo\"}"),
+            (
+                "src/tokens.ts",
+                "/** Contains `tokenize`. */\n\n/** Splits text. */\nexport function tokenize(text: string) {}\n",
+            ),
+        ])
+        .unwrap();
+        let project = load_project(&files).unwrap();
+        let page = render_page(&project, "demo/tokens", "auto").unwrap();
+        assert!(page.contains("Splits text."));
     }
 
     #[test]

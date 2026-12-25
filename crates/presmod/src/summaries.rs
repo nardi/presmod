@@ -18,9 +18,10 @@ pub struct AllItem {
 }
 
 /// The `__all__` assignment in a module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AllItems {
     /// The module has no `__all__`.
+    #[default]
     Undeclared,
     /// The `__all__` value is not a list or tuple with only string literals.
     NotLiteral { line: u32 },
@@ -92,9 +93,10 @@ pub struct ExternHeader {
 }
 
 /// The Cython C interface that a `.pxd` file declares for a module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CInterface {
     /// The module has no `.pxd` file, so it exports no C items.
+    #[default]
     Empty,
     /// The `.pxd` file has a non-literal `__all__` or a star `cimport`, so `PMS002`
     /// skips `cimport` checks against the module.
@@ -104,7 +106,7 @@ pub enum CInterface {
 }
 
 /// The facts about one file that the index and the other posters need.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
     /// The first paragraph of the module docstring, with collapsed whitespace.
     pub docstring_summary: Option<String>,
@@ -124,6 +126,8 @@ pub struct FileSummary {
     /// the summary does not list, so the checks for imported names skip such a module.
     #[serde(default)]
     pub has_macro_items: bool,
+    /// For a JavaScript/TypeScript module, the local name of the default export.
+    pub default_export: Option<String>,
     /// The headers that `cdef extern from` statements name in a Cython file. The index does
     /// not resolve them, because the headers are modules of another language.
     pub extern_headers: Vec<ExternHeader>,
@@ -188,6 +192,17 @@ pub fn merge_companion_summary(
     }
 }
 
+/// The directory and the name of a JavaScript/TypeScript package, which map the relative
+/// path in an import to a module path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecifierScope<'p> {
+    /// The name of the top-level package.
+    pub package: &'p str,
+    /// The directory with the source files, relative to the project root. It is empty if
+    /// that directory is the project root.
+    pub package_root: &'p str,
+}
+
 /// The role of a file in the project, which sets the base for relative imports.
 #[derive(Clone, Copy)]
 pub enum FileRole<'p> {
@@ -207,6 +222,10 @@ pub enum FileRole<'p> {
     CppCompanion { module_path: &'p str },
     /// A C/C++ test file, with the name of the top-level package.
     CppTests { package: &'p str },
+    /// A JavaScript/TypeScript source module, with the scope for its imports.
+    TypeScriptModule(SpecifierScope<'p>),
+    /// A JavaScript/TypeScript test file, with the scope for its imports.
+    TypeScriptTests(SpecifierScope<'p>),
 }
 
 #[cfg(test)]
@@ -214,34 +233,40 @@ mod tests {
     //! Shows how the items in `__all__` are read.
     use super::{
         AllItem, AllItems, CInterface, DefinitionKindName, DefinitionSummary, ExternHeader,
-        ExternItem, FileRole, FileSummary, merge_companion_summary,
+        ExternItem, FileRole, FileSummary, SpecifierScope, merge_companion_summary,
     };
     use crate::imports::{ImportBinding, ImportLocation, ImportSummary, ModuleFile};
     use crate::language::Language;
+
+    /// A `SpecifierScope` maps the relative path in an import to a module path, which
+    /// starts with the name of the package.
+    #[test]
+    fn a_specifier_scope_maps_relative_paths_to_module_paths() {
+        let scope = SpecifierScope {
+            package: "demo",
+            package_root: "src",
+        };
+        assert_eq!(
+            crate::typescript::resolve_specifier("./tokens", "src/parser.ts", &scope).as_deref(),
+            Some("demo.tokens")
+        );
+    }
 
     /// A companion summary fills the docstring, the `__all__` items, the definitions, the
     /// imports, the extern items and the C interface for a module that does not declare them.
     #[test]
     fn a_companion_summary_fills_the_gaps_of_the_module() {
         let mut module = FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
             definitions: vec![DefinitionSummary {
                 name: "run".to_owned(),
                 kind: DefinitionKindName::Function,
                 summary: Some("Runs.".to_owned()),
                 line: 4,
             }],
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         let companion = FileSummary {
             docstring_summary: Some("Companion docs.".to_owned()),
-            all_items: AllItems::Undeclared,
             definitions: vec![
                 DefinitionSummary {
                     name: "run".to_owned(),
@@ -277,9 +302,7 @@ mod tests {
                 "Native".to_owned(),
                 "read_clock".to_owned(),
             ]),
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         merge_companion_summary(&mut module, "src/demo/_native.pxd", 0, companion);
         assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
@@ -311,30 +334,14 @@ mod tests {
     /// `.pyi` companion does not set the C interface.
     #[test]
     fn a_declared_companion_all_becomes_the_module_all() {
-        let mut module = FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
-        };
+        let mut module = FileSummary::default();
         let companion = FileSummary {
-            docstring_summary: None,
             all_items: AllItems::Declared(vec![AllItem {
                 name: "run".to_owned(),
                 line: 1,
             }]),
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
             c_interface: CInterface::Declared(vec!["ignored".to_owned()]),
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         merge_companion_summary(&mut module, "src/demo/_native.pyi", 0, companion);
         assert!(module.all_items.contains("run"));
@@ -482,15 +489,8 @@ mod tests {
             line: 1,
         };
         let create = |headers: Vec<ExternHeader>| FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
             extern_headers: headers,
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         let mut module = create(vec![header("a.h", ModuleFile::Primary)]);
         merge_companion_summary(

@@ -4,7 +4,8 @@
 //!
 //! The pages highlight the code on the server, so that they need no highlighting
 //! library. The Python tokens come from the Ruff lexer, and the Rust tokens come from the
-//! lexer in `ra_ap_rustc_lexer`. The C/C++ tokens come from the lexer of the C/C++ scanner. The class names are the short token names that Pygments
+//! lexer in `ra_ap_rustc_lexer`. The C/C++ tokens come from the lexer of the C/C++ scanner, and the JavaScript/TypeScript
+//! tokens come from `lex_js`. The class names are the short token names that Pygments
 //! uses for each language, so that a Pygments stylesheet also applies.
 //!
 //! A name gets the class for its kind, such as a module or a class, when the code block
@@ -19,6 +20,7 @@ use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextSize};
 
 use crate::cpp_syntax::{CPP_KEYWORDS, LexemeKind, is_cpp_float_literal, lex_cpp};
+use crate::js_syntax::{JsLexemeKind, lex_js};
 use crate::language::Language;
 
 /// Writes `code` as HTML, with the highlighter for the language whose code fence tag is
@@ -33,6 +35,7 @@ pub fn write_highlighted_code<W: Write>(
         Some(Language::Python) => write_highlighted_python(output, code, names),
         Some(Language::Rust) => write_highlighted_rust(output, code, names),
         Some(Language::Cpp) => write_highlighted_cpp(output, code, names),
+        Some(Language::TypeScript) => write_highlighted_js(output, code, names),
         None => write_escaped_html(output, code),
     }
 }
@@ -706,12 +709,93 @@ pub(crate) fn write_highlighted_cpp<W: Write>(
     write_escaped_html(output, &code[position..])
 }
 
+/// Returns the Pygments class for a JavaScript/TypeScript keyword.
+fn select_js_keyword_class(word: &str) -> &'static str {
+    match word {
+        "true" | "false" | "null" | "undefined" => "kc",
+        "import" | "export" | "from" => "kn",
+        "const" | "let" | "var" | "function" | "class" | "interface" | "type" | "enum"
+        | "namespace" => "kd",
+        "string" | "number" | "boolean" | "bigint" | "symbol" | "object" | "any" | "unknown"
+        | "never" | "void" => "kt",
+        "this" | "super" => "bp",
+        _ => "k",
+    }
+}
+
+/// Writes JavaScript/TypeScript code as HTML, with a `span` element and a Pygments class
+/// for each token.
+///
+/// `names` contains the kinds for the names that the poster defines. The code can be a
+/// fragment, such as a signature without a body.
+pub(crate) fn write_highlighted_js<W: Write>(
+    output: &mut W,
+    code: &str,
+    names: &NameKinds,
+) -> fmt::Result {
+    let mut position = 0;
+    // The keyword directly before the current token, which sets the class of a name.
+    let mut previous_word = "";
+    for lexeme in lex_js(code) {
+        write_escaped_html(output, &code[position..lexeme.start])?;
+        let text = &code[lexeme.start..lexeme.end];
+        let following = code[lexeme.end..].trim_start_matches([' ', '\t']);
+        let class = match lexeme.kind {
+            JsLexemeKind::Keyword => Some(select_js_keyword_class(text)),
+            JsLexemeKind::Identifier => Some(
+                if matches!(
+                    previous_word,
+                    "class" | "interface" | "type" | "enum" | "extends" | "implements" | "new"
+                ) {
+                    "nc"
+                } else if let Some(kind) = names.get(text) {
+                    kind.class()
+                } else if previous_word == "function" || following.starts_with('(') {
+                    "nf"
+                } else if text.starts_with(char::is_uppercase) {
+                    "nc"
+                } else {
+                    "n"
+                },
+            ),
+            JsLexemeKind::Number if text.contains(['.', 'e']) && !text.starts_with("0x") => {
+                Some("mf")
+            }
+            JsLexemeKind::Number => Some("mi"),
+            JsLexemeKind::String => Some("s"),
+            JsLexemeKind::Template => Some("sb"),
+            JsLexemeKind::RegularExpression => Some("sr"),
+            JsLexemeKind::JsxText => None,
+            JsLexemeKind::Punctuation if text.len() == 1 && "()[]{};,.:".contains(text) => {
+                Some("p")
+            }
+            JsLexemeKind::Punctuation => Some("o"),
+            JsLexemeKind::Comment if text.starts_with("//") => Some("c1"),
+            JsLexemeKind::Comment => Some("cm"),
+        };
+        previous_word = match lexeme.kind {
+            JsLexemeKind::Keyword => text,
+            _ => "",
+        };
+        match class {
+            Some(class) => {
+                write!(output, "<span class=\"{class}\">")?;
+                write_escaped_html(output, text)?;
+                output.write_str("</span>")?;
+            }
+            None => write_escaped_html(output, text)?,
+        }
+        position = lexeme.end;
+    }
+    write_escaped_html(output, &code[position..])
+}
+
 #[cfg(test)]
 mod tests {
     //! Shows how the Python highlighter writes escaped HTML with classed spans.
     use super::{
         NameKind, NameKinds, write_escaped_html, write_highlighted_code, write_highlighted_cpp,
-        write_highlighted_python, write_highlighted_rust,
+        write_highlighted_js, write_highlighted_python, write_highlighted_rust,
     };
     use crate::testing::assert_write_errors_are_returned;
 
@@ -965,6 +1049,46 @@ mod tests {
         write_highlighted_cpp(&mut output, code, &names).unwrap();
         assert_write_errors_are_returned(|output| write_highlighted_cpp(output, code, &names));
         output
+    }
+
+    /// `write_highlighted_js` gives keywords, names, numbers and strings their classes.
+    #[test]
+    fn javascript_keywords_names_and_literals_have_classes() {
+        let code = "const size: number = count(\"a\", 1.5);";
+        let names = NameKinds::default();
+        let mut output = String::new();
+        write_highlighted_js(&mut output, code, &names).unwrap();
+        assert_write_errors_are_returned(|output| write_highlighted_js(output, code, &names));
+        assert!(output.starts_with("<span class=\"kd\">const</span>"));
+        assert!(output.contains("<span class=\"kt\">number</span>"));
+        assert!(output.contains("<span class=\"nf\">count</span>"));
+        assert!(output.contains("<span class=\"s\">&quot;a&quot;</span>"));
+        assert!(output.contains("<span class=\"mf\">1.5</span>"));
+    }
+
+    /// `write_highlighted_js` gives each other kind of JavaScript/TypeScript token its class.
+    #[test]
+    fn javascript_tokens_have_classes() {
+        let code = "import x from \"a\"; // line\n/* block */ if (true) { this.value = new Foo(0x1F + Bar) }\nconst t = `text`; const r = /a+/; const j = <p>words</p>;";
+        let mut output = String::new();
+        write_highlighted_js(&mut output, code, &NameKinds::default()).unwrap();
+        for part in [
+            "<span class=\"kn\">import</span>",
+            "<span class=\"c1\">// line</span>",
+            "<span class=\"cm\">/* block */</span>",
+            "<span class=\"k\">if</span>",
+            "<span class=\"kc\">true</span>",
+            "<span class=\"bp\">this</span>",
+            "<span class=\"o\">=</span>",
+            "<span class=\"nc\">Foo</span>",
+            "<span class=\"mi\">0x1F</span>",
+            "<span class=\"nc\">Bar</span>",
+            "<span class=\"sb\">`text`</span>",
+            "<span class=\"sr\">/a+/</span>",
+            "words",
+        ] {
+            assert!(output.contains(part), "{part} not in {output}");
+        }
     }
 
     /// `write_highlighted_cpp` gives a declaration keywords, types, a function name and

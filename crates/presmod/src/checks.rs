@@ -288,7 +288,8 @@ fn report_single_import_violation<'a>(
                         && !parent_summary.has_macro_items
                         && !parent_summary.all_items.contains(name)
                 };
-                if is_hidden {
+                // The compiler of some languages rejects such an import itself.
+                if is_hidden && Rule::HiddenItemImport.applies_to(index.language()) {
                     sink.report(
                         Rule::HiddenItemImport,
                         file,
@@ -443,7 +444,7 @@ pub fn write_violation_message<W: Write>(
         Rule::UnresolvedInterfaceItem => {
             let interface = match language {
                 Language::Python => "`__all__`",
-                Language::Rust | Language::Cpp => "The interface",
+                Language::Rust | Language::Cpp | Language::TypeScript => "The interface",
             };
             write!(
                 output,
@@ -545,7 +546,14 @@ pub fn write_violation_message<W: Write>(
         Rule::MisplacedTestModule => output.write_str(
             "The `tests` module is not an inline `#[cfg(test)] mod tests` at the end of the file.",
         ),
-        Rule::GlobReexport => output.write_str("The `pub use` item re-exports items with a glob."),
+        Rule::GlobReexport => output.write_str(match language {
+            Language::TypeScript => {
+                "The `export *` statement re-exports items without their names."
+            }
+            Language::Python | Language::Rust | Language::Cpp => {
+                "The `pub use` item re-exports items with a glob."
+            }
+        }),
         Rule::DisplacedInherentImpl => write!(
             output,
             "The `impl` block for `{subject}` is not in the module that defines the type."
@@ -556,7 +564,7 @@ pub fn write_violation_message<W: Write>(
         ),
         Rule::GlobTestImport => match language {
             Language::Cpp => output.write_str("The test file has a `using namespace` directive."),
-            Language::Python | Language::Rust => {
+            Language::Python | Language::Rust | Language::TypeScript => {
                 output.write_str("The `tests` module imports items with a glob.")
             }
         },
@@ -1147,5 +1155,19 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// The message for `PMI004` names the `export *` statement in a JavaScript/TypeScript
+    /// project.
+    #[test]
+    fn the_glob_message_for_typescript_names_the_export_statement() {
+        let files = [
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/index.ts", "export const sides = 3;\n"),
+        ];
+        assert_eq!(
+            write_project_message(&files, Rule::GlobReexport, None),
+            "The `export *` statement re-exports items without their names."
+        );
     }
 }

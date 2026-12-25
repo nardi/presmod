@@ -24,6 +24,10 @@
     "onLanguage:rust",
     "onLanguage:c",
     "onLanguage:cpp",
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascript",
+    "onLanguage:javascriptreact",
     "workspaceContains:pyproject.toml",
     "workspaceContains:Cargo.toml",
     "workspaceContains:CMakeLists.txt",
@@ -45,6 +49,9 @@
           },
           {
             "filenamePattern": "*.{h,hh,hpp,hxx,c,cc,cpp,cxx}"
+          },
+          {
+            "filenamePattern": "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
           }
         ],
         "priority": "option"
@@ -99,20 +106,20 @@
         "command": "presmod.openPoster",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
-        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact"
       },
       {
         "command": "presmod.openPosterToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
-        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
+        "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact"
       }
     ],
     "menus": {
       "editor/title": [
         {
           "command": "presmod.openPosterToSide",
-          "when": "resourceLangId == python || resourceLangId == cython || resourceLangId == rust || resourceLangId == c || resourceLangId == cpp",
+          "when": "resourceLangId == python || resourceLangId == cython || resourceLangId == rust || resourceLangId == c || resourceLangId == cpp || resourceLangId == typescript || resourceLangId == typescriptreact || resourceLangId == javascript || resourceLangId == javascriptreact",
           "group": "navigation"
         },
         {
@@ -123,17 +130,17 @@
         {
           "command": "presmod.reportProblem",
           "group": "navigation",
-          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact"
         }
       ],
       "commandPalette": [
         {
           "command": "presmod.openPoster",
-          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact"
         },
         {
           "command": "presmod.openPosterToSide",
-          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp"
+          "when": "editorLangId == python || editorLangId == cython || editorLangId == rust || editorLangId == c || editorLangId == cpp || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact"
         }
       ],
       "scm/resourceState/context": [

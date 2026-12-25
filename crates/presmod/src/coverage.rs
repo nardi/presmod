@@ -1,5 +1,5 @@
-//! Contains `CoverageReport`, the line coverage from a coverage.py or `cargo llvm-cov`
-//! JSON report, with `CoverageReport::measure_lines`, which calculates the share of lines
+//! Contains `CoverageReport`, the line coverage from a coverage.py, `cargo llvm-cov` or
+//! Istanbul JSON report, with `CoverageReport::measure_lines`, which calculates the share of lines
 //! in a definition that the tests execute.
 //!
 //! `presmod` does not run tests. A Python report comes from a test run with pytest-cov and
@@ -7,7 +7,8 @@
 //! executed line then has a list of test contexts in the form `<pytest node ID>|run`.
 //! A Rust report comes from `cargo llvm-cov --json`. It has no contexts, so a line counts
 //! as executed when any test in the run executes it, and not only the tests in the same
-//! file.
+//! file. A JavaScript or TypeScript test runner writes an Istanbul report, such as
+//! `coverage-final.json`. It also has no contexts.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -67,6 +68,30 @@ pub(crate) struct LlvmFile {
 /// count, whether a region starts, and whether the segment is a gap between regions.
 type LlvmSegment = (u32, u32, u64, bool, bool, bool);
 
+/// The data for one file in an Istanbul report.
+#[derive(Debug, Deserialize)]
+struct IstanbulFile {
+    /// The source range of each statement, with the statement ID as the key.
+    #[serde(rename = "statementMap")]
+    statement_map: HashMap<String, IstanbulRange>,
+    /// The execution count of each statement, with the statement ID as the key.
+    s: HashMap<String, u64>,
+}
+
+/// A source range in an Istanbul report.
+#[derive(Debug, Deserialize)]
+struct IstanbulRange {
+    /// The position at which the range starts.
+    start: IstanbulPosition,
+}
+
+/// A source position in an Istanbul report.
+#[derive(Debug, Deserialize)]
+struct IstanbulPosition {
+    /// The line, counted from 1.
+    line: u32,
+}
+
 /// The kinds of report that `presmod` reads.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -75,6 +100,38 @@ enum ReportFile {
     Llvm(LlvmReportFile),
     /// A report from `coverage json`.
     Python(PythonReportFile),
+    /// An Istanbul report, with the measured file path as the key.
+    Istanbul(HashMap<String, IstanbulFile>),
+}
+
+/// Calculates which lines a file has executed and which lines it has missed.
+///
+/// A line is measured when a statement starts on it. It is executed when one of these
+/// statements has a positive count.
+fn read_istanbul_file(file: &IstanbulFile) -> FileCoverage {
+    let mut counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+    for (statement, range) in &file.statement_map {
+        let count = file.s.get(statement).copied().unwrap_or(0);
+        let entry = counts.entry(range.start.line).or_insert(0);
+        *entry = (*entry).max(count);
+    }
+    create_coverage_without_contexts(counts)
+}
+
+/// Returns the coverage for the execution count of each measured line.
+fn create_coverage_without_contexts(counts: std::collections::BTreeMap<u32, u64>) -> FileCoverage {
+    let mut coverage = FileCoverage {
+        has_no_contexts: true,
+        ..FileCoverage::default()
+    };
+    for (line, count) in counts {
+        if count > 0 {
+            coverage.executed_lines.push(line);
+        } else {
+            coverage.missing_lines.push(line);
+        }
+    }
+    coverage
 }
 
 /// Calculates which lines a file has executed and which lines it has missed.
@@ -100,21 +157,10 @@ pub(crate) fn read_llvm_file(file: &LlvmFile) -> FileCoverage {
             *entry = (*entry).max(count);
         }
     }
-    let mut coverage = FileCoverage {
-        has_no_contexts: true,
-        ..FileCoverage::default()
-    };
-    for (line, count) in counts {
-        if count > 0 {
-            coverage.executed_lines.push(line);
-        } else {
-            coverage.missing_lines.push(line);
-        }
-    }
-    coverage
+    create_coverage_without_contexts(counts)
 }
 
-/// The line coverage for each measured file, from a coverage.py JSON report.
+/// The line coverage for each measured file, from a coverage report.
 #[derive(Debug, Default)]
 pub struct CoverageReport {
     /// The coverage data, with the file path as the key. The paths use `/` as the separator.
@@ -132,7 +178,7 @@ impl fmt::Display for CoverageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "The coverage report is not a coverage.py or `cargo llvm-cov` JSON report: {}.",
+            "The coverage report is not a coverage.py, `cargo llvm-cov` or Istanbul JSON report: {}.",
             self.message
         )
     }
@@ -150,7 +196,7 @@ pub enum LineCoverage {
 }
 
 impl CoverageReport {
-    /// Reads a coverage.py JSON report.
+    /// Reads a coverage.py, `cargo llvm-cov` or Istanbul JSON report.
     pub fn parse(text: &str) -> Result<CoverageReport, CoverageError> {
         let report: ReportFile = serde_json::from_str(text).map_err(|error| CoverageError {
             message: error.to_string(),
@@ -162,6 +208,17 @@ impl CoverageReport {
                 .iter()
                 .flat_map(|export| &export.files)
                 .map(|file| (file.filename.clone(), read_llvm_file(file)))
+                .collect(),
+            // Each JSON object matches this variant when it is empty, so an empty report
+            // is an error.
+            ReportFile::Istanbul(report) if report.is_empty() => {
+                return Err(CoverageError {
+                    message: "the report contains no files".to_owned(),
+                });
+            }
+            ReportFile::Istanbul(report) => report
+                .into_iter()
+                .map(|(path, file)| (path, read_istanbul_file(&file)))
                 .collect(),
         }
         .into_iter()
@@ -322,6 +379,29 @@ mod tests {
         }
     }"#;
 
+    /// A line in an Istanbul report is executed when a statement that starts on it has run.
+    #[test]
+    fn istanbul_statements_give_line_coverage() {
+        let report = CoverageReport::parse(
+            r#"{"/project/src/a.ts": {
+                "statementMap": {
+                    "0": {"start": {"line": 1, "column": 0}},
+                    "1": {"start": {"line": 1, "column": 9}},
+                    "2": {"start": {"line": 2, "column": 0}}
+                },
+                "s": {"0": 0, "1": 3}
+            }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            report.measure_lines("src/a.ts", 1, 2, "src/a.test.ts"),
+            LineCoverage::Measured {
+                statements: 2,
+                executed: 1
+            }
+        );
+    }
+
     /// Executing tests are named with their class name before the test name, when the test has a class.
     #[test]
     fn executing_tests_have_qualified_names() {
@@ -404,7 +484,7 @@ mod tests {
     fn invalid_reports_are_errors() {
         let error: CoverageError = CoverageReport::parse("{}").unwrap_err();
         assert!(error.to_string().starts_with(
-            "The coverage report is not a coverage.py or `cargo llvm-cov` JSON report: "
+            "The coverage report is not a coverage.py, `cargo llvm-cov` or Istanbul JSON report: "
         ));
         assert!(!error.message.is_empty());
         assert!(error.to_string().ends_with(&format!("{}.", error.message)));

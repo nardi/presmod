@@ -2,7 +2,7 @@
 name = "presmod-wasm"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.98"
 description = "WebAssembly bindings for the presmod poster viewer"
 license-file = "../../LICENSE.md"
 repository = "https://github.com/nardi/presmod"

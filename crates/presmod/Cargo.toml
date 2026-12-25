@@ -2,7 +2,7 @@
 name = "presmod"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.98"
 description = "Checks the presentable modules convention and renders module posters"
 license-file = "../../LICENSE.md"
 repository = "https://github.com/nardi/presmod"
@@ -47,6 +47,13 @@ proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 mimalloc = { version = "0.1.52", optional = true }
 zip = { version = "6", default-features = false, features = ["deflate"], optional = true }
 ra-ap-rustc_lexer = "=0.186.0"
+oxc_allocator = "=0.164.0"
+oxc_ast = "=0.164.0"
+oxc_ast_visit = "=0.164.0"
+oxc_jsdoc = "=0.164.0"
+oxc_parser = "=0.164.0"
+oxc_span = "=0.164.0"
+oxc_syntax = "=0.164.0"
 
 # The `native` feature builds the command line tool, the local server and the git
 # integration, which need a file system, a process and a network. The web viewer builds

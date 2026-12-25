@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use crate::imports::{
     ImportBinding, ImportGraph, ImportSummary, OrderedUnit, UnitImport, order_by_dependencies,
 };
+use crate::language::Language;
 use crate::layout::{ProjectLayout, TestFileLookup};
 use crate::summaries::{DefinitionSummary, FileSummary};
 
@@ -177,6 +178,11 @@ impl ProjectIndex {
         &self.layout.source_modules[module.index()].module_path
     }
 
+    /// Returns the language of the project.
+    pub fn language(&self) -> Language {
+        self.layout.language
+    }
+
     /// Returns `path`, a dotted path, with the separator of the language of the project.
     ///
     /// The result is for text that people read. Links, file names and cache keys use the dotted path.
@@ -280,6 +286,11 @@ impl ProjectIndex {
             return NameTarget::Unresolved;
         }
         let summary = &self.module(module).summary;
+        // An import of `default` refers to the definition that the module exports as such.
+        let name = match &summary.default_export {
+            Some(default_export) if name == "default" => default_export.as_str(),
+            _ => name,
+        };
         if let Some(definition) = summary
             .definitions
             .iter()
@@ -811,5 +822,23 @@ mod tests {
         assert_eq!(ModuleId(2).index(), 2);
         assert_eq!(index.module_path(ModuleId(0)), "demo");
         assert_eq!(to_module_id(usize::MAX), ModuleId(u32::MAX));
+    }
+
+    /// A default import of a module refers to the definition that the module exports as
+    /// `default`.
+    #[test]
+    fn a_default_import_refers_to_the_default_export() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/a.ts", "export default function draw() {}\n"),
+        ]);
+        let module = project.index.find_module("demo.a").unwrap();
+        assert_eq!(
+            project.index.resolve_attribute(module, "default", 0),
+            NameTarget::Definition {
+                module,
+                name: "draw",
+            }
+        );
     }
 }

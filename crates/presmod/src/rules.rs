@@ -204,6 +204,14 @@ define_rules! {
                       says what the module contains, such as ``/// Contains `tokenize`, which splits \
                       text into tokens.``.",
             },
+            TypeScript: {
+                details: "The module docs are the first `/** */` comment in the file, above the \
+                          first statement. A comment that is directly above a declaration belongs \
+                          to the declaration, unless another `/** */` comment follows it.",
+                fix: "Add a `/** */` comment at the top of the file, with an empty line below it. \
+                      Start with one sentence that says what the module contains, such as ``/** \
+                      Contains `tokenize`, which splits text into tokens. */``.",
+            },
         },
     },
     MissingItemDocs {
@@ -230,6 +238,13 @@ define_rules! {
                 fix: "Add a comment above the declaration that says what the item is and what its \
                       purpose is.",
             },
+            TypeScript: {
+                details: "The item docs are the `/** */` comment above the declaration. A \
+                          function that has several overload signatures counts as documented when \
+                          one of them has docs.",
+                fix: "Add a `/** */` comment above the declaration that says what the item is and \
+                      what its purpose is.",
+            },
         },
     },
     MissingTestModuleDocs {
@@ -250,6 +265,10 @@ define_rules! {
             Cpp: {
                 fix: "Add a comment block at the top of the test file that says what the \
                       demonstrations show, such as ``/// Demonstrations for `tokenize`.``.",
+            },
+            TypeScript: {
+                fix: "Add a `/** */` comment at the top of the test file that says what the \
+                      demonstrations show, such as ``/** Demonstrations for `tokenize`. */``.",
             },
         },
     },
@@ -282,6 +301,14 @@ define_rules! {
                 fix: "Add a comment above the test that starts with one sentence that says what the \
                       test shows, such as ``/// Empty input returns no tokens.``.",
             },
+            TypeScript: {
+                details: "A `test` or `it` call is a demonstration, and a `describe` call is a \
+                          chapter. A string literal in the first argument is the title, so a test \
+                          with such a title does not violate the rule. A `/** */` comment above \
+                          the call takes precedence over the string.",
+                fix: "Write the title of the test as a string literal, or add a `/** */` comment \
+                      above the test that starts with one sentence that says what the test shows.",
+            },
         },
     },
     MultiSentenceSummary {
@@ -305,6 +332,10 @@ define_rules! {
                 fix: "Start the comment block at the top of the header with one sentence that says \
                       what the module contains, and put the details in the next paragraphs.",
             },
+            TypeScript: {
+                fix: "Start the `/** */` comment at the top of the file with one sentence that \
+                      says what the module contains, and put the details in the next paragraphs.",
+            },
         },
     },
     GeneratedTitle {
@@ -325,6 +356,10 @@ define_rules! {
             Cpp: {
                 fix: "Start the comment with one sentence, and put the details in the next \
                       paragraphs.",
+            },
+            TypeScript: {
+                fix: "Start the `/** */` comment with one sentence, and put the details in the \
+                      next paragraphs.",
             },
         },
     },
@@ -351,6 +386,13 @@ define_rules! {
                 details: "A module path has `::` as the separator and starts with the name of the \
                           project, such as `` `demo::tokens` ``.",
                 fix: "Correct the name, or write the path from the name of the project.",
+            },
+            TypeScript: {
+                details: "A module path has `/` as the separator and starts with the package name \
+                          from `package.json` without its scope, such as `` `demo/tokens` ``. The \
+                          name of an item follows a dot, as in `` `demo/tokens.tokenize` ``. A \
+                          label that starts with `.` does not resolve.",
+                fix: "Correct the name, or write the path from the package name.",
             },
         },
     },
@@ -413,18 +455,30 @@ define_rules! {
                 fix: "Move the body of the module into its own file, and declare the module with \
                       `pub mod name;`.",
             },
+            TypeScript: {
+                details: "The rule applies to a name in an `export { ... }` list.",
+                fix: "Remove the name from the `export` list, or declare or import it in the \
+                      module.",
+            },
         },
     },
     GlobReexport {
         code: "PMI004",
         name: "glob-reexport",
-        summary: "A Rust file re-exports the items of a module with a glob, as in `pub use path::*`.",
+        summary: "A file re-exports the items of a module with a glob, as in `pub use path::*` in Rust \
+                  or `export * from \"./path\"` in TypeScript.",
         explanation: "A re-export with a glob adds items to the interface that the file does not list. \
-                      The poster and the checks for imports then cannot show which items the file exports. A `use` item with a glob and with private visibility does not violate the \
-                      rule.",
+                      The poster and the checks for imports then cannot show which items the file exports.",
         profiles: {
             Rust: {
+                details: "A `use` item with a glob and with private visibility does not violate the rule.",
                 fix: "Name each item in the `pub use` item, as in `pub use path::{first, second}`.",
+            },
+            TypeScript: {
+                details: "The rule applies to `export * from`. The statement `export * as name \
+                          from` exports one name, so it does not violate the rule.",
+                fix: "Name each item in the statement, as in `export { first, second } from \
+                      \"./path\"`.",
             },
         },
     },
@@ -451,6 +505,14 @@ define_rules! {
                           `_tests`. The message gives the expected path.",
                 fix: "Create the test file at the expected path. Add a comment block at the top and \
                       one test for each behavior that a reader must know.",
+            },
+            TypeScript: {
+                details: "The test module is a test file next to the module, in the directory \
+                          `__tests__` next to the module, or in the mirrored location under the \
+                          test root. The name of the file is the name of the module with the \
+                          suffix `.test` or `.spec`. The message gives the expected path.",
+                fix: "Create the test file at the expected path. Add a `/** */` comment at the \
+                      top and one test for each behavior that a reader must know.",
             },
         },
     },
@@ -488,6 +550,12 @@ define_rules! {
                       `src/tokens.h` and `tests/test_tokens.cc`. Exclude the file in `[cpp.lint]` if \
                       it is not a test file for one module, such as an integration test.",
             },
+            TypeScript: {
+                fix: "Rename or move the test file so that it matches its source module, as in \
+                      `src/tokens.ts` and `src/tokens.test.ts`. Exclude the file in \
+                      `[typescript.lint]` if it is not a test file for one module, such as an \
+                      integration test.",
+            },
         },
     },
     SharedTestFile {
@@ -517,6 +585,10 @@ define_rules! {
             Rust: {
                 details: "A chapter is a module with a body in the `tests` module.",
                 fix: "Move the nested module to the top level of the `tests` module.",
+            },
+            TypeScript: {
+                details: "A chapter is a `describe` call.",
+                fix: "Move the nested `describe` call to the top level of the test file.",
             },
         },
     },
@@ -583,6 +655,13 @@ define_rules! {
                 fix: "Add a test that uses the item, or use the item in an existing test or in a \
                       helper in the test file.",
             },
+            TypeScript: {
+                details: "A demonstration refers to an item when its body contains the name of \
+                          the item as an identifier. Code between the tests, such as a helper, \
+                          also counts.",
+                fix: "Add a test that uses the item, or use the item in an existing test or in a \
+                      helper in the test file.",
+            },
         },
     },
     UncoveredItem {
@@ -603,6 +682,14 @@ define_rules! {
                           not record which test executes a line, so a test in another module can also cover the item. To check one module only, run its tests alone, as in \
                           `cargo llvm-cov --json -- module::tests`.",
                 fix: "Add a `#[test]` function to the `tests` module of the file that calls the item.",
+            },
+            TypeScript: {
+                details: "The report is an Istanbul JSON report, such as \
+                          `coverage/coverage-final.json` from Vitest, Jest or `nyc`. This report \
+                          does not record which test executes a line, so a test in another file \
+                          can also cover the item. To check one module only, run its test file \
+                          alone.",
+                fix: "Add a test to the module's own test file that calls the item.",
             },
         },
     },
@@ -637,6 +724,13 @@ define_rules! {
                           directives that name a project header count.",
                 fix: "Include the package module of the package that contains the module, and declare \
                       the name in the package module.",
+            },
+            TypeScript: {
+                details: "The package module is the `index` file in a directory. The rule checks \
+                          `import` and `export ... from` statements with a relative path. It also \
+                          checks `import()` calls that have a string literal.",
+                fix: "Import the item from the package that contains the module, and re-export \
+                      the item in the `index` file of that package.",
             },
         },
     },
@@ -694,6 +788,12 @@ define_rules! {
                           project does not count.",
                 fix: "Move the shared code into a new header that both modules include, or remove an \
                       `#include` directive that the header does not need.",
+            },
+            TypeScript: {
+                details: "An `import()` call does not count. A second removal step removes each \
+                          dependency whose imports are only `import type` statements.",
+                fix: "Move the shared code into a new module that both modules import, or use \
+                      `import type` for an import that contains only types.",
             },
         },
     },
@@ -957,6 +1057,19 @@ case is a demonstration, and a suite is a chapter.
 - The settings are in `[cpp]` in `presmod.toml`.
 "
         }
+        Language::TypeScript => {
+            "\
+- The module docs are the first `/** */` comment in the file, and the item docs are the \
+`/** */` comments above a declaration.
+- The public interface contains the exported items, in the order of the exports. The `index` \
+file in a directory is the package module.
+- The test module is a test file with the suffix `.test` or `.spec`, next to the module, in \
+`__tests__` or in the mirrored location under the test root. A `test` or `it` call is a \
+demonstration, and a `describe` call is a chapter. The string in the call is its title.
+- A module path has `/` as the separator, as in `demo/tokens`.
+- The settings are in `[typescript]` in `presmod.toml`.
+"
+        }
     }
 }
 
@@ -1138,15 +1251,16 @@ mod tests {
     /// A rule lists the languages that it has a profile for, such as only Python for `__all__`.
     #[test]
     fn a_rule_applies_to_its_languages() {
-        assert_eq!(
-            Rule::MissingModuleDocs.languages(),
-            [Language::Python, Language::Rust, Language::Cpp]
-        );
+        assert_eq!(Rule::MissingModuleDocs.languages(), Language::ALL);
         assert!(Rule::MissingAll.applies_to(Language::Python));
         assert!(!Rule::MissingAll.applies_to(Language::Rust));
         assert!(Rule::GlobTestImport.applies_to(Language::Cpp));
         assert!(!Rule::HiddenItemImport.applies_to(Language::Cpp));
-        assert_eq!(Rule::GlobReexport.languages(), [Language::Rust]);
+        assert_eq!(
+            Rule::GlobReexport.languages(),
+            [Language::Rust, Language::TypeScript]
+        );
+        assert!(!Rule::HiddenItemImport.applies_to(Language::TypeScript));
         for rule in Rule::ALL {
             let profiles = describe_rule(rule).profiles.iter();
             let languages: Vec<Language> = profiles.map(|profile| profile.language).collect();

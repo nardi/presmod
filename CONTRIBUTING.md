@@ -104,10 +104,11 @@ are common:
 binary on each project with a warm cache. The Python project has 134 Python files with
 about 800 kB of code. The Rust crate has 71 Rust files with about 530 kB of code. The
 C/C++ project has 189 files with about 400 kB of code, which are a header, an
-implementation file and a test file for each of 63 modules. The targets are the same for
-each language: 100 ms for `presmod check` and 50 ms for one poster. The benchmark prints
-the median of 21 runs and fails when a target is not met. The CI workflow runs it for each
-pull request and each push to `main`.
+implementation file and a test file for each of 63 modules. The TypeScript project has
+126 files with about 450 kB of code, which are a module and a test file for each of 63
+modules. The targets are the same for each language: 100 ms for `presmod check` and 50
+ms for one poster. The benchmark prints the median of 21 runs and fails when a target is
+not met. The CI workflow runs it for each pull request and each push to `main`.
 
 ## Ruff parser updates
 
@@ -117,6 +118,13 @@ once a week, and a release can raise the minimum Rust version. `Cargo.toml` pins
 exact version, as in `ruff_python_parser = "=0.0.22"`. Update the three crates together
 in a separate commit. If the new version needs a newer Rust version, update
 `rust-toolchain.toml` and `rust-version` in the same commit.
+
+## Oxc parser updates
+
+The parser crates for JavaScript/TypeScript, such as `oxc_parser`, are on crates.io with
+versions before 1.0, and a release can change the syntax tree. `Cargo.toml` pins one
+exact version for all the `oxc_*` crates. Update them together in a separate commit, and
+update the Rust version in the same commit if the new version needs it.
 
 ## VS Code extension
 

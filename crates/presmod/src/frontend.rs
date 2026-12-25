@@ -10,6 +10,7 @@ use crate::cpp::{
     create_cpp_demonstrations_section, create_cpp_interface_section, discover_cpp_layout,
     read_cpp_module_docstring, summarize_cpp_file,
 };
+use crate::demonstrated_items::find_identified_items;
 use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
@@ -21,12 +22,15 @@ use crate::python::{
 };
 use crate::rust::{
     create_rust_demonstrations_section, create_rust_interface_section, discover_rust_layout,
-    find_rust_demonstrated_items, find_test_module, read_rust_module_docstring,
-    report_placement_violations, summarize_rust_file,
+    find_test_module, read_rust_module_docstring, report_placement_violations, summarize_rust_file,
 };
 use crate::settings::Settings;
 use crate::sources::SourceFile;
 use crate::summaries::{FileRole, FileSummary};
+use crate::typescript::{
+    create_typescript_demonstrations_section, create_typescript_interface_section,
+    discover_typescript_layout, read_typescript_module_docstring, summarize_typescript_file,
+};
 use crate::violations::ViolationSink;
 
 /// Finds the package, the source modules and the test files in the project files.
@@ -38,6 +42,7 @@ pub fn discover_layout(
         Language::Python => discover_python_layout(settings, files),
         Language::Rust => discover_rust_layout(settings, files),
         Language::Cpp => discover_cpp_layout(settings, files),
+        Language::TypeScript => discover_typescript_layout(settings, files),
     }
 }
 
@@ -47,6 +52,7 @@ pub fn summarize_file(source: &SourceFile, role: FileRole<'_>) -> FileSummary {
         Language::Python => summarize_python_file(source, role),
         Language::Rust => summarize_rust_file(source, role),
         Language::Cpp => summarize_cpp_file(source, role),
+        Language::TypeScript => summarize_typescript_file(source, role),
     }
 }
 
@@ -58,6 +64,7 @@ pub fn read_module_docstring(source: &SourceFile) -> Option<Docstring<'_>> {
         Language::Python => read_body_docstring(source, source.statements()),
         Language::Rust => read_rust_module_docstring(source),
         Language::Cpp => read_cpp_module_docstring(source),
+        Language::TypeScript => read_typescript_module_docstring(source),
     }
 }
 
@@ -80,6 +87,7 @@ pub fn create_interface_section<'a>(
         Language::Python => create_python_interface_section(index, module, source, sink),
         Language::Rust => create_rust_interface_section(index, module, source, sink),
         Language::Cpp => create_cpp_interface_section(index, module, source, sink),
+        Language::TypeScript => create_typescript_interface_section(index, module, source, sink),
     }
 }
 
@@ -93,6 +101,7 @@ pub fn create_demonstrations_section<'a>(
         Language::Python => create_python_demonstrations_section(test_file, sink),
         Language::Rust => create_rust_demonstrations_section(test_file, sink),
         Language::Cpp => create_cpp_demonstrations_section(test_file, sink),
+        Language::TypeScript => create_typescript_demonstrations_section(test_file, sink),
     }
 }
 
@@ -105,8 +114,10 @@ pub fn find_demonstrated_items<'i>(
 ) -> HashMap<&'i str, ItemUse> {
     match index.layout.language {
         Language::Python => find_python_demonstrated_items(index, module, test_file, section),
-        // The C/C++ frontend compares identifiers in the same way as the Rust frontend.
-        Language::Rust | Language::Cpp => find_rust_demonstrated_items(index, module, section),
+        // These frontends do not resolve the names in a test file.
+        Language::Rust | Language::Cpp | Language::TypeScript => {
+            find_identified_items(index, module, section)
+        }
     }
 }
 

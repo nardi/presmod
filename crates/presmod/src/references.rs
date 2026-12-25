@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
+use crate::language::{Language, normalize_script_name, strip_script_extension};
 
 /// The namespace in which a docstring resolves names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +86,12 @@ impl<'i> ReferenceResolver<'i> {
         if let Some(stem) = content.strip_suffix(".py") {
             return self.resolve_file_name(stem);
         }
+        if self.index.layout.language == Language::TypeScript
+            && let Some(stem) = strip_script_extension(content)
+            && !stem.contains('/')
+        {
+            return self.resolve_file_name(&normalize_script_name(stem));
+        }
         let Some(content) = self.parse_path(content) else {
             return ReferenceResolution::NotReference;
         };
@@ -116,7 +123,7 @@ impl<'i> ReferenceResolver<'i> {
                 Some(&format!("{module_path}.tests")),
             ),
         }?;
-        is_dotted_path(&path).then_some(path)
+        is_dotted_path(layout.language, &path).then_some(path)
     }
 
     /// Returns whether an unresolved code span looks like a reference into the project.
@@ -137,13 +144,19 @@ impl<'i> ReferenceResolver<'i> {
                 .is_some_and(|rest| rest.starts_with('.'))
     }
 
-    /// Returns the module for a file name without `.py` in the package of the poster module.
+    /// Returns the module for a file name without its extension in the package of the poster
+    /// module.
     fn resolve_file_name(&self, stem: &str) -> ReferenceResolution<'i> {
-        if !is_identifier(stem) {
+        let language = self.index.layout.language;
+        if !is_identifier(language, stem) {
             return ReferenceResolution::NotReference;
         }
         let package = self.index.containing_package(self.poster_module);
-        let module = if stem == "__init__" {
+        let is_package_file = match language {
+            Language::TypeScript => stem == "index",
+            Language::Python | Language::Rust | Language::Cpp => stem == "__init__",
+        };
+        let module = if is_package_file {
             self.index.find_module(package)
         } else {
             self.index.find_module(&format!("{package}.{stem}"))
@@ -290,18 +303,28 @@ impl<'i> ReferenceResolver<'i> {
 
 /// Returns whether `text` is an identifier with ASCII characters, which starts with a
 /// letter or `_` and contains only letters, digits and `_`.
-pub fn is_identifier(text: &str) -> bool {
+///
+/// A name in a JavaScript/TypeScript project can also contain `$` and start with it. It can
+/// contain `-` after the first character, because a file name is part of a module path.
+pub fn is_identifier(language: Language, text: &str) -> bool {
+    let is_script = language == Language::TypeScript;
     let mut characters = text.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    characters.next().is_some_and(|first| {
+        first.is_ascii_alphabetic() || first == '_' || (is_script && first == '$')
+    }) && characters.all(|character| {
+        character.is_ascii_alphanumeric()
+            || character == '_'
+            || (is_script && matches!(character, '$' | '-'))
+    })
 }
 
 /// Returns whether `text` is a dotted path of identifiers, with optional leading dots.
-pub fn is_dotted_path(text: &str) -> bool {
+pub fn is_dotted_path(language: Language, text: &str) -> bool {
     let rest = text.trim_start_matches('.');
-    !rest.is_empty() && rest.split('.').all(is_identifier)
+    !rest.is_empty()
+        && rest
+            .split('.')
+            .all(|component| is_identifier(language, component))
 }
 
 #[cfg(test)]
@@ -312,6 +335,7 @@ mod tests {
         is_identifier,
     };
     use crate::index::ProjectIndex;
+    use crate::language::Language;
     use std::path::Path;
 
     use crate::project_testing::{DEMO_FILES, load_memory_project};
@@ -622,25 +646,50 @@ mod tests {
     /// An identifier starts with an ASCII letter or an underscore and contains only ASCII letters, digits and underscores.
     #[test]
     fn identifiers_contain_ascii_letters_digits_and_underscores() {
-        assert!(is_identifier("tokenize"));
-        assert!(is_identifier("_private2"));
-        assert!(!is_identifier(""));
-        assert!(!is_identifier("2fast"));
-        assert!(!is_identifier("a-b"));
-        assert!(!is_identifier("naïve"));
+        assert!(is_identifier(Language::Python, "tokenize"));
+        assert!(is_identifier(Language::Python, "_private2"));
+        assert!(!is_identifier(Language::Python, ""));
+        assert!(!is_identifier(Language::Python, "2fast"));
+        assert!(!is_identifier(Language::Python, "a-b"));
+        assert!(!is_identifier(Language::Python, "naïve"));
+        assert!(!is_identifier(Language::Python, "$a"));
+        assert!(is_identifier(Language::TypeScript, "$a"));
+        assert!(is_identifier(Language::TypeScript, "my-module"));
+        assert!(!is_identifier(Language::TypeScript, "-a"));
+        assert!(is_dotted_path(Language::TypeScript, "demo.my-module"));
     }
 
     /// A dotted path has identifiers that dots separate, and it can start with dots.
     #[test]
     fn dotted_paths_have_identifiers_between_dots() {
-        assert!(is_dotted_path("demo.tokens"));
-        assert!(is_dotted_path("tokenize"));
-        assert!(is_dotted_path(".tokens.tokenize"));
-        assert!(is_dotted_path("..up"));
-        assert!(!is_dotted_path(""));
-        assert!(!is_dotted_path("."));
-        assert!(!is_dotted_path("a..b"));
-        assert!(!is_dotted_path("a."));
-        assert!(!is_dotted_path("a.2b"));
+        assert!(is_dotted_path(Language::Python, "demo.tokens"));
+        assert!(is_dotted_path(Language::Python, "tokenize"));
+        assert!(is_dotted_path(Language::Python, ".tokens.tokenize"));
+        assert!(is_dotted_path(Language::Python, "..up"));
+        assert!(!is_dotted_path(Language::Python, ""));
+        assert!(!is_dotted_path(Language::Python, "."));
+        assert!(!is_dotted_path(Language::Python, "a..b"));
+        assert!(!is_dotted_path(Language::Python, "a."));
+        assert!(!is_dotted_path(Language::Python, "a.2b"));
+    }
+
+    /// A JavaScript/TypeScript file name refers to a module in the same package, and
+    /// `index.ts` refers to the package.
+    #[test]
+    fn script_file_names_refer_to_modules() {
+        let project = load_memory_project(&[
+            ("presmod.toml", "[typescript]\npackage = \"demo\"\n"),
+            ("src/a.ts", "export function draw() {}\n"),
+            ("src/b.utils.ts", "export function erase() {}\n"),
+        ]);
+        let resolver = resolver(&project.index, "demo.a", None);
+        let package = project.index.find_module("demo").unwrap();
+        let utilities = project.index.find_module("demo.b_utils").unwrap();
+        for (content, module) in [("index.ts", package), ("b.utils.ts", utilities)] {
+            assert!(matches!(
+                resolver.resolve_code_span(content),
+                ReferenceResolution::Linked(LinkTarget::Poster { module: found }) if found == module
+            ));
+        }
     }
 }

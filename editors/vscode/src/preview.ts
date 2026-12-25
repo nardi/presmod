@@ -549,7 +549,8 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
 
   /**
    * Returns the project root for the file of the active editor. Without such a root, the
-   * user selects one of the directories with a `pyproject.toml` or `Cargo.toml` file in the workspace.
+   * user selects one of the directories with a `pyproject.toml`, `Cargo.toml` or
+   * `package.json` file in the workspace.
    * Returns `undefined` when the workspace has no project or the user cancels.
    */
   private async selectProjectRoot(): Promise<string | undefined> {
@@ -561,12 +562,12 @@ export class PosterPreviews implements vscode.CustomReadonlyEditorProvider, vsco
       return activeRoot;
     }
     const files = await vscode.workspace.findFiles(
-      "**/{pyproject.toml,Cargo.toml}",
+      "**/{pyproject.toml,Cargo.toml,package.json}",
       "**/{node_modules,.git,.venv,venv,.tox,target}/**",
     );
     const roots = [...new Set(files.map((file) => path.dirname(file.fsPath)))].sort();
     if (roots.length === 0) {
-      void vscode.window.showErrorMessage("The workspace contains no `pyproject.toml` or `Cargo.toml` file.");
+      void vscode.window.showErrorMessage("The workspace contains no `pyproject.toml`, `Cargo.toml` or `package.json` file.");
       return undefined;
     }
     if (roots.length === 1) {

@@ -1,12 +1,9 @@
 //! Contains `create_rust_demonstrations_section`, which divides the `tests` module of a
-//! Rust file into code blocks, chapters and demonstrations, and
-//! `find_rust_demonstrated_items`, which finds the items that each demonstration uses.
+//! Rust file into code blocks, chapters and demonstrations.
 //!
 //! A test function with the attribute `#[test]` is a demonstration. A module in the
 //! `tests` module is a chapter. The section shows the whole module in source order, and
 //! a test function owns the comment lines directly above it.
-
-use std::collections::HashMap;
 
 use proc_macro2::TokenTree;
 use ruff_text_size::{TextRange, TextSize};
@@ -16,10 +13,9 @@ use syn::{Item, ItemFn, ItemMod};
 
 use crate::code_blocks::{find_comment_start, read_code_block};
 use crate::docstrings::Docstring;
-use crate::index::{ModuleId, ProjectIndex};
 use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
-    DemonstrationsSection, IndentedCode, ItemUse, Numbering, PosterTestFile, TestFileItem,
+    DemonstrationsSection, IndentedCode, Numbering, PosterTestFile, TestFileItem,
 };
 use crate::rules::Rule;
 use crate::rust::interface::{
@@ -363,52 +359,12 @@ pub fn create_rust_demonstrations_section<'a>(
     }
 }
 
-/// Returns where the demonstrations section uses each item in `module`.
-///
-/// A demonstration uses an item when its body contains an identifier with the name of
-/// the item. The same holds for the items in the code blocks between the demonstrations,
-/// such as helper functions and constants. The comparison does not resolve the
-/// identifier, so a local variable with the name of an item counts as a use.
-pub fn find_rust_demonstrated_items<'i>(
-    index: &'i ProjectIndex,
-    module: ModuleId,
-    section: &DemonstrationsSection<'_>,
-) -> HashMap<&'i str, ItemUse> {
-    let definitions = &index.module(module).summary.definitions;
-    let mut demonstrated: HashMap<&'i str, ItemUse> = HashMap::new();
-    for (position, demonstration) in section.demonstrations().enumerate() {
-        let position = u16::try_from(position).unwrap_or(u16::MAX);
-        for definition in definitions {
-            if demonstration.identifiers.contains(&definition.name) {
-                demonstrated
-                    .entry(&definition.name)
-                    .or_default()
-                    .demonstrations
-                    .push(position);
-            }
-        }
-    }
-    if let DemonstrationsSection::TestFile {
-        setup_identifiers, ..
-    } = section
-    {
-        for definition in definitions {
-            if setup_identifiers.contains(&definition.name) {
-                demonstrated
-                    .entry(&definition.name)
-                    .or_default()
-                    .in_setup_code = true;
-            }
-        }
-    }
-    demonstrated
-}
-
 #[cfg(test)]
 mod tests {
     //! Shows how the `tests` module of a Rust file becomes the demonstrations of its poster.
 
-    use super::{create_rust_demonstrations_section, find_rust_demonstrated_items};
+    use super::create_rust_demonstrations_section;
+    use crate::demonstrated_items::find_identified_items;
     use crate::poster_model::{DemonstrationsSection, ItemUse, Numbering, PosterTestFile};
     use crate::project_testing::{load_memory_project, render_markdown_poster};
     use crate::rules::{Rule, RuleLevel, Severity};
@@ -635,7 +591,7 @@ mod tests {
         assert!(sink.violations.is_empty(), "{:?}", sink.violations);
         assert_eq!(section.numbering(), Numbering::SingleChapter);
         assert_eq!(section.demonstrations().count(), 1);
-        let demonstrated = find_rust_demonstrated_items(&project.index, module, &section);
+        let demonstrated = find_identified_items(&project.index, module, &section);
         assert_eq!(
             demonstrated["square"],
             ItemUse {
@@ -673,7 +629,7 @@ mod tests {
             DemonstrationsSection::TestFile { setup_identifiers, .. }
                 if setup_identifiers.iter().any(|identifier| identifier == "sides")
         ));
-        let demonstrated = find_rust_demonstrated_items(&project.index, module, &section);
+        let demonstrated = find_identified_items(&project.index, module, &section);
         assert_eq!(
             demonstrated["sides"],
             ItemUse {
