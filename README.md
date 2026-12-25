@@ -968,6 +968,8 @@ The test module is the inline `#[cfg(test)] mod tests` at the end of the source 
 
 An *external test file* is the file that `#[cfg(test)] mod tests;` declares, such as `src/tests.rs` for `src/lib.rs`, or the file in its `#[path]` attribute. The files of the modules below it are external test files as well. An external test file is not a source module, so it has no poster and no rule applies to it. `presmod check` reports only [`PMT002`](#pmt002) for the declaration, and not also [`PMT001`](#pmt001) and [`PMC001`](#pmc001). If you give an external test file on the command line, `presmod check` skips it with a warning, and `presmod show` returns an error. Without `#[cfg(test)]` on the declaration, the file is a source module.
 
+A `#[test]` function in a `proptest! { ... }` block is also a demonstration, with the same rules for its docs. The poster shows its header as well as its body, because an argument such as `number in 0..1000` defines a name that the body uses. A `#![proptest_config(...)]` attribute and a function without `#[test]` are code blocks, and the poster does not show the `proptest!` lines around them.
+
 A project import is a top-level `use` item. For the storyline, the declaration of a function is its signature. The declaration of another item, such as a struct or a trait, is the whole item.
 
 1. A module is one file. Only the test module can have an inline body or a `#[path]` attribute. [`PMS004`](#pms004)
@@ -982,8 +984,9 @@ A project import is a top-level `use` item. For the storyline, the declaration o
 The Rust profile has these limits:
 
 - `presmod` does not expand macros. An item that a macro defines is not in the public interface, and [`PMS002`](#pms002) skips an import from a module that contains an item-level macro.
+- `presmod` finds test functions in a macro call only for `proptest!` and `proptest::proptest!`. A call to another macro in the `tests` module is a code block. A `proptest!` call is also a code block when it contains no `#[test]` function, or when its content is not a list of functions, as in the closure form `proptest!(|(number in 0..1000)| { ... })`. The identifiers in such a code block count as uses.
 - `presmod` collects as imports only the `use` items at the top level of a file, in its `tests` module and in the chapters. A path in a function body is not an import for [`PMS003`](#pms003), [`PMS001`](#pms001) and [`PMS002`](#pms002).
-- A demonstration uses a defined item when the body of the test contains the item name as an identifier, including identifiers in macro arguments. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
+- A demonstration uses a defined item when the body of the test contains the item name as an identifier, including identifiers in macro arguments. For a test in a `proptest!` block, the identifiers in the test arguments also count. The same holds for the items in the `tests` module that are not tests, such as helper functions and constants. A `use` item does not count. A local variable with the same name also counts, because `presmod` does not analyze scopes.
 - Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
 - [`PMC002`](#pmc002) reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
 

@@ -493,6 +493,17 @@ fn is_same_demonstration(old: &DemonstrationContent, new: &DemonstrationContent)
     old.title == new.title && old.description == new.description && old.body == new.body
 }
 
+/// Returns whether two demonstrations have the same body, except for the function name.
+///
+/// The body of a property test contains the function header, which contains the name.
+fn has_same_body(old: &DemonstrationContent, new: &DemonstrationContent) -> bool {
+    let create_header = |name: &str| format!("fn {}", name.rsplit('.').next().unwrap_or(name));
+    let renamed_body = old
+        .body
+        .replacen(&create_header(&old.name), &create_header(&new.name), 1);
+    old.body == new.body || renamed_body == new.body
+}
+
 /// Matches the demonstrations by qualified name and detects the renamed tests.
 ///
 /// A removed and an added test with the same docstring and the same body are one
@@ -513,7 +524,7 @@ fn match_demonstrations(
     for change in changes {
         let renamed = match &change {
             Change::Added(new) => removed.iter_mut().find_map(|slot| {
-                slot.take_if(|old| old.docstring == new.docstring && old.body == new.body)
+                slot.take_if(|old| old.docstring == new.docstring && has_same_body(old, new))
             }),
             _ => None,
         };
@@ -1486,6 +1497,40 @@ mod tests {
             changed.overview,
             Change::Changed { ref old, ref new }
                 if old == "Splits text into tokens." && new == "Splits text into words."
+        ));
+    }
+
+    /// A property test in a `proptest!` call matches the test with the same name, and a
+    /// renamed test with the same docs and the same code matches as well.
+    #[test]
+    fn property_tests_match_by_name_and_by_rename() {
+        let create_content = |functions: &str| {
+            let source = format!(
+                "//! Doubles.\n\n/// Doubles.\npub fn double(n: u32) -> u32 {{\n    n * 2\n}}\n\n#[cfg(test)]\nmod tests {{\n    //! Shows `double`.\n\n    use crate::double;\n\n    proptest! {{\n{functions}    }}\n}}\n"
+            );
+            let project = load_memory_project(&[
+                ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+                ("src/lib.rs", &source),
+            ]);
+            let module = project.index.find_module("demo").unwrap();
+            create_poster_content(&project, module)
+        };
+        let old = create_content(
+            "/// Even.\n#[test]\nfn even(n in 0..9) { double(n); }\n/// Large.\n#[test]\nfn large(n in 0..9) { double(n); }\n",
+        );
+        assert!(PosterDiff::new(old.clone(), old.clone()).is_empty());
+        let new = create_content(
+            "/// Even.\n#[test]\nfn is_even(n in 0..9) { double(n); }\n/// Large.\n#[test]\nfn large(n in 5..9) { double(n); }\n",
+        );
+        let changes = PosterDiff::new(old, new).demonstrations;
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].renamed_from.as_deref(), Some("even"));
+        assert_eq!(changes[0].change.latest().name, "is_even");
+        assert_eq!(changes[1].renamed_from, None);
+        assert!(matches!(
+            &changes[1].change,
+            Change::Changed { old, new }
+                if old.body.contains("0..9") && new.body.contains("5..9")
         ));
     }
 

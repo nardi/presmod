@@ -55,6 +55,7 @@ pub mod project;
 pub mod project_loading;
 #[cfg(test)]
 mod project_testing;
+pub mod proptest_blocks;
 pub mod python;
 pub mod references;
 pub mod rules;

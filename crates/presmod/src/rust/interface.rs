@@ -20,6 +20,7 @@ use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::poster_model::{
     CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
 };
+use crate::proptest_blocks::read_proptest_block;
 use crate::rules::Rule;
 use crate::rust::imports::{
     UseScope, collect_chapter_imports, collect_rust_imports, find_child_modules,
@@ -423,6 +424,21 @@ fn summarize_module(
     }
 }
 
+/// Returns the names of the test functions in an item, which is a test function itself or
+/// a `proptest!` call that contains test functions.
+fn collect_test_names(item: &Item) -> Vec<String> {
+    match item {
+        Item::Fn(function) if is_test_function(item) => vec![function.sig.ident.to_string()],
+        Item::Macro(item_macro) => read_proptest_block(&item_macro.mac)
+            .map_or(Vec::new(), |block| block.functions)
+            .iter()
+            .filter(|function| function.attributes.iter().any(is_test_attribute))
+            .map(|function| function.name.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Creates the summary for the tests module of a Rust file.
 fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
     let mut tests = Vec::new();
@@ -441,22 +457,15 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
         imports.extend(collect_chapter_imports(body, &scope.module_path));
         for item in body {
             match item {
-                _ if is_test_function(item) => {
-                    if let Item::Fn(function) = item {
-                        tests.push(function.sig.ident.to_string());
-                    }
-                }
                 Item::Mod(chapter) => {
                     if let Some((_, chapter_items)) = &chapter.content {
                         tests.push(chapter.ident.to_string());
-                        for member in chapter_items.iter().filter(|item| is_test_function(item)) {
-                            if let Item::Fn(function) = member {
-                                tests.push(format!("{}.{}", chapter.ident, function.sig.ident));
-                            }
+                        for name in chapter_items.iter().flat_map(collect_test_names) {
+                            tests.push(format!("{}.{name}", chapter.ident));
                         }
                     }
                 }
-                _ => {}
+                _ => tests.extend(collect_test_names(item)),
             }
         }
     }
@@ -848,6 +857,24 @@ mod tests {
             "/// Helps.\nfn helper() {}\n".to_owned(),
         );
         assert!(read_rust_module_docstring(&undocumented).is_none());
+    }
+
+    /// The summary lists the test functions in `proptest!` calls with the names of ordinary tests.
+    #[test]
+    fn tests_in_proptest_calls_are_listed() {
+        let source = SourceFile::parse(
+            Language::Rust,
+            "src/words.rs".to_owned(),
+            "#[cfg(test)]\nmod tests {\n    proptest! {\n        #[test]\n        fn counts(n in 0..9) {}\n\n        fn helper(n in 0..9) {}\n    }\n\n    mod chapter {\n        proptest::proptest! {\n            #[test]\n            fn splits(n in 0..9) {}\n        }\n    }\n\n    proptest!(|(n in 0..9)| {});\n}\n"
+                .to_owned(),
+        );
+        let summary = summarize_rust_file(
+            &source,
+            FileRole::RustTests {
+                module_path: "demo.words",
+            },
+        );
+        assert_eq!(summary.tests, ["counts", "chapter", "chapter.splits"]);
     }
 
     /// Only a module `tests` with `#[cfg(test)]` and a body is the test module.

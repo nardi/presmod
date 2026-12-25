@@ -188,12 +188,15 @@ pub struct Demonstration<'a> {
     /// The docstring paragraphs that are not the title.
     pub description: Option<Docstring<'a>>,
     /// The function body without the docstring, or `None` if the body is only the docstring.
+    /// For a test function in a `proptest!` call, this is the function without its
+    /// attributes, because the body uses names that the strategies in the header define.
     pub body: Option<IndentedCode<'a>>,
     /// The statements in the body without the docstring. The list is empty for a
     /// Rust test function.
     pub statements: &'a [Stmt],
     /// The identifiers in the body of a Rust test function, which includes the tokens in
-    /// macro calls. The list is empty for a Python test function.
+    /// macro calls. For a test function in a `proptest!` call, it also includes the
+    /// tokens in the arguments. The list is empty for a Python test function.
     pub identifiers: Vec<String>,
 }
 
