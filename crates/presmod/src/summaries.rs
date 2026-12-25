@@ -18,9 +18,10 @@ pub struct AllItem {
 }
 
 /// The `__all__` assignment in a module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AllItems {
     /// The module has no `__all__`.
+    #[default]
     Undeclared,
     /// The `__all__` value is not a list or tuple with only string literals.
     NotLiteral { line: u32 },
@@ -92,9 +93,10 @@ pub struct ExternHeader {
 }
 
 /// The Cython C interface that a `.pxd` file declares for a module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CInterface {
     /// The module has no `.pxd` file, so it exports no C items.
+    #[default]
     Empty,
     /// The `.pxd` file has a non-literal `__all__` or a star `cimport`, so `PMS002`
     /// skips `cimport` checks against the module.
@@ -104,7 +106,7 @@ pub enum CInterface {
 }
 
 /// The facts about one file that the index and the other posters need.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
     /// The first paragraph of the module docstring, with collapsed whitespace.
     pub docstring_summary: Option<String>,
@@ -224,24 +226,16 @@ mod tests {
     #[test]
     fn a_companion_summary_fills_the_gaps_of_the_module() {
         let mut module = FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
             definitions: vec![DefinitionSummary {
                 name: "run".to_owned(),
                 kind: DefinitionKindName::Function,
                 summary: Some("Runs.".to_owned()),
                 line: 4,
             }],
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         let companion = FileSummary {
             docstring_summary: Some("Companion docs.".to_owned()),
-            all_items: AllItems::Undeclared,
             definitions: vec![
                 DefinitionSummary {
                     name: "run".to_owned(),
@@ -277,9 +271,7 @@ mod tests {
                 "Native".to_owned(),
                 "read_clock".to_owned(),
             ]),
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         merge_companion_summary(&mut module, "src/demo/_native.pxd", 0, companion);
         assert_eq!(module.docstring_summary.as_deref(), Some("Companion docs."));
@@ -311,30 +303,14 @@ mod tests {
     /// `.pyi` companion does not set the C interface.
     #[test]
     fn a_declared_companion_all_becomes_the_module_all() {
-        let mut module = FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
-        };
+        let mut module = FileSummary::default();
         let companion = FileSummary {
-            docstring_summary: None,
             all_items: AllItems::Declared(vec![AllItem {
                 name: "run".to_owned(),
                 line: 1,
             }]),
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
             c_interface: CInterface::Declared(vec!["ignored".to_owned()]),
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         merge_companion_summary(&mut module, "src/demo/_native.pyi", 0, companion);
         assert!(module.all_items.contains("run"));
@@ -482,15 +458,8 @@ mod tests {
             line: 1,
         };
         let create = |headers: Vec<ExternHeader>| FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
             extern_headers: headers,
-            has_macro_items: false,
+            ..FileSummary::default()
         };
         let mut module = create(vec![header("a.h", ModuleFile::Primary)]);
         merge_companion_summary(

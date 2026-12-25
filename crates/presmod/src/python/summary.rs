@@ -144,7 +144,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         c_interface,
         tests,
         extern_headers,
-        has_macro_items: false,
+        ..FileSummary::default()
     }
 }
 

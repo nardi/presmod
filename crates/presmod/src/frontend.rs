@@ -10,6 +10,7 @@ use crate::cpp::{
     create_cpp_demonstrations_section, create_cpp_interface_section, discover_cpp_layout,
     read_cpp_module_docstring, summarize_cpp_file,
 };
+use crate::demonstrated_items::find_identified_items;
 use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
@@ -21,8 +22,7 @@ use crate::python::{
 };
 use crate::rust::{
     create_rust_demonstrations_section, create_rust_interface_section, discover_rust_layout,
-    find_rust_demonstrated_items, find_test_module, read_rust_module_docstring,
-    report_placement_violations, summarize_rust_file,
+    find_test_module, read_rust_module_docstring, report_placement_violations, summarize_rust_file,
 };
 use crate::settings::Settings;
 use crate::sources::SourceFile;
@@ -106,7 +106,7 @@ pub fn find_demonstrated_items<'i>(
     match index.layout.language {
         Language::Python => find_python_demonstrated_items(index, module, test_file, section),
         // The C/C++ frontend compares identifiers in the same way as the Rust frontend.
-        Language::Rust | Language::Cpp => find_rust_demonstrated_items(index, module, section),
+        Language::Rust | Language::Cpp => find_identified_items(index, module, section),
     }
 }
 

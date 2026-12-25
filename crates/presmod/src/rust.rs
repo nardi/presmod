@@ -11,7 +11,7 @@ pub mod interface;
 pub mod layout;
 pub mod placement;
 
-pub use demonstrations::{create_rust_demonstrations_section, find_rust_demonstrated_items};
+pub use demonstrations::create_rust_demonstrations_section;
 pub use interface::{
     create_rust_interface_section, find_test_module, read_rust_module_docstring,
     summarize_rust_file,

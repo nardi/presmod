@@ -33,6 +33,7 @@ pub mod coverage;
 pub mod cpp;
 pub mod cpp_syntax;
 pub mod cython;
+pub mod demonstrated_items;
 #[cfg(feature = "native")]
 pub mod diff;
 #[cfg(feature = "native")]

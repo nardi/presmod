@@ -19,7 +19,7 @@ use crate::poster_model::{
 };
 use crate::rules::Rule;
 use crate::sources::SourceFile;
-use crate::summaries::{AllItem, AllItems, CInterface, DefinitionSummary, FileRole, FileSummary};
+use crate::summaries::{AllItem, AllItems, DefinitionSummary, FileRole, FileSummary};
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
 
 /// Returns the documentation at the start of the file as a docstring.
@@ -96,17 +96,7 @@ fn read_package(module_path: &str) -> &str {
 /// test file has the anchors of its demonstrations and its includes.
 pub fn summarize_cpp_file(source: &SourceFile, role: FileRole<'_>) -> FileSummary {
     let Some(file) = source.cpp() else {
-        return FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
-            imports: Vec::new(),
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
-        };
+        return FileSummary::default();
     };
     let is_header = is_header_name(source.path.rsplit('/').next().unwrap_or_default());
     let (package, module_path) = match role {
@@ -147,34 +137,18 @@ pub fn summarize_cpp_file(source: &SourceFile, role: FileRole<'_>) -> FileSummar
                     })
                     .collect(),
                 imports,
-                extern_items: Vec::new(),
-                c_interface: CInterface::Empty,
-                tests: Vec::new(),
-                extern_headers: Vec::new(),
                 has_macro_items: !file.macro_calls.is_empty(),
+                ..FileSummary::default()
             }
         }
         FileRole::CppTests { .. } => FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
             imports,
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
             tests: crate::cpp::demonstrations::collect_demonstration_anchors(file),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         },
         _ => FileSummary {
-            docstring_summary: None,
-            all_items: AllItems::Undeclared,
-            definitions: Vec::new(),
             imports,
-            extern_items: Vec::new(),
-            c_interface: CInterface::Empty,
-            tests: Vec::new(),
-            extern_headers: Vec::new(),
-            has_macro_items: false,
+            ..FileSummary::default()
         },
     }
 }
