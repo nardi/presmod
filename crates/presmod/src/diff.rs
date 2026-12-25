@@ -35,8 +35,8 @@ use crate::project_loading::resolve_override_file;
 use crate::rules::Rule;
 use crate::rules::Severity;
 use crate::settings::{
-    RuleLevels, SettingsError, find_project, merge_settings_file, parse_language_settings,
-    read_lint_table, read_project_file,
+    BUILD_FILE_NAMES, RuleLevels, SettingsError, find_project, merge_settings_file,
+    parse_language_settings, read_lint_table, read_project_file, set_project_name_from_build_files,
 };
 use crate::titles::{TitleSource, write_title};
 use crate::violations::{RuleViolation, ViolationFile, ViolationSink};
@@ -161,6 +161,13 @@ fn load_commit(
     if let Some(lint_text) = lint_text {
         settings.lint = parse_language_settings(language, project_root.clone(), lint_text)?.lint;
     }
+    // The name comes from the files in the commit. The closure cannot borrow the reader
+    // mutably, so the texts are read first.
+    let build_files: HashMap<&str, String> = BUILD_FILE_NAMES
+        .iter()
+        .filter_map(|name| Some((*name, reader.read_file(name).ok()?)))
+        .collect();
+    set_project_name_from_build_files(&mut settings, |name| build_files.get(name).cloned());
     let source_files = select_source_files(language, &files);
     let project = Project::load(settings, source_files, &mut reader, cache)?;
     let source = RevisionSource::Commit(Box::new(reader));
@@ -188,7 +195,10 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         .find_renames(&old_commit, &new_revision)
         .map_err(CommandError::Git)?;
     let disk_text = read_project_file(&project_root, language)?;
-    let disk_settings = parse_language_settings(language, project_root.clone(), &disk_text)?;
+    let mut disk_settings = parse_language_settings(language, project_root.clone(), &disk_text)?;
+    set_project_name_from_build_files(&mut disk_settings, |name| {
+        std::fs::read_to_string(project_root.join(name)).ok()
+    });
     let mut cache = if options.uses_cache {
         Cache::open(&disk_settings.cache_dir)
     } else {

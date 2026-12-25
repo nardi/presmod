@@ -273,20 +273,33 @@ pub fn load_language_settings(
     language: Language,
 ) -> Result<Settings, SettingsError> {
     let text = read_project_file(&project_root, language)?;
+    let settings_root = project_root.clone();
     let mut settings = parse_language_settings(language, project_root, &text)?;
-    if !language.has_project_file() {
-        settings.project_name = find_build_file_name(language, |name| {
-            std::fs::read_to_string(settings.project_root.join(name)).ok()
-        })
-        .or_else(|| {
-            settings
-                .project_root
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        });
-    }
+    set_project_name_from_build_files(&mut settings, |name| {
+        std::fs::read_to_string(settings_root.join(name)).ok()
+    });
     Ok(settings)
 }
+
+/// Sets the project name for a language that has no project file with settings, from
+/// the build files or else from the name of the project root directory.
+pub(crate) fn set_project_name_from_build_files(
+    settings: &mut Settings,
+    read_file: impl Fn(&str) -> Option<String>,
+) {
+    if settings.language.has_project_file() {
+        return;
+    }
+    settings.project_name = find_build_file_name(settings.language, read_file).or_else(|| {
+        settings
+            .project_root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    });
+}
+
+/// The names of the build files that can contain a project name.
+pub(crate) const BUILD_FILE_NAMES: [&str; 3] = ["CMakeLists.txt", "meson.build", PACKAGE_FILE_NAME];
 
 /// Returns the project name from the build files of a language that has no project file
 /// with settings, or `None` if no build file contains a name.
@@ -496,7 +509,7 @@ fn read_presmod_value(language: Language, table: &toml::Table) -> Option<&toml::
 ///
 /// A directory that only `package.json` selects is the result when no directory above it
 /// has a project in another language. Many projects in other languages contain a directory
-/// with web files and a `package.json` file. A `[typescript]` table in `presmod.toml`
+/// with web files and a `package.json` file. A `[typescript]` table in the settings file
 /// makes such a directory a project of its own.
 pub fn find_project(start: &Path) -> Result<(PathBuf, Language), SettingsError> {
     let mut directory = Some(start);
