@@ -299,6 +299,7 @@ pub(crate) fn set_project_name_from_build_files(
 }
 
 /// The names of the build files that can contain a project name.
+#[cfg(feature = "native")]
 pub(crate) const BUILD_FILE_NAMES: [&str; 3] = ["CMakeLists.txt", "meson.build", PACKAGE_FILE_NAME];
 
 /// Returns the project name from the build files of a language that has no project file
