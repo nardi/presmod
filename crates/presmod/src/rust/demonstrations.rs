@@ -2,7 +2,7 @@
 //! Rust file into code blocks, chapters and demonstrations, and
 //! `find_rust_demonstrated_items`, which finds the items that each demonstration uses.
 //!
-//! A test function with the attribute `#[test]` is a demonstration, and so is such a
+//! A function with a test attribute, such as `#[test]`, is a demonstration, and so is such a
 //! function in a `proptest!` call. A module in the `tests` module is a chapter. The
 //! section shows the module in source order, without the name and the delimiters of a
 //! `proptest!` call. A test function owns the comment lines directly above it.
@@ -13,7 +13,7 @@ use proc_macro2::{Ident, LineColumn, TokenTree};
 use ruff_text_size::{TextRange, TextSize};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Attribute, Item, ItemFn, ItemMacro, ItemMod};
+use syn::{Attribute, Item, ItemFn, ItemMacro, ItemMod, Meta, Visibility};
 
 use crate::code_blocks::{find_comment_start, read_code_block};
 use crate::docstrings::Docstring;
@@ -25,8 +25,7 @@ use crate::poster_model::{
 use crate::proptest_blocks::{ProptestFunction, read_proptest_block};
 use crate::rules::Rule;
 use crate::rust::interface::{
-    find_rust_document, find_test_module, is_test_attribute, is_test_function,
-    read_attribute_docstring,
+    find_rust_document, find_test_module, has_test_attribute, read_attribute_docstring,
 };
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
@@ -89,6 +88,20 @@ impl<'ast> Visit<'ast> for IdentifierCollector {
     }
 }
 
+/// Returns the position of the first token after the documentation of a function, which is
+/// the start of an attribute or of the function header.
+fn find_undocumented_start(function: &ItemFn) -> LineColumn {
+    let is_documentation = |attribute: &Attribute| attribute.path().is_ident("doc");
+    let documentation_end = function.attrs.iter().rposition(is_documentation);
+    let first_attribute = documentation_end.map_or(0, |position| position + 1);
+    let span = match (function.attrs.get(first_attribute), &function.vis) {
+        (Some(attribute), _) => attribute.span(),
+        (None, Visibility::Inherited) => function.sig.span(),
+        (None, visibility) => visibility.span(),
+    };
+    span.start()
+}
+
 /// A test function, which is an item or a function in a `proptest!` call.
 struct TestFunction<'f> {
     /// The attributes, which include the documentation comments.
@@ -105,15 +118,31 @@ struct TestFunction<'f> {
 
 impl<'f> TestFunction<'f> {
     /// Creates the test function for an item. The poster shows its body without the braces.
+    ///
+    /// For a function with parameters, the poster shows the whole function without its
+    /// documentation, because the header defines the names in the body. The attributes can
+    /// contain the values of the parameters, as `#[case(1, 2)]` does for `rstest`.
     fn from_item(function: &'f ItemFn, bounds: (LineColumn, LineColumn)) -> Self {
         let brace = function.block.brace_token.span;
         let mut collector = IdentifierCollector::default();
         collector.visit_block(&function.block);
+        let mut code_bounds = (brace.open().end(), brace.close().start());
+        if !function.sig.inputs.is_empty() {
+            for attribute in &function.attrs {
+                if let Meta::List(list) = &attribute.meta {
+                    collector.collect_tokens(list.tokens.clone());
+                }
+            }
+            for argument in &function.sig.inputs {
+                collector.visit_fn_arg(argument);
+            }
+            code_bounds = (find_undocumented_start(function), bounds.1);
+        }
         TestFunction {
             attributes: &function.attrs,
             name: &function.sig.ident,
             bounds,
-            code_bounds: (brace.open().end(), brace.close().start()),
+            code_bounds,
             identifiers: collector.identifiers,
         }
     }
@@ -268,8 +297,9 @@ impl<'a> RustTestReader<'a, '_> {
         position: &mut TextSize,
     ) -> Option<Vec<ChapterItem<'a>>> {
         let block = read_proptest_block(&call.mac)?;
+        let test_attributes = &self.source.test_attributes;
         let is_test =
-            |function: &ProptestFunction| function.attributes.iter().any(is_test_attribute);
+            |function: &ProptestFunction| has_test_attribute(&function.attributes, test_attributes);
         if !block.functions.iter().any(is_test) {
             return None;
         }
@@ -304,7 +334,9 @@ impl<'a> RustTestReader<'a, '_> {
         position: &mut TextSize,
     ) -> Option<Vec<ChapterItem<'a>>> {
         match item {
-            Item::Fn(function) if is_test_function(item) => {
+            Item::Fn(function)
+                if has_test_attribute(&function.attrs, &self.source.test_attributes) =>
+            {
                 let function = TestFunction::from_item(function, find_item_bounds(item));
                 let items = self.read_test_function(function, class_name, position);
                 Some(items.collect())
@@ -867,6 +899,38 @@ fn is_even(number in 0u32..1000) {
             ),
             "{markdown}"
         );
+    }
+
+    /// A function with parameters has its header and the attributes after its documentation on
+    /// the poster, because they contain the names and the values that the body uses.
+    #[test]
+    fn a_test_function_with_parameters_has_its_header_on_the_poster() {
+        for (header, shown) in [
+            (
+                "/// Squares a side.\n#[rstest]\n#[case(sides(), 16)]\nfn is_product(#[case] side: u32, #[case] area: u32) {",
+                "#[rstest]\n#[case(sides(), 16)]\nfn is_product(#[case] side: u32, #[case] area: u32) {",
+            ),
+            (
+                "#[test_case(sides(), 16)]\n/// Squares a side.\nfn is_product(side: u32, area: u32) {",
+                "fn is_product(side: u32, area: u32) {",
+            ),
+            (
+                "#[test_case(sides(), 16)]\n/// Squares a side.\npub fn is_product(side: u32, area: u32) {",
+                "pub fn is_product(side: u32, area: u32) {",
+            ),
+        ] {
+            let (markdown, violations) = render(&format!(
+                "#[cfg(test)]\nmod tests {{\n//! Shows squares.\n\n{header}\n    assert_eq!(square(side), area);\n}}\n}}\n"
+            ));
+            assert!(
+                markdown.contains(&format!(
+                    "Squares a side {{#is_product}}\n\n```rust\n{shown}\n    assert_eq!(square(side), area);\n}}\n```\n"
+                )),
+                "{markdown}"
+            );
+            // The attribute calls `sides`, so both functions have a demonstration.
+            assert_eq!(violations, []);
+        }
     }
 
     /// The configuration, the helpers and the comments in a `proptest!` call are code blocks,

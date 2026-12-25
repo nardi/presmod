@@ -121,7 +121,7 @@ impl Project {
         cache: &mut Cache,
     ) -> Result<Project, ProjectError> {
         let mut layout = discover_layout(&settings, files.clone()).map_err(ProjectError::Layout)?;
-        let mut sources = SourceStore::new(settings.language);
+        let mut sources = SourceStore::new(settings.language, settings.test_attributes.clone());
         let mut module_sources = Vec::with_capacity(layout.source_modules.len());
         let mut companion_sources = Vec::with_capacity(layout.source_modules.len());
         let mut module_summaries = Vec::with_capacity(layout.source_modules.len());
@@ -300,10 +300,11 @@ fn summarize_project_file<R: FileReader>(
     sources: &mut SourceStore,
 ) -> Result<(FileSummary, Option<FileId>), ProjectError> {
     // The tests module has its own summary, so its cache key differs from the key of the
-    // source module in the same file.
+    // source module in the same file. The summary depends on the additional test
+    // attributes, so they are part of the key.
     let cache_file = match role {
         FileRole::RustTests { .. } => ProjectFile {
-            path: format!("{}#tests", file.path),
+            path: format!("{}#tests{}", file.path, sources.describe_test_attributes()),
             ..file.clone()
         },
         _ => file.clone(),
@@ -510,6 +511,36 @@ mod tests {
         let companions = project.companion_sources(module);
         assert_eq!(companions.len(), 1);
         assert_eq!(companions[0].path, "src/cydemo/_native.pxd");
+    }
+
+    /// A changed `test-attributes` setting changes the tests of a file that did not change, so
+    /// the cached summary of its tests is not reused.
+    #[test]
+    fn the_test_attributes_are_part_of_the_cache_key() {
+        let source = "//! Demo.\n\n#[cfg(test)]\nmod tests {\n    //! Tests.\n\n    /// Adds.\n    #[my_test]\n    fn adds() {}\n}\n";
+        let directory = write_project_directory(&[("src/lib.rs", source)]);
+        let root = directory.path();
+        let mut cache = Cache::open(&root.join(".presmod_cache"));
+        for (setting, tests) in [
+            ("", &[][..]),
+            ("test-attributes = [\"my_test\"]", &["adds"]),
+        ] {
+            let manifest =
+                format!("[package]\nname = \"demo\"\n\n[package.metadata.presmod]\n{setting}\n");
+            let settings = crate::settings::parse_language_settings(
+                Language::Rust,
+                root.to_path_buf(),
+                &manifest,
+            )
+            .unwrap();
+            let files = crate::layout::walk_project_files(root, Language::Rust);
+            let mut reader = DiskReader {
+                project_root: root,
+                override_file: None,
+            };
+            let project = Project::load(settings, files, &mut reader, &mut cache).unwrap();
+            assert_eq!(project.index.test_summaries[0].tests, tests);
+        }
     }
 
     /// The tests of a Rust module are in the module file, so a module with cached summaries

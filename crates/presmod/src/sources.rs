@@ -30,6 +30,9 @@ pub struct SourceFile {
     pub syntax: SyntaxTree,
     /// The Cython declarations of a `.pyx` or `.pxd` file, or `None` for another file.
     pub cython: Option<CythonFile>,
+    /// The names of additional attributes that mark a Rust test function, from the
+    /// `test-attributes` setting.
+    pub test_attributes: Vec<String>,
     /// The byte offset at which each line starts.
     line_starts: Vec<u32>,
 }
@@ -71,6 +74,7 @@ impl SourceFile {
             text,
             syntax,
             cython,
+            test_attributes: Vec::new(),
             line_starts,
         }
     }
@@ -192,23 +196,36 @@ pub struct FileId(pub u32);
 pub struct SourceStore {
     /// The language of the files.
     language: Language,
+    /// The value of `test_attributes` for each file.
+    test_attributes: Vec<String>,
     /// The files in the order in which they were added.
     files: Vec<SourceFile>,
 }
 
 impl SourceStore {
-    /// Creates an empty store for files in `language`.
-    pub fn new(language: Language) -> SourceStore {
+    /// Creates an empty store for files in `language`, with the names of additional
+    /// attributes that mark a Rust test function.
+    pub fn new(language: Language, test_attributes: Vec<String>) -> SourceStore {
         SourceStore {
             language,
+            test_attributes,
             files: Vec::new(),
         }
     }
 
+    /// Returns the names of the additional test attributes, each after a `+`.
+    pub fn describe_test_attributes(&self) -> String {
+        self.test_attributes
+            .iter()
+            .map(|name| format!("+{name}"))
+            .collect()
+    }
+
     /// Parses a file and adds it to the store.
     pub fn add(&mut self, path: String, text: String) -> FileId {
-        self.files
-            .push(SourceFile::parse(self.language, path, text));
+        let mut file = SourceFile::parse(self.language, path, text);
+        file.test_attributes.clone_from(&self.test_attributes);
+        self.files.push(file);
         FileId(u32::try_from(self.files.len() - 1).unwrap_or(u32::MAX))
     }
 
@@ -342,7 +359,7 @@ mod tests {
     /// The source store finds a file by its path and reports files with syntax errors.
     #[test]
     fn the_store_finds_files_by_path() {
-        let mut store = SourceStore::new(Language::Python);
+        let mut store = SourceStore::new(Language::Python, Vec::new());
         let first = store.add("a.py".to_owned(), "def f(:\n".to_owned());
         let second = store.add("b.py".to_owned(), "x = 1\n".to_owned());
         assert_eq!(store.find("b.py"), Some(second));
