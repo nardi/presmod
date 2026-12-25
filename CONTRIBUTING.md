@@ -118,6 +118,13 @@ exact version, as in `ruff_python_parser = "=0.0.22"`. Update the three crates t
 in a separate commit. If the new version needs a newer Rust version, update
 `rust-toolchain.toml` and `rust-version` in the same commit.
 
+## Oxc parser updates
+
+The parser crates for JavaScript/TypeScript, such as `oxc_parser`, are on crates.io with
+versions before 1.0, and a release can change the syntax tree. `Cargo.toml` pins one
+exact version for all the `oxc_*` crates. Update them together in a separate commit, and
+update the Rust version in the same commit if the new version needs it.
+
 ## VS Code extension
 
 Run these commands in `editors/vscode/`:

@@ -872,6 +872,7 @@ fn example_projects_match_the_snapshots() {
     let examples = [
         ("python", "src/demo/tokens.py", "demo.tokens"),
         ("rust", "src/tokens.rs", "demo::tokens"),
+        ("typescript", "src/tokens.ts", "demo/tokens"),
     ];
     for (language, source_file, module_path) in examples {
         let directory = copy_example(language);
@@ -930,12 +931,15 @@ fn readme_contains_the_examples_and_the_rule_table() {
         "../../examples/python/src/demo/tokens.py".to_owned(),
         "../../examples/python/src/demo/test_tokens.py".to_owned(),
         "../../examples/rust/src/tokens.rs".to_owned(),
+        "../../examples/typescript-separator.patch".to_owned(),
+        "../../examples/typescript/src/tokens.ts".to_owned(),
+        "../../examples/typescript/src/tokens.test.ts".to_owned(),
         "tests/snapshots/explain.md".to_owned(),
         "tests/snapshots/examples/python/check.json".to_owned(),
     ];
     // The README shows the JSON output for Python only, because its fields are the same
     // in each language.
-    for language in ["python", "rust"] {
+    for language in ["python", "rust", "typescript"] {
         for name in ["check.txt", "demo.tokens.md", "diff.md"] {
             included_paths.push(format!("tests/snapshots/examples/{language}/{name}"));
         }

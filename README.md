@@ -7,7 +7,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
 
-The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages, Rust crates and C/C++ projects.
+The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages, Rust crates, C/C++ projects and JavaScript/TypeScript projects.
 
 The convention sets guidelines around how a module should be documented, how it should be tested, and how it should relate to other modules. If these are followed, a module (or package) can be effectively summarized into a document called a *poster*, which introduces the module, presents its public interface, and demonstrates its behavior. The hoped-for side effect is that the compilation of this poster as one document encourages developers to tie description, interface and tests together into a *storyline* that provides a better way for an unfamiliar reader to familiarize themselves with the code.
 
@@ -51,7 +51,7 @@ The VS Code extension is on the Visual Studio Marketplace and on Open VSX under 
 
 ### Example project
 
-The examples in this section use a project with the package `demo`. The directory [`examples`](https://github.com/nardi/presmod/tree/main/examples) contains this project in Python and in Rust. In both languages, the module `demo.tokens` defines `tokenize` and `Token`, and the package `demo` re-exports both names. The tests for `demo.tokens` are divided over two chapters, one for the basic use and one for edge cases.
+The examples in this section use a project with the package `demo`. The directory [`examples`](https://github.com/nardi/presmod/tree/main/examples) contains this project in Python, in Rust and in TypeScript. In each language, the module `demo.tokens` defines `tokenize` and `Token`, and the package `demo` re-exports both names. The tests for `demo.tokens` are divided over two chapters, one for the basic use and one for edge cases.
 
 <details>
 <summary>Python project</summary>
@@ -204,7 +204,79 @@ mod tests {
 
 </details>
 
-`presmod` finds the project root from the current directory. The project root is the nearest directory with a `pyproject.toml` or a `Cargo.toml` file.
+<details>
+<summary>TypeScript project</summary>
+
+The tests are in a file next to the source module:
+
+```text
+package.json
+src/
+├── index.ts
+├── tokens.test.ts
+└── tokens.ts
+```
+
+`src/tokens.ts`:
+
+```typescript
+/** Splits source text into tokens for the parser. */
+
+/** A word in the source text. */
+export interface Token {
+  /** The characters of the word. */
+  text: string;
+}
+
+/** Splits `text` at whitespace. */
+export function tokenize(text: string): Token[] {
+  return text
+    .split(/\s+/)
+    .filter((word) => word !== "")
+    .map((word) => ({ text: word }));
+}
+```
+
+`src/tokens.test.ts`:
+
+```typescript
+/** How `tokenize` turns source text into tokens. */
+
+import { describe, expect, test } from "vitest";
+import { Token, tokenize } from "./tokens";
+
+const SAMPLE_TEXT = "a bc";
+
+/** Plain input without surprises. */
+describe("basics", () => {
+  /**
+   * Words become tokens.
+   *
+   * Whitespace separates tokens and does not appear in the output.
+   */
+  test("words", () => {
+    const texts = tokenize(SAMPLE_TEXT).map((token) => token.text);
+    expect(texts).toEqual(["a", "bc"]);
+  });
+});
+
+/** Inputs that tend to break tokenizers. */
+describe("edge cases", () => {
+  /** Empty input returns no tokens. */
+  test("empty", () => {
+    expect(tokenize("")).toEqual([]);
+  });
+
+  test("token", () => {
+    const token: Token = { text: "a" };
+    expect(token.text).toBe("a");
+  });
+});
+```
+
+</details>
+
+`presmod` finds the project root from the current directory. The project root is the nearest directory with a `pyproject.toml`, a `Cargo.toml` or a `package.json` file.
 
 ### Linting
 
@@ -421,6 +493,87 @@ assert_eq!(token.text, "a");
 
 </details>
 
+<details>
+<summary>TypeScript poster</summary>
+
+````markdown
+# `tokens`
+
+`demo/tokens`\
+`src/tokens.ts`
+
+Splits source text into tokens for the parser.
+
+## Public interface
+
+### `Token` {#Token}
+
+```typescript
+interface Token {
+  /** The characters of the word. */
+  text: string;
+}
+```
+
+A word in the source text.
+
+Re-exported as:
+
+- `demo/Token`
+
+Demonstrated in: [2.2](#edge-cases.token)
+
+### `tokenize` {#tokenize}
+
+```typescript
+function tokenize(text: string): Token[]
+```
+
+Splits `text` at whitespace.
+
+Re-exported as:
+
+- `demo/tokenize`
+
+Demonstrated in: [1](#basics), [2.1](#edge-cases.empty)
+
+## Demonstrations {#demonstrations}
+
+How [`tokenize`](#tokenize) turns source text into tokens.
+
+```typescript
+const SAMPLE_TEXT = "a bc";
+```
+
+### 1. Plain input without surprises {#basics}
+
+#### 1.1. Words become tokens {#basics.words}
+
+Whitespace separates tokens and does not appear in the output.
+
+```typescript
+const texts = tokenize(SAMPLE_TEXT).map((token) => token.text);
+expect(texts).toEqual(["a", "bc"]);
+```
+
+### 2. Inputs that tend to break tokenizers {#edge-cases}
+
+#### 2.1. Empty input returns no tokens {#edge-cases.empty}
+
+```typescript
+expect(tokenize("")).toEqual([]);
+```
+
+#### 2.2. token {#edge-cases.token}
+
+```typescript
+const token: Token = { text: "a" };
+expect(token.text).toBe("a");
+```
+````
+
+</details>
+
 The title of the last demonstration is created from the name of the test, because the test has no docs. `--format html` prints the poster as an HTML fragment, generated from the markdown.
 
 ### Poster changes
@@ -528,6 +681,49 @@ diff --git a/src/tokens.rs b/src/tokens.rs
          }
  
          #[test]
+```
+
+</details>
+
+<details>
+<summary>TypeScript patch</summary>
+
+```diff
+diff --git a/src/tokens.test.ts b/src/tokens.test.ts
+index 6a525a9..c712ae0 100644
+--- a/src/tokens.test.ts
++++ b/src/tokens.test.ts
+@@ -16,6 +16,12 @@ describe("basics", () => {
+     const texts = tokenize(SAMPLE_TEXT).map((token) => token.text);
+     expect(texts).toEqual(["a", "bc"]);
+   });
++
++  /** A separator replaces the whitespace. */
++  test("separator", () => {
++    const texts = tokenize("a,bc", ",").map((token) => token.text);
++    expect(texts).toEqual(["a", "bc"]);
++  });
+ });
+ 
+ /** Inputs that tend to break tokenizers. */
+diff --git a/src/tokens.ts b/src/tokens.ts
+index 44e9fed..ed4d446 100644
+--- a/src/tokens.ts
++++ b/src/tokens.ts
+@@ -6,10 +6,10 @@ export interface Token {
+   text: string;
+ }
+ 
+-/** Splits `text` at whitespace. */
+-export function tokenize(text: string): Token[] {
++/** Splits `text` at `separator`, or at whitespace without a separator. */
++export function tokenize(text: string, separator?: string): Token[] {
+   return text
+-    .split(/\s+/)
++    .split(separator ?? /\s+/)
+     .filter((word) => word !== "")
+     .map((word) => ({ text: word }));
+ }
 ```
 
 </details>
@@ -696,13 +892,84 @@ assert_eq!(token.text, "a");
 
 </details>
 
+<details>
+<summary>TypeScript poster changes</summary>
+
+`````markdown
+Poster changes since `HEAD`.
+
+# `tokens`
+
+`demo/tokens`\
+`src/tokens.ts`
+
+Splits source text into tokens for the parser.
+
+## Public interface
+
+*4 unchanged blocks*
+
+- `demo/Token`
+
+Demonstrated in: [2.2](#edge-cases.token)
+
+### `tokenize` {#tokenize}
+
+> ```diff
+> -function tokenize(text: string): Token[]
+> +function tokenize(text: string, separator?: string): Token[]
+> ```
+>
+> Splits `text` at <ins>`separator`, or at</ins> whitespace <ins>without a separator</ins>.
+
+Re-exported as:
+
+- `demo/tokenize`
+
+Demonstrated in: [1](#basics), [2.1](#edge-cases.empty)
+
+## Demonstrations {#demonstrations}
+
+*2 unchanged blocks*
+
+### 1. Plain input without surprises {#basics}
+
+#### 1.1. Words become tokens {#basics.words}
+
+Whitespace separates tokens and does not appear in the output.
+
+```typescript
+const texts = tokenize(SAMPLE_TEXT).map((token) => token.text);
+expect(texts).toEqual(["a", "bc"]);
+```
+
+> #### <ins>1.2. A separator replaces the whitespace</ins> {#basics.separator}
+>
+> ```diff
+> +const texts = tokenize("a,bc", ",").map((token) => token.text);
+> +expect(texts).toEqual(["a", "bc"]);
+> ```
+
+### 2. Inputs that tend to break tokenizers {#edge-cases}
+
+#### 2.1. Empty input returns no tokens {#edge-cases.empty}
+
+```typescript
+expect(tokenize("")).toEqual([]);
+```
+
+*2 unchanged blocks*
+`````
+
+</details>
+
 `--format json` and `--format html` print the changes as JSON or as HTML fragments. `--check` sets the exit status to 1 when the change introduces a rule violation with the severity error.
 
 ### Mixed projects
 
 A project root can have a `presmod` table in more than one configuration file. For example, a Python package with a Rust extension has a `pyproject.toml` and a `Cargo.toml` in the same directory. In that case, `presmod check` will check the files for each language and print all rule violations in one list. The exit status is 1 when the check finds an error in any language.
 
-Each table has its own `package` setting, which selects the top-level package or the crate to check. To limit the check to one language, use `--language python`, `--language rust` or `--language cpp`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
+Each table has its own `package` setting, which selects the top-level package or the crate to check. To limit the check to one language, use `--language python`, `--language rust`, `--language cpp` or `--language typescript`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
 
 All other commands are single-language. They'll raise an error if no language is selected and the project root has a `presmod` table for more than one language.
 
@@ -735,6 +1002,15 @@ for file in $(find src -name '*.rs' ! -name lib.rs ! -name main.rs); do
 done
 ```
 
+#### JavaScript and TypeScript
+
+`presmod` can parse an Istanbul JSON report, which Vitest and Jest can write with their `json` coverage reporter. A line counts as executed when a statement that starts on it has run. As with Rust, the report has no information about which test executes a line, and the `diff` command cannot relate demonstrations to changed lines.
+
+```sh
+vitest run --coverage --coverage.reporter=json
+presmod check --coverage coverage/coverage-final.json
+```
+
 ### Coding agents
 
 Instead of an MCP server, there is a special help command for coding agents so they can use the tool effectively. When used in a project, it describes the convention using the profile and the rules for the language of the project. You can (for example) add the following to your `AGENTS.md` file:
@@ -752,10 +1028,11 @@ Settings are defined in a `presmod` table in a TOML configuration file. There is
 | Python | `pyproject.toml` | `[tool.presmod]` |
 | Rust | `Cargo.toml` | `[package.metadata.presmod]` or `[workspace.metadata.presmod]` |
 | C/C++ | `presmod.toml` | `[cpp]` |
+| JavaScript/TypeScript | `presmod.toml` | `[typescript]` |
 
-Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]`, `[rust]` or `[cpp]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
+Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]`, `[rust]`, `[cpp]` or `[typescript]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
 
-`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files. A C/C++ project has no project file, so `presmod` also selects C/C++ when the project root contains a build file and no other language is selected. The [C/C++ profile](#cc) lists the build files.
+`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files. A C/C++ project has no project file, so `presmod` also selects C/C++ when the project root contains a build file and no other language is selected. The [C/C++ profile](#cc) lists the build files. A `package.json` file selects JavaScript/TypeScript only when no directory above it has a project in another language.
 
 The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
 
@@ -911,23 +1188,23 @@ Module docs and item docs are CommonMark markdown, with tables, task lists, stri
 
 A language profile maps the terms of the convention to one language. It also adds the requirements that only apply to that language. This table has a row for each term above that depends on the language. The poster, the storyline and a sentence are the same for each language:
 
-| Term | Python | Rust | C/C++ |
-| --- | --- | --- | --- |
-| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file | The directory with a build file, such as `CMakeLists.txt` |
-| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module | Header with its implementation files, or a source file without a header |
-| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file | Module that is not a test file |
-| Test module | Test file | Inline `#[cfg(test)] mod tests` | Test file |
-| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules | Directory that contains modules |
-| Top-level package | The package that the `package` setting selects | The crate | The package that the `package` setting selects |
-| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` | Header `x.h` next to the directory `x/`, or a virtual module without a file |
-| Module path | `demo.tokens` | `demo::tokens` | `demo::tokens` |
-| Module docs | Module docstring | `//!` comments | First comment block in the header |
-| Item docs | Docstring | `///` comments | Comment block above the declaration |
-| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level | Function, class, struct, enum, variable or other declaration at namespace level |
-| Re-exported item | Item that an import binds | Item that a `pub use` item binds | None, because `presmod` does not read `using` declarations as re-exports |
-| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order | The declarations in the header at namespace level that have external linkage, in declaration order |
-| Demonstration | Test function | `#[test]` function | Test case |
-| Chapter | Test class | Module in the `tests` module | Test case with sections, or a test suite |
+| Term | Python | Rust | C/C++ | JavaScript/TypeScript |
+| --- | --- | --- | --- | --- |
+| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file | The directory with a build file, such as `CMakeLists.txt` | The directory with a `package.json` file |
+| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module | Header with its implementation files, or a source file without a header | `.ts` or `.js` file, or a file with a related extension |
+| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file | Module that is not a test file | Module that is not a test file |
+| Test module | Test file | Inline `#[cfg(test)] mod tests` | Test file | Test file |
+| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules | Directory that contains modules | Directory that contains modules |
+| Top-level package | The package that the `package` setting selects | The crate | The package that the `package` setting selects | The package that the `package` setting selects |
+| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` | Header `x.h` next to the directory `x/`, or a virtual module without a file | `index` file, or a virtual module without a file |
+| Module path | `demo.tokens` | `demo::tokens` | `demo::tokens` | `demo/tokens` |
+| Module docs | Module docstring | `//!` comments | First comment block in the header | First `/** */` comment in the file |
+| Item docs | Docstring | `///` comments | Comment block above the declaration | `/** */` comment above the declaration |
+| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level | Function, class, struct, enum, variable or other declaration at namespace level | Function, class, interface, type, enum, namespace or variable at the top level |
+| Re-exported item | Item that an import binds | Item that a `pub use` item binds | None, because `presmod` does not read `using` declarations as re-exports | Item that an `export ... from` statement or an export of an import names |
+| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order | The declarations in the header at namespace level that have external linkage, in declaration order | The exports, in the order of the file |
+| Demonstration | Test function | `#[test]` function | Test case | `test` or `it` call |
+| Chapter | Test class | Module in the `tests` module | Test case with sections, or a test suite | `describe` call |
 
 #### Python
 
@@ -1013,6 +1290,34 @@ The C/C++ profile has these limits:
 - `presmod` does not read the include paths of the build system. A quoted name without `/`, such as `"parser.h"`, is always relative to the directory of the file that contains it.
 - `PMI003`, `PMC002` and `PMS002` have no C/C++ profile. A coverage report for C/C++ is not supported.
 
+#### JavaScript/TypeScript
+
+A module is a file with the extension `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or `.cjs`. The module path follows from the file path, as in `src/syntax/lexer.ts` for the module `demo/syntax/lexer` in the project `demo`. A `.` in a file or directory name becomes `_`. When two files have the same module path, such as `lexer.ts` and `lexer.js`, the second one gets the extension as a suffix, as in `demo/lexer_js`.
+
+The `index` file of a directory is its package module. A directory without an `index` file gets a virtual module, so that each module has a parent. The modules are the files in `src/` if it contains a source file, and the files in the project root otherwise.
+
+A project is a JavaScript/TypeScript project when the project root contains a `package.json` file or a `presmod.toml` file with a `[typescript]` table. A directory with only a `package.json` file does not select the language when a directory above it has a project in another language. The project name is the `name` in `package.json` without its scope, or else the name of the project root directory. The directories `node_modules`, `dist`, `build`, `out` and `coverage`, the declaration files and the files named `*.config.*` are not modules.
+
+A test file has the suffix `.test` or `.spec`, as in `lexer.test.ts`, or is in a `__tests__` directory or below the test root. The test root is the `test-root` setting, or else the directory `test` or `tests`. The test file of a module is next to the module, in `__tests__`, or at the same relative path below the test root.
+
+The module docs are the first `/** */` comment of the file, when it is not the documentation of a declaration. The item docs are the `/** */` comment directly above a declaration. The public interface contains the exports. The overloads of a function are one entry.
+
+A `test` or `it` call is a demonstration, and a `describe` call is a chapter. The title of a test is the comment above the call, or else the string in the call.
+
+A project import is an `import` statement, an `export ... from` statement or an `import()` call with a relative path. For the storyline, an `import type` statement counts as an import for type checking.
+
+1. Each test file is the test file of a source module. [`PMT003`](#pmt003)
+2. No statement re-exports with `export *`. [`PMI004`](#pmi004)
+3. A chapter does not contain another chapter. [`PMT005`](#pmt005)
+
+The JavaScript/TypeScript profile has these limits:
+
+- `presmod` does not read CommonJS exports, such as `module.exports`.
+- `presmod` does not read `tsconfig.json`, so an import with a path alias or with a package name of the same repository is not a project import.
+- Components in other file formats, such as `.vue` and `.svelte` files, are not modules.
+- `presmod` does not type check or analyze scopes. A demonstration uses an item when the test contains the item name as an identifier.
+- `PMS002` has no JavaScript/TypeScript profile, because the compiler or the runtime already rejects an import of a name that a module does not export.
+
 ### Rule index
 
 A rule code has the prefix `PM`, a letter for the section and a number. The sections are `D` for docs, `I` for interfaces, `T` for tests, `C` for coverage and `S` for structure.
@@ -1021,30 +1326,30 @@ A rule code has the prefix `PM`, a letter for the section and a number. The sect
 
 | Code | Name | Rule violation | Languages | Default level |
 | --- | --- | --- | --- | --- |
-| <a id="pmd001"></a>`PMD001` | `missing-module-docs` | A source module has no module docs. | Python, Rust, C/C++ | error |
-| <a id="pmd002"></a>`PMD002` | `missing-item-docs` | A defined item in the public interface has no item docs. | Python, Rust, C/C++ | warning |
-| <a id="pmd003"></a>`PMD003` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust, C/C++ | warning |
-| <a id="pmd004"></a>`PMD004` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust, C/C++ | warning |
-| <a id="pmd005"></a>`PMD005` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust, C/C++ | warning |
-| <a id="pmd006"></a>`PMD006` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust, C/C++ | warning |
-| <a id="pmd007"></a>`PMD007` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust, C/C++ | warning |
+| <a id="pmd001"></a>`PMD001` | `missing-module-docs` | A source module has no module docs. | Python, Rust, C/C++, JavaScript/TypeScript | error |
+| <a id="pmd002"></a>`PMD002` | `missing-item-docs` | A defined item in the public interface has no item docs. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmd003"></a>`PMD003` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmd004"></a>`PMD004` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmd005"></a>`PMD005` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmd006"></a>`PMD006` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmd007"></a>`PMD007` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
 | <a id="pmd008"></a>`PMD008` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | Python | error |
 | <a id="pmi001"></a>`PMI001` | `missing-all` | A source module has no `__all__`. | Python | error |
 | <a id="pmi002"></a>`PMI002` | `non-literal-all` | A source module assigns a value to `__all__` that is not a list or tuple with only string literals. | Python | error |
-| <a id="pmi003"></a>`PMI003` | `unresolved-interface-item` | The public interface contains an item that the module does not define or import. | Python, Rust | error |
-| <a id="pmi004"></a>`PMI004` | `glob-reexport` | A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. | Rust | error |
-| <a id="pmt001"></a>`PMT001` | `missing-test-module` | A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. | Python, Rust, C/C++ | error |
+| <a id="pmi003"></a>`PMI003` | `unresolved-interface-item` | The public interface contains an item that the module does not define or import. | Python, Rust, JavaScript/TypeScript | error |
+| <a id="pmi004"></a>`PMI004` | `glob-reexport` | A file re-exports the items of a module with a glob, as in `pub use path::*` in Rust or `export * from "./path"` in TypeScript. | Rust, JavaScript/TypeScript | error |
+| <a id="pmt001"></a>`PMT001` | `missing-test-module` | A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. | Python, Rust, C/C++, JavaScript/TypeScript | error |
 | <a id="pmt002"></a>`PMT002` | `misplaced-test-module` | A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. | Rust | error |
-| <a id="pmt003"></a>`PMT003` | `orphan-test-file` | A test file has no source module. | Python, C/C++ | error |
+| <a id="pmt003"></a>`PMT003` | `orphan-test-file` | A test file has no source module. | Python, C/C++, JavaScript/TypeScript | error |
 | <a id="pmt004"></a>`PMT004` | `shared-test-file` | Two source modules map to the same test file name. | Python | error |
-| <a id="pmt005"></a>`PMT005` | `nested-chapter` | A chapter contains another chapter. | Python, Rust | error |
+| <a id="pmt005"></a>`PMT005` | `nested-chapter` | A chapter contains another chapter. | Python, Rust, JavaScript/TypeScript | error |
 | <a id="pmt006"></a>`PMT006` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | Python | warning |
 | <a id="pmt007"></a>`PMT007` | `glob-test-import` | A test module imports items with a glob, as in `use super::*` in Rust, or a C/C++ test file has a `using namespace` directive. | Rust, C/C++ | warning |
-| <a id="pmc001"></a>`PMC001` | `undemonstrated-item` | A defined item in the public interface has no demonstration that refers to it. | Python, Rust, C/C++ | warning |
-| <a id="pmc002"></a>`PMC002` | `uncovered-item` | No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. | Python, Rust | warning |
-| <a id="pms001"></a>`PMS001` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust, C/C++ | error |
+| <a id="pmc001"></a>`PMC001` | `undemonstrated-item` | A defined item in the public interface has no demonstration that refers to it. | Python, Rust, C/C++, JavaScript/TypeScript | warning |
+| <a id="pmc002"></a>`PMC002` | `uncovered-item` | No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. | Python, Rust, JavaScript/TypeScript | warning |
+| <a id="pms001"></a>`PMS001` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust, C/C++, JavaScript/TypeScript | error |
 | <a id="pms002"></a>`PMS002` | `hidden-item-import` | A project import takes an item that is not part of the public interface of the module that it imports from. | Python, Rust | error |
-| <a id="pms003"></a>`PMS003` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust, C/C++ | error |
+| <a id="pms003"></a>`PMS003` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust, C/C++, JavaScript/TypeScript | error |
 | <a id="pms004"></a>`PMS004` | `inline-module` | A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. | Rust | error |
 | <a id="pms005"></a>`PMS005` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
 | <a id="pms006"></a>`PMS006` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |
