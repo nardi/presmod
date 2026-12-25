@@ -297,3 +297,338 @@ pub fn discover_typescript_layout(
         test_files,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the module tree that `discover_typescript_layout` finds.
+
+    use super::{TEST_DIRECTORY_NAME, discover_typescript_layout, normalize_package_name};
+    use crate::language::Language;
+    use crate::layout::{LayoutError, ProjectFile, ProjectLayout, TestLayout};
+    use crate::settings::{Settings, parse_language_settings};
+    use std::path::PathBuf;
+
+    /// Creates the project files for the paths.
+    fn create_files(paths: &[&str]) -> Vec<ProjectFile> {
+        paths
+            .iter()
+            .map(|path| ProjectFile {
+                path: (*path).to_owned(),
+                size: 0,
+                modified: 0,
+            })
+            .collect()
+    }
+
+    /// Returns the settings of a project with the settings file text `text`.
+    fn create_settings(text: &str) -> Settings {
+        parse_language_settings(Language::TypeScript, PathBuf::from("."), text).unwrap()
+    }
+
+    /// Returns the layout of the project with the paths `paths` and the package `demo`.
+    fn discover(paths: &[&str]) -> ProjectLayout {
+        discover_typescript_layout(
+            &create_settings("[typescript]\npackage = \"demo\"\n"),
+            create_files(paths),
+        )
+        .unwrap()
+    }
+
+    /// Returns the module paths in the layout, sorted.
+    fn list_module_paths(layout: &ProjectLayout) -> Vec<&str> {
+        let mut paths: Vec<&str> = layout
+            .source_modules
+            .iter()
+            .map(|module| module.module_path.as_str())
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    /// The `__tests__` directory name is the directory for tests next to the modules.
+    #[test]
+    fn the_dunder_tests_directory_name_is_tests() {
+        assert_eq!(TEST_DIRECTORY_NAME, "__tests__");
+    }
+
+    /// A package name drops the npm scope and replaces `.` with `_`, as `normalize_package_name` does.
+    #[test]
+    fn package_names_drop_the_scope_and_the_dots() {
+        assert_eq!(normalize_package_name("@acme/tool.core"), "tool_core");
+        assert_eq!(normalize_package_name("web-ui"), "web-ui");
+    }
+
+    /// The package setting names the package, and the project is `project` without a name.
+    #[test]
+    fn the_package_setting_names_the_package() {
+        let layout = discover_typescript_layout(
+            &create_settings("[typescript]\npackage = \"@acme/tool.core\"\n"),
+            create_files(&["src/a.ts"]),
+        )
+        .unwrap();
+        assert_eq!(layout.package, "tool_core");
+        let layout = discover_typescript_layout(
+            &create_settings("[typescript]\n"),
+            create_files(&["src/a.ts"]),
+        )
+        .unwrap();
+        assert_eq!(layout.package, "project");
+    }
+
+    /// The source files are in `src` when the directory has a source file, and in the root otherwise.
+    #[test]
+    fn the_source_directory_is_src_when_it_has_a_source_file() {
+        let layout = discover(&["src/a.ts", "b.ts"]);
+        assert_eq!(layout.package_root, "src");
+        assert_eq!(list_module_paths(&layout), ["demo", "demo.a"]);
+        let layout = discover(&["lib/a.ts"]);
+        assert_eq!(layout.package_root, "");
+        assert_eq!(
+            list_module_paths(&layout),
+            ["demo", "demo.lib", "demo.lib.a"]
+        );
+    }
+
+    /// Build output, declaration files and configuration files are not modules.
+    #[test]
+    fn excluded_files_are_not_modules() {
+        let layout = discover(&[
+            "dist/a.js",
+            "node_modules/x/index.js",
+            "types.d.ts",
+            "vite.config.ts",
+            "a.ts",
+        ]);
+        assert_eq!(list_module_paths(&layout), ["demo", "demo.a"]);
+    }
+
+    /// An `index` file is the package module of its directory, and the root `index` is the package.
+    #[test]
+    fn an_index_file_is_the_package_module() {
+        let layout = discover(&["src/index.ts", "src/util/index.js", "src/util/helper.ts"]);
+        let is_package = |path: &str| {
+            layout
+                .source_modules
+                .iter()
+                .find(|module| module.module_path == path)
+                .unwrap()
+                .is_package
+        };
+        assert!(is_package("demo"));
+        assert!(is_package("demo.util"));
+        assert!(!is_package("demo.util.helper"));
+    }
+
+    /// A file keeps its module path when an `index` file of the same name is in a directory.
+    #[test]
+    fn a_file_keeps_its_path_before_an_index_of_the_same_name() {
+        let layout = discover(&["src/parser.ts", "src/parser/index.ts"]);
+        let file_of = |path: &str| {
+            layout
+                .source_modules
+                .iter()
+                .find(|module| module.module_path == path)
+                .map(|module| module.file.path.clone())
+        };
+        assert_eq!(file_of("demo.parser").as_deref(), Some("src/parser.ts"));
+        assert_eq!(
+            file_of("demo.parser.index_ts").as_deref(),
+            Some("src/parser/index.ts")
+        );
+    }
+
+    /// Files with the same stem take the module path in the order of their extensions.
+    #[test]
+    fn files_with_the_same_stem_take_the_extension_order() {
+        let layout = discover(&["src/a.js", "src/a.ts"]);
+        assert_eq!(list_module_paths(&layout), ["demo", "demo.a", "demo.a_js"]);
+        let module = layout
+            .source_modules
+            .iter()
+            .find(|module| module.module_path == "demo.a")
+            .unwrap();
+        assert_eq!(module.file.path, "src/a.ts");
+    }
+
+    /// A dot in a file name becomes an underscore in the module path.
+    #[test]
+    fn a_dotted_file_name_becomes_an_underscored_module_name() {
+        let layout = discover(&["src/a.utils.ts"]);
+        assert_eq!(list_module_paths(&layout), ["demo", "demo.a_utils"]);
+    }
+
+    /// A directory without an `index` file is a virtual module with a trailing `/` in its path.
+    #[test]
+    fn a_directory_without_an_index_is_a_virtual_module() {
+        let layout = discover(&["src/util/helper.ts"]);
+        let util = layout
+            .source_modules
+            .iter()
+            .find(|module| module.module_path == "demo.util")
+            .unwrap();
+        assert_eq!(util.file.path, "demo/util/");
+        assert!(util.is_package);
+        assert!(util.test_file_name.is_empty());
+        assert_eq!(util.package_directory, "util");
+        assert!(
+            layout
+                .source_modules
+                .iter()
+                .any(|module| module.module_path == "demo" && module.file.path == "demo/")
+        );
+    }
+
+    /// A `.test` file next to its module is the test file of the module.
+    #[test]
+    fn a_test_file_next_to_a_module_is_its_sibling_test() {
+        let layout = discover(&["src/a.ts", "src/a.test.ts"]);
+        assert!(matches!(layout.test_layout, TestLayout::Sibling));
+        let paths: Vec<&str> = layout
+            .test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["src/a.test.ts"]);
+        let module = layout
+            .source_modules
+            .iter()
+            .find(|module| module.module_path == "demo.a")
+            .unwrap();
+        assert_eq!(module.test_file_name, "a.test.ts");
+    }
+
+    /// A `.spec` file is a test file, and it names the test file of its module.
+    #[test]
+    fn a_spec_file_is_a_test_file() {
+        let layout = discover(&["src/a.ts", "src/a.spec.ts"]);
+        assert_eq!(layout.test_files.len(), 1);
+        let module = layout
+            .source_modules
+            .iter()
+            .find(|module| module.module_path == "demo.a")
+            .unwrap();
+        assert_eq!(module.test_file_name, "a.spec.ts");
+    }
+
+    /// A test file in a `__tests__` directory has its path relative to the module directory.
+    #[test]
+    fn a_test_in_a_dunder_tests_directory_is_named_relative_to_its_module() {
+        let layout = discover(&[
+            "src/a.ts",
+            "src/__tests__/a.ts",
+            "src/__tests__/b.test.ts",
+            "src/b.ts",
+        ]);
+        let file_names: Vec<&str> = layout
+            .test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(
+            file_names,
+            ["src/__tests__/a.ts", "src/__tests__/b.test.ts"]
+        );
+        let name_of = |path: &str| {
+            layout
+                .source_modules
+                .iter()
+                .find(|module| module.module_path == path)
+                .unwrap()
+                .test_file_name
+                .clone()
+        };
+        assert_eq!(name_of("demo.a"), "__tests__/a.ts");
+        assert_eq!(name_of("demo.b"), "__tests__/b.test.ts");
+    }
+
+    /// A file in a `__tests__` directory without a module of the same name is not a test file.
+    #[test]
+    fn a_helper_in_a_dunder_tests_directory_is_not_a_test_file() {
+        let layout = discover(&["src/a.ts", "src/__tests__/helper.ts"]);
+        assert!(layout.test_files.is_empty());
+    }
+
+    /// A test file that has a `.test` suffix is a test file without a module of the same name.
+    #[test]
+    fn a_test_file_without_a_module_is_still_a_test_file() {
+        let layout = discover(&["src/a.ts", "src/orphan.test.ts"]);
+        let paths: Vec<&str> = layout
+            .test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["src/orphan.test.ts"]);
+    }
+
+    /// A `test` directory mirrors the source tree, and a test file has its name relative to the mirror.
+    #[test]
+    fn a_test_root_mirrors_the_source_tree() {
+        let layout = discover(&["lib/a.ts", "tests/lib/a.test.ts"]);
+        assert!(matches!(
+            &layout.test_layout,
+            TestLayout::Mirrored { test_root } if test_root == "tests"
+        ));
+        let module = layout
+            .source_modules
+            .iter()
+            .find(|module| module.module_path == "demo.lib.a")
+            .unwrap();
+        assert_eq!(module.test_file_name, "a.test.ts");
+    }
+
+    /// The test root setting replaces the conventional test root directories.
+    #[test]
+    fn the_test_root_setting_selects_the_test_root() {
+        let layout = discover_typescript_layout(
+            &create_settings("[typescript]\npackage = \"demo\"\ntest-root = \"/spec/\"\n"),
+            create_files(&["lib/a.ts", "spec/a.test.ts"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            &layout.test_layout,
+            TestLayout::Mirrored { test_root } if test_root == "spec"
+        ));
+        assert_eq!(layout.test_files.len(), 1);
+    }
+
+    /// A test file outside the package root is a test file when it is in the test root.
+    #[test]
+    fn a_test_file_outside_the_package_root_is_in_the_test_root() {
+        let layout = discover(&["src/a.ts", "tests/a.ts"]);
+        let paths: Vec<&str> = layout
+            .test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(layout.package_root, "src");
+        assert_eq!(paths, ["tests/a.ts"]);
+    }
+
+    /// A file in the test root with the name of a module is a test file without a suffix.
+    #[test]
+    fn a_file_in_the_test_root_with_a_module_name_is_a_test_file() {
+        let layout = discover(&["lib/a.ts", "test/a.ts"]);
+        let paths: Vec<&str> = layout
+            .test_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["test/a.ts"]);
+    }
+
+    /// A project without a source file in the language is an error.
+    #[test]
+    fn a_project_without_a_source_file_is_an_error() {
+        let settings = create_settings("[typescript]\npackage = \"demo\"\n");
+        assert!(matches!(
+            discover_typescript_layout(&settings, Vec::new()),
+            Err(LayoutError::NoSourceFiles {
+                language: Language::TypeScript
+            })
+        ));
+        assert!(matches!(
+            discover_typescript_layout(&settings, create_files(&["src/a.test.ts"])),
+            Err(LayoutError::NoSourceFiles { .. })
+        ));
+    }
+}

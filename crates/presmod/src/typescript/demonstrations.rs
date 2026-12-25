@@ -297,3 +297,325 @@ pub fn create_typescript_demonstrations_section<'a>(
         setup_identifiers: reader.setup_identifiers,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the chapters and demonstrations of JavaScript and TypeScript test files.
+
+    use super::{collect_demonstration_anchors, create_typescript_demonstrations_section};
+    use crate::js_syntax::parse_js;
+    use crate::poster_model::{DemonstrationsSection, Numbering, PosterTestFile};
+    use crate::project::Project;
+    use crate::project_testing::{load_memory_project, render_markdown_poster};
+    use crate::rules::Rule;
+    use crate::violations::ViolationSink;
+
+    /// The project file that selects TypeScript with the package `demo`.
+    const PROJECT: (&str, &str) = ("presmod.toml", "[typescript]\npackage = \"demo\"\n");
+
+    /// The source module that the test files check.
+    const MODULE: (&str, &str) = (
+        "src/a.ts",
+        "/** Shapes. */\n\n/** Draws. */\nexport function draw() {}\n",
+    );
+
+    /// Returns the project with the test file `src/a.test.ts` that has the content `tests`.
+    fn load_project_with_tests(tests: &str) -> Project {
+        load_memory_project(&[PROJECT, MODULE, ("src/a.test.ts", tests)])
+    }
+
+    /// Returns the markdown poster of `demo.a` and its rules for the test file `tests`.
+    fn render_tests(tests: &str) -> (String, Vec<Rule>) {
+        let (markdown, violations) =
+            render_markdown_poster(&[PROJECT, MODULE, ("src/a.test.ts", tests)], "demo.a");
+        (
+            markdown,
+            violations.into_iter().map(|(rule, _)| rule).collect(),
+        )
+    }
+
+    /// Returns the demonstrations section of the test file `path` and its rules.
+    fn create_section<'a>(
+        project: &'a Project,
+        path: &str,
+    ) -> (DemonstrationsSection<'a>, Vec<Rule>) {
+        let index = project.index.layout.find_test_file_path(path).unwrap();
+        let source = project.test_source(index).unwrap();
+        let levels = project.settings.lint.levels_for(path).unwrap();
+        let mut sink = ViolationSink::new(levels, levels);
+        let section =
+            create_typescript_demonstrations_section(PosterTestFile { index, source }, &mut sink);
+        let rules = sink
+            .violations
+            .iter()
+            .map(|violation| violation.rule)
+            .collect();
+        (section, rules)
+    }
+
+    /// Returns the setup identifiers of a demonstrations section, or none for a section without tests.
+    fn list_setup_identifiers(section: &DemonstrationsSection<'_>) -> Vec<String> {
+        let mut identifiers = Vec::new();
+        if let DemonstrationsSection::TestFile {
+            setup_identifiers, ..
+        } = section
+        {
+            identifiers = setup_identifiers.clone();
+        }
+        identifiers
+    }
+
+    /// A `describe` call is a chapter, and a `test` call in it is a demonstration with its comment as title.
+    #[test]
+    fn a_describe_call_is_a_chapter_with_its_tests() {
+        let (markdown, rules) = render_tests(
+            r#"/** Tests for `draw`. */
+
+import { draw } from "./a";
+
+/** Draws shapes. */
+describe("drawing", () => {
+    /** Draws a circle. */
+    test("circle", () => {
+        draw();
+    });
+
+    const extra = 1;
+});
+"#,
+        );
+        assert!(markdown.contains("{#drawing}"), "{markdown}");
+        assert!(
+            markdown.contains("Draws a circle {#drawing.circle}"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("const extra = 1;"), "{markdown}");
+        assert!(!markdown.contains("import { draw }"), "{markdown}");
+        assert!(rules.is_empty(), "{rules:?}");
+    }
+
+    /// A test outside a `describe` call is in a chapter without a heading.
+    #[test]
+    fn a_test_outside_a_chapter_has_no_heading() {
+        let tests = r#"/** Tests. */
+
+/** Draws a square. */
+test("square", () => {
+    draw();
+});
+"#;
+        let (markdown, rules) = render_tests(tests);
+        assert!(markdown.contains("Draws a square {#square}"), "{markdown}");
+        assert!(rules.is_empty(), "{rules:?}");
+        let project = load_project_with_tests(tests);
+        let (section, _) = create_section(&project, "src/a.test.ts");
+        assert!(matches!(
+            section,
+            DemonstrationsSection::TestFile {
+                numbering: Numbering::SingleChapter,
+                ..
+            }
+        ));
+    }
+
+    /// A test without a comment takes its title from the string in the call.
+    #[test]
+    fn a_test_without_a_comment_takes_the_string_as_title() {
+        let (markdown, rules) = render_tests(
+            r#"/** Tests. */
+
+test("the circle", () => {
+    draw();
+});
+"#,
+        );
+        assert!(markdown.contains("the circle {#the-circle}"), "{markdown}");
+        assert!(!rules.contains(&Rule::MissingTestDocs), "{rules:?}");
+    }
+
+    /// A test with no comment and no string title reports `PMD004` and has a generated title.
+    #[test]
+    fn a_test_without_a_title_reports_missing_test_docs() {
+        let (_, rules) = render_tests(
+            r#"/** Tests. */
+
+test(() => {
+    draw();
+});
+"#,
+        );
+        assert!(rules.contains(&Rule::MissingTestDocs), "{rules:?}");
+    }
+
+    /// A comment with two sentences in the first paragraph reports `PMD006` and has a generated title.
+    #[test]
+    fn a_title_with_two_sentences_reports_generated_title() {
+        let (_, rules) = render_tests(
+            r#"/** Tests. */
+
+/** Draws a circle. It is round. */
+test("circle", () => {
+    draw();
+});
+"#,
+        );
+        assert!(rules.contains(&Rule::GeneratedTitle), "{rules:?}");
+    }
+
+    /// A test with no braces around its body has the line of the call as its code.
+    #[test]
+    fn a_test_without_a_block_body_shows_its_call() {
+        let (markdown, _) = render_tests(
+            r#"/** Tests. */
+
+/** Draws a line. */
+test("line", () => draw());
+"#,
+        );
+        assert!(markdown.contains("draw()"), "{markdown}");
+    }
+
+    /// A `describe` call in a `describe` call reports `PMD003`, and its tests belong to the outer chapter.
+    #[test]
+    fn a_nested_chapter_reports_nested_chapter() {
+        let tests = r#"/** Tests. */
+
+describe("outer", () => {
+    test("one", () => {
+        draw();
+    });
+
+    describe("inner", () => {
+        test("two", () => {
+            draw();
+        });
+    });
+});
+"#;
+        let (_, rules) = render_tests(tests);
+        assert!(rules.contains(&Rule::NestedChapter), "{rules:?}");
+        let file = parse_js("src/a.test.ts", tests);
+        assert_eq!(
+            collect_demonstration_anchors(&file),
+            ["outer", "outer.one", "outer.two"]
+        );
+    }
+
+    /// The anchors of a test file are the tests and the chapters, with the chapter before its tests.
+    #[test]
+    fn the_anchors_of_a_test_file_list_chapters_and_tests() {
+        let file = parse_js(
+            "src/a.test.ts",
+            "test(\"solo\", () => {});\ndescribe(\"group\", () => {\n    test(\"a circle\", () => {});\n});\n",
+        );
+        assert_eq!(
+            collect_demonstration_anchors(&file),
+            ["solo", "group", "group.a-circle"]
+        );
+    }
+
+    /// The code between the tests is in the section, and the imports at the start are not.
+    #[test]
+    fn the_code_between_tests_is_in_the_section() {
+        let (markdown, rules) = render_tests(
+            r#"/** Tests. */
+
+import { draw } from "./a";
+
+const shared = draw;
+
+/** Draws. */
+test("draws", () => {
+    shared();
+});
+"#,
+        );
+        assert!(markdown.contains("const shared = draw;"), "{markdown}");
+        assert!(!markdown.contains("import { draw }"), "{markdown}");
+        assert!(rules.is_empty(), "{rules:?}");
+    }
+
+    /// A test file without a module comment reports `PMT005`.
+    #[test]
+    fn a_test_file_without_a_module_comment_reports_missing_module_docs() {
+        let project = load_project_with_tests("test(\"draws\", () => {});\n");
+        let (_, rules) = create_section(&project, "src/a.test.ts");
+        assert!(rules.contains(&Rule::MissingTestModuleDocs), "{rules:?}");
+    }
+
+    /// A test file without a test call has no demonstrations section.
+    #[test]
+    fn a_test_file_without_tests_has_no_section() {
+        let project = load_project_with_tests("/** Tests. */\n\nconst value = 1;\n");
+        let (section, rules) = create_section(&project, "src/a.test.ts");
+        assert!(matches!(section, DemonstrationsSection::NoTests));
+        assert!(list_setup_identifiers(&section).is_empty());
+        assert!(rules.is_empty(), "{rules:?}");
+    }
+
+    /// Two chapters in a test file give the chapters a numbering.
+    #[test]
+    fn two_chapters_have_multiple_chapter_numbering() {
+        let project = load_project_with_tests(
+            "/** Tests. */\n\ndescribe(\"one\", () => {\n    test(\"a\", () => {});\n});\n\ndescribe(\"two\", () => {\n    test(\"b\", () => {});\n});\n",
+        );
+        let (section, _) = create_section(&project, "src/a.test.ts");
+        assert!(matches!(
+            section,
+            DemonstrationsSection::TestFile {
+                numbering: Numbering::MultipleChapters,
+                ..
+            }
+        ));
+    }
+
+    /// Identifiers in code outside the tests are the setup identifiers of the section.
+    #[test]
+    fn identifiers_outside_the_tests_are_setup_identifiers() {
+        let project = load_project_with_tests(
+            "/** Tests. */\n\nconst setup = makeFixture();\n\ntest(\"draws\", () => {\n    draw();\n});\n",
+        );
+        let (section, _) = create_section(&project, "src/a.test.ts");
+        assert!(list_setup_identifiers(&section).contains(&"makeFixture".to_owned()));
+    }
+
+    /// A test file whose code starts at the top of the file has its code from the first line.
+    #[test]
+    fn a_test_file_without_a_preamble_starts_its_code_at_the_top() {
+        let project = load_project_with_tests("helper();\n\ntest(\"draws\", () => {});\n");
+        let (section, rules) = create_section(&project, "src/a.test.ts");
+        assert!(matches!(section, DemonstrationsSection::TestFile { .. }));
+        assert!(rules.contains(&Rule::MissingTestModuleDocs), "{rules:?}");
+    }
+
+    /// Two `test` calls outside a `describe` call share one chapter without a heading.
+    #[test]
+    fn consecutive_tests_outside_a_chapter_share_a_chapter() {
+        let project = load_project_with_tests(
+            "/** Tests. */\n\n/** Draws a square. */\ntest(\"square\", () => {\n    draw();\n});\n\n/** Draws a line. */\ntest(\"line\", () => {\n    draw();\n});\n",
+        );
+        let (section, _) = create_section(&project, "src/a.test.ts");
+        assert!(matches!(
+            section,
+            DemonstrationsSection::TestFile {
+                numbering: Numbering::SingleChapter,
+                ..
+            }
+        ));
+        let (markdown, _) = render_tests(
+            "/** Tests. */\n\n/** Draws a square. */\ntest(\"square\", () => {\n    draw();\n});\n\n/** Draws a line. */\ntest(\"line\", () => {\n    draw();\n});\n",
+        );
+        assert!(markdown.contains("Draws a square {#square}"), "{markdown}");
+        assert!(markdown.contains("Draws a line {#line}"), "{markdown}");
+    }
+
+    /// A `describe` call with a callback that has no braces is a chapter without a body.
+    #[test]
+    fn a_chapter_with_an_expression_callback_has_no_body() {
+        let (markdown, rules) = render_tests(
+            "/** Tests. */\n\n/** Checks. */\ndescribe(\"checks\", () => check());\n\n/** Draws. */\ntest(\"draws\", () => {\n    draw();\n});\n",
+        );
+        assert!(markdown.contains("{#checks}"), "{markdown}");
+        assert!(rules.is_empty(), "{rules:?}");
+    }
+}

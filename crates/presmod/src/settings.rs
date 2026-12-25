@@ -795,8 +795,8 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
 
-    /// Each file in `BUILD_FILE_NAMES` can contain the name of a project in a language
-    /// without a project file. `find_build_file_name` reads it from the file.
+    /// `find_build_file_name` reads the name of a project from one of the files in
+    /// `BUILD_FILE_NAMES`, for a language without a project file.
     #[test]
     fn the_project_name_comes_from_a_build_file() {
         let read_file = |name: &str| {

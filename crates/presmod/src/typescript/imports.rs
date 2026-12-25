@@ -145,3 +145,222 @@ pub fn collect_typescript_imports(
     }
     imports
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for the resolution of specifiers and the imports of JavaScript and TypeScript files.
+
+    use super::{collect_typescript_imports, resolve_specifier};
+    use crate::imports::{ImportBinding, ImportLocation};
+    use crate::js_syntax::parse_js;
+    use crate::summaries::SpecifierScope;
+
+    /// The scope of a project with the package `demo` in the directory `src`.
+    const SCOPE: SpecifierScope<'static> = SpecifierScope {
+        package: "demo",
+        package_root: "src",
+    };
+
+    /// Returns the binding, the location and the line of each import in `text`, which is the
+    /// content of `src/a.ts`.
+    fn list_imports(text: &str) -> Vec<(ImportBinding, ImportLocation, u32)> {
+        let file = parse_js("src/a.ts", text);
+        collect_typescript_imports(&file, "src/a.ts", &SCOPE)
+            .into_iter()
+            .map(|import| (import.binding, import.location, import.line))
+            .collect()
+    }
+
+    /// A relative specifier resolves to the dotted module path of the file it names.
+    #[test]
+    fn relative_specifiers_resolve_to_dotted_module_paths() {
+        assert_eq!(
+            resolve_specifier("./b", "src/a.ts", &SCOPE).as_deref(),
+            Some("demo.b")
+        );
+        assert_eq!(
+            resolve_specifier("./util/index.js", "src/a.ts", &SCOPE).as_deref(),
+            Some("demo.util")
+        );
+        assert_eq!(
+            resolve_specifier("../x", "src/sub/a.ts", &SCOPE).as_deref(),
+            Some("demo.x")
+        );
+        assert_eq!(
+            resolve_specifier("./a.utils.js", "src/a.ts", &SCOPE).as_deref(),
+            Some("demo.a_utils")
+        );
+        assert_eq!(
+            resolve_specifier(".", "src/index.ts", &SCOPE).as_deref(),
+            Some("demo")
+        );
+    }
+
+    /// A specifier that is not relative, such as a package name, does not resolve.
+    #[test]
+    fn package_specifiers_do_not_resolve() {
+        assert_eq!(resolve_specifier("react", "src/a.ts", &SCOPE), None);
+        assert_eq!(resolve_specifier("@acme/tool", "src/a.ts", &SCOPE), None);
+    }
+
+    /// A relative specifier that leaves the project root or the package root does not resolve.
+    #[test]
+    fn specifiers_outside_the_package_do_not_resolve() {
+        assert_eq!(resolve_specifier("../x", "a.ts", &SCOPE), None);
+        assert_eq!(resolve_specifier("../../x", "src/a.ts", &SCOPE), None);
+        assert_eq!(resolve_specifier("../lib/x", "src/a.ts", &SCOPE), None);
+    }
+
+    /// A package without a package root resolves the paths from the project root.
+    #[test]
+    fn a_package_at_the_project_root_resolves_from_the_root() {
+        let scope = SpecifierScope {
+            package: "demo",
+            package_root: "",
+        };
+        assert_eq!(
+            resolve_specifier("./lib/b.js", "a.ts", &scope).as_deref(),
+            Some("demo.lib.b")
+        );
+    }
+
+    /// Default, named and namespace imports bind their names, and a side-effect import binds none.
+    #[test]
+    fn default_named_and_namespace_imports_bind_names() {
+        let imports = list_imports(
+            "import def from \"./def\";\nimport { one as uno } from \"./named\";\nimport * as all from \"./all\";\nimport \"./effect\";\n",
+        );
+        assert_eq!(
+            imports,
+            [
+                (
+                    ImportBinding::Name {
+                        module: "demo.def".to_owned(),
+                        name: "default".to_owned(),
+                        bound_name: "def".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    1,
+                ),
+                (
+                    ImportBinding::Name {
+                        module: "demo.named".to_owned(),
+                        name: "one".to_owned(),
+                        bound_name: "uno".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    2,
+                ),
+                (
+                    ImportBinding::Module {
+                        module: "demo.all".to_owned(),
+                        bound_name: "all".to_owned(),
+                        bound_module: "demo.all".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    3,
+                ),
+                (
+                    ImportBinding::Module {
+                        module: "demo.effect".to_owned(),
+                        bound_name: String::new(),
+                        bound_module: "demo.effect".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    4,
+                ),
+            ]
+        );
+    }
+
+    /// A type-only import is in the type checking location, and an `import()` call is in a function.
+    #[test]
+    fn type_only_and_dynamic_imports_have_their_locations() {
+        let imports = list_imports(
+            "import type { Shape } from \"./types\";\nexport function load() {\n    return import(\"./lazy\");\n}\n",
+        );
+        let locations: Vec<ImportLocation> = imports.iter().map(|import| import.1).collect();
+        assert_eq!(
+            locations,
+            [ImportLocation::TypeChecking, ImportLocation::Function]
+        );
+        assert_eq!(
+            imports[1].0,
+            ImportBinding::Module {
+                module: "demo.lazy".to_owned(),
+                bound_name: String::new(),
+                bound_module: "demo.lazy".to_owned(),
+            }
+        );
+    }
+
+    /// A re-export is an import, and a re-export of a local name is not.
+    #[test]
+    fn re_exports_are_imports_and_local_exports_are_not() {
+        let imports = list_imports(
+            "export { local };\nexport { a as b } from \"./re\";\nexport * from \"./star\";\nexport * as ns from \"./space\";\nexport type { U } from \"./types\";\nconst local = 1;\n",
+        );
+        assert_eq!(
+            imports,
+            [
+                (
+                    ImportBinding::Name {
+                        module: "demo.re".to_owned(),
+                        name: "a".to_owned(),
+                        bound_name: "b".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    2,
+                ),
+                (
+                    ImportBinding::Star {
+                        module: "demo.star".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    3,
+                ),
+                (
+                    ImportBinding::Module {
+                        module: "demo.space".to_owned(),
+                        bound_name: "ns".to_owned(),
+                        bound_module: "demo.space".to_owned(),
+                    },
+                    ImportLocation::ModuleLevel,
+                    4,
+                ),
+                (
+                    ImportBinding::Name {
+                        module: "demo.types".to_owned(),
+                        name: "U".to_owned(),
+                        bound_name: "U".to_owned(),
+                    },
+                    ImportLocation::TypeChecking,
+                    5,
+                ),
+            ]
+        );
+    }
+
+    /// A specifier that does not resolve keeps its text as the module of the import.
+    #[test]
+    fn an_unresolved_specifier_keeps_its_text() {
+        let imports =
+            list_imports("import React from \"react\";\nexport { x } from \"../../outside\";\n");
+        assert_eq!(
+            imports[0].0,
+            ImportBinding::Name {
+                module: "react".to_owned(),
+                name: "default".to_owned(),
+                bound_name: "React".to_owned(),
+            }
+        );
+        assert_eq!(
+            imports[1].0,
+            ImportBinding::Name {
+                module: "../../outside".to_owned(),
+                name: "x".to_owned(),
+                bound_name: "x".to_owned(),
+            }
+        );
+    }
+}
