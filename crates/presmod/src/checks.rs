@@ -153,6 +153,7 @@ pub fn check_project<'a>(
             .expect("The caller parses each module before the check.");
         let inputs = PosterInputs {
             index,
+            project_root: &project.settings.project_root,
             module,
             source,
             test_source: test_file.and_then(|test_file| project.test_source(test_file)),

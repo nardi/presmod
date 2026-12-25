@@ -72,6 +72,7 @@ pub(crate) fn create_poster_markdown(
     let mut sink = ViolationSink::new(module_levels, test_levels);
     let inputs = PosterInputs {
         index,
+        project_root: &project.settings.project_root,
         module,
         // `parse_module` parses the source module and the test file before this call.
         source: project

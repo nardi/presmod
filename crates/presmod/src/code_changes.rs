@@ -8,6 +8,7 @@
 //! source modules and not on the poster content.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::Ranged;
@@ -72,6 +73,8 @@ pub struct DemonstrationSources<'a> {
     /// The demonstration changes in the new order, followed by the removed
     /// demonstrations.
     pub demonstrations: &'a [DemonstrationChange],
+    /// The project root, which the source path of a change is relative to.
+    pub project_root: &'a Path,
     /// The coverage report for the new revision and the path of the new test file.
     pub coverage: Option<(&'a CoverageReport, &'a str)>,
 }
@@ -235,7 +238,9 @@ fn relate_demonstrations(
         .collect();
     if let Some((report, test_path)) = sources.coverage {
         for &line in &tally.inserted_line_numbers {
-            for test in report.find_executing_tests(&source.path, line, test_path) {
+            for test in
+                report.find_executing_tests(sources.project_root, &source.path, line, test_path)
+            {
                 let position = shown
                     .iter()
                     .position(|item| item.change.latest().name == test);
@@ -272,6 +277,7 @@ mod tests {
     use crate::sources::SourceFile;
     use std::collections::HashMap;
     use std::collections::HashSet;
+    use std::path::Path;
 
     /// Returns the code changes between two texts for a module that exports `exported`.
     fn find_changes(old: &str, new: &str, exported: &[&str]) -> Vec<CodeChange> {
@@ -291,6 +297,7 @@ mod tests {
             &DemonstrationSources {
                 references: &references,
                 demonstrations: &[],
+                project_root: Path::new(""),
                 coverage: None,
             },
         )
@@ -401,6 +408,7 @@ mod tests {
             &DemonstrationSources {
                 references: &references,
                 demonstrations: &demonstrations,
+                project_root: Path::new(""),
                 coverage: None,
             },
         );

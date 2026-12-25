@@ -439,7 +439,7 @@ pub fn relative_project_path(project_root: &Path, path: &Path) -> Option<String>
 ///
 /// On Windows, a canonical path has the `\\?\` prefix, so a path that is only normalized
 /// does not start with a canonical project root.
-fn canonicalize_existing_part(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_existing_part(path: &Path) -> PathBuf {
     let normalized = normalize_path(path);
     let canonical = normalized.ancestors().find_map(|ancestor| {
         let canonical_ancestor = ancestor.canonicalize().ok()?;
@@ -466,8 +466,8 @@ mod tests {
     //! Shows how paths are split and joined, and how the inline layout maps modules.
     use super::{
         ExternalTestFile, LayoutError, ProjectFile, ProjectLayout, SourceModuleFile,
-        TestFileLookup, TestLayout, join_path, normalize_path, path_to_string,
-        relative_project_path, split_path, strip_directory, walk_project_files,
+        TestFileLookup, TestLayout, canonicalize_existing_part, join_path, normalize_path,
+        path_to_string, relative_project_path, split_path, strip_directory, walk_project_files,
     };
     use crate::language::Language;
     use crate::project_testing::write_project_directory;
@@ -525,6 +525,17 @@ mod tests {
         assert_eq!(
             relative_project_path(directory.path(), &deleted_file).as_deref(),
             Some("src/demo/deleted.py")
+        );
+    }
+
+    /// A canonical path resolves a symbolic link in an existing ancestor and keeps a deleted tail.
+    #[test]
+    fn canonical_paths_resolve_existing_ancestors() {
+        let directory = tempfile::tempdir().unwrap();
+        let canonical_directory = directory.path().canonicalize().unwrap();
+        assert_eq!(
+            canonicalize_existing_part(&directory.path().join("a/../b/deleted.py")),
+            canonical_directory.join("b/deleted.py")
         );
     }
 

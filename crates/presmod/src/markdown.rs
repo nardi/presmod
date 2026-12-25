@@ -1787,6 +1787,7 @@ mod tests {
             .and_then(|test_file| project.test_source(test_file));
         let inputs = PosterInputs {
             index: &project.index,
+            project_root: &project.settings.project_root,
             module,
             source: project.module_source(module).unwrap(),
             test_source,
