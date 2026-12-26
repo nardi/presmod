@@ -32,6 +32,9 @@ pub struct Settings {
     pub test_root: Option<String>,
     /// The cache directory, from `cache-dir` or the default `.presmod_cache`.
     pub cache_dir: PathBuf,
+    /// The names of the attributes that mark a Rust test function, in addition to the
+    /// default names, from `test-attributes`.
+    pub test_attributes: Vec<String>,
     /// The settings for `presmod check`.
     pub lint: LintSettings,
     /// A hash of the project file, which is an input for the cached posters.
@@ -197,6 +200,8 @@ struct PresmodTable {
     test_root: Option<String>,
     /// The cache directory, relative to the project root.
     cache_dir: Option<String>,
+    /// The names of additional attributes that mark a Rust test function.
+    test_attributes: Option<Vec<String>>,
     /// The `[tool.presmod.lint]` table.
     lint: Option<LintTable>,
 }
@@ -384,6 +389,16 @@ pub fn parse_language_settings(
             .map_err(|error: toml::de::Error| invalid(error.message()))?,
         None => PresmodTable::default(),
     };
+    let test_attributes = table.test_attributes.unwrap_or_default();
+    // Only the last segment of an attribute path is compared, so a path never matches.
+    if let Some(name) = test_attributes
+        .iter()
+        .find(|name| syn::parse_str::<syn::Ident>(name).is_err())
+    {
+        return Err(invalid(&format!(
+            "`test-attributes` contains `{name}`, which is not an attribute name. For an attribute with a path, use the last segment, such as `my_test` for `#[my_crate::my_test]`"
+        )));
+    }
     let lint = create_lint_settings(language, table.lint.unwrap_or_default())?;
     let cache_dir = project_root.join(table.cache_dir.as_deref().unwrap_or(".presmod_cache"));
     Ok(Settings {
@@ -394,6 +409,7 @@ pub fn parse_language_settings(
             .test_root
             .map(|root| root.trim_end_matches('/').to_owned()),
         cache_dir,
+        test_attributes,
         lint,
         fingerprint: xxh3_64(text.as_bytes()),
         project_root,
@@ -596,6 +612,21 @@ PMC001 = "off"
         assert_eq!(
             legacy.level(Rule::MissingModuleDocs),
             RuleLevel::Reported(Severity::Warning)
+        );
+    }
+
+    /// `test-attributes` contains names, so a path is an error.
+    #[test]
+    fn test_attributes_are_names_without_a_path() {
+        let read = |value: &str| {
+            let text = format!("[package.metadata.presmod]\ntest-attributes = {value}\n");
+            parse_language_settings(Language::Rust, PathBuf::from("/project"), &text)
+        };
+        assert_eq!(read("[\"my_test\"]").unwrap().test_attributes, ["my_test"]);
+        let error = read("[\"my_crate::my_test\"]").err().unwrap().to_string();
+        assert!(
+            error.contains("`my_crate::my_test`, which is not an attribute name"),
+            "{error}"
         );
     }
 

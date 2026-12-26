@@ -257,18 +257,21 @@ fn read_path_attribute(module: &ItemMod) -> Option<String> {
     }
 }
 
-/// Returns whether an attribute marks a function as a test.
-pub fn is_test_attribute(attribute: &Attribute) -> bool {
-    attribute
-        .path()
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "test")
-}
+/// The names of the attributes that mark a function as a test in each Rust project.
+const TEST_ATTRIBUTES: [&str; 4] = ["test", "rstest", "test_case", "wasm_bindgen_test"];
 
-/// Returns whether a function item is a test function.
-pub fn is_test_function(item: &Item) -> bool {
-    matches!(item, Item::Fn(function) if function.attrs.iter().any(is_test_attribute))
+/// Returns whether one of the attributes marks a function as a test.
+///
+/// The name is the last segment of the attribute path. `additional_names` contains the
+/// names from the `test-attributes` setting.
+pub fn has_test_attribute(attributes: &[Attribute], additional_names: &[String]) -> bool {
+    attributes
+        .iter()
+        .filter_map(|attribute| attribute.path().segments.last())
+        .any(|segment| {
+            TEST_ATTRIBUTES.iter().any(|name| segment.ident == name)
+                || additional_names.iter().any(|name| segment.ident == name)
+        })
 }
 
 /// Returns the source range from `start` to the end of the item.
@@ -336,7 +339,9 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
     let docstring_summary =
         read_rust_module_docstring(source).map(|docstring| create_summary(&docstring));
     match role {
-        FileRole::RustTests { module_path } => summarize_tests(items, module_path),
+        FileRole::RustTests { module_path } => {
+            summarize_tests(items, module_path, &source.test_attributes)
+        }
         FileRole::RustModule { module_path } => {
             summarize_module(source, items, module_path, docstring_summary)
         }
@@ -426,13 +431,15 @@ fn summarize_module(
 
 /// Returns the names of the test functions in an item, which is a test function itself or
 /// a `proptest!` call that contains test functions.
-fn collect_test_names(item: &Item) -> Vec<String> {
+fn collect_test_names(item: &Item, test_attributes: &[String]) -> Vec<String> {
     match item {
-        Item::Fn(function) if is_test_function(item) => vec![function.sig.ident.to_string()],
+        Item::Fn(function) if has_test_attribute(&function.attrs, test_attributes) => {
+            vec![function.sig.ident.to_string()]
+        }
         Item::Macro(item_macro) => read_proptest_block(&item_macro.mac)
             .map_or(Vec::new(), |block| block.functions)
             .iter()
-            .filter(|function| function.attributes.iter().any(is_test_attribute))
+            .filter(|function| has_test_attribute(&function.attributes, test_attributes))
             .map(|function| function.name.to_string())
             .collect(),
         _ => Vec::new(),
@@ -440,9 +447,10 @@ fn collect_test_names(item: &Item) -> Vec<String> {
 }
 
 /// Creates the summary for the tests module of a Rust file.
-fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
+fn summarize_tests(items: &[Item], module_path: &str, test_attributes: &[String]) -> FileSummary {
     let mut tests = Vec::new();
     let mut imports: Vec<ImportSummary> = Vec::new();
+    let collect_names = |item| collect_test_names(item, test_attributes);
     if let Some(module) = find_test_module(items) {
         let body = module
             .content
@@ -460,12 +468,12 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
                 Item::Mod(chapter) => {
                     if let Some((_, chapter_items)) = &chapter.content {
                         tests.push(chapter.ident.to_string());
-                        for name in chapter_items.iter().flat_map(collect_test_names) {
+                        for name in chapter_items.iter().flat_map(collect_names) {
                             tests.push(format!("{}.{name}", chapter.ident));
                         }
                     }
                 }
-                _ => tests.extend(collect_test_names(item)),
+                _ => tests.extend(collect_names(item)),
             }
         }
     }
@@ -591,9 +599,9 @@ mod tests {
 
     use super::{
         RustItem, collect_rust_items, create_rust_interface_section, find_item_range,
-        find_rust_document, find_test_module, is_test_attribute, is_test_configuration,
-        is_test_function, read_attribute_docstring, read_declaration_text, read_item_attributes,
-        read_item_docstring, read_rust_module_docstring, summarize_rust_file,
+        find_rust_document, find_test_module, has_test_attribute, is_test_configuration,
+        read_attribute_docstring, read_declaration_text, read_item_attributes, read_item_docstring,
+        read_rust_module_docstring, summarize_rust_file,
     };
     use crate::language::Language;
     use crate::poster_model::InterfaceSection;
@@ -877,6 +885,32 @@ mod tests {
         assert_eq!(summary.tests, ["counts", "chapter", "chapter.splits"]);
     }
 
+    /// The attributes in common test crates mark a test, and a setting adds other names.
+    ///
+    /// Only the last segment of the attribute path counts.
+    #[test]
+    fn test_attributes_are_compared_by_name() {
+        let is_test = |attribute: &str, additional_names: &[&str]| {
+            let function: syn::ItemFn =
+                syn::parse_str(&format!("/// Counts.\n{attribute}\nfn counts() {{}}")).unwrap();
+            let names: Vec<String> = additional_names.iter().map(|name| (*name).into()).collect();
+            has_test_attribute(&function.attrs, &names)
+        };
+        for attribute in [
+            "#[test]",
+            "#[tokio::test]",
+            "#[wasm_bindgen_test]",
+            "#[wasm_bindgen_test::wasm_bindgen_test(async)]",
+            "#[rstest]",
+            "#[test_case(1, 2)]",
+        ] {
+            assert!(is_test(attribute, &[]), "{attribute}");
+        }
+        assert!(!is_test("#[my_crate::my_test]", &[]));
+        assert!(is_test("#[my_crate::my_test]", &["my_test"]));
+        assert!(!is_test("#[inline]", &["my_test"]));
+    }
+
     /// Only a module `tests` with `#[cfg(test)]` and a body is the test module.
     #[test]
     fn the_test_module_has_the_test_configuration_and_test_functions() {
@@ -895,10 +929,12 @@ mod tests {
                 .any(is_test_configuration)
         );
         let body = &module.content.as_ref().unwrap().1;
-        let test_flags: Vec<bool> = body.iter().map(is_test_function).collect();
+        let test_flags: Vec<bool> = body
+            .iter()
+            .map(|item| has_test_attribute(read_item_attributes(item), &[]))
+            .collect();
         assert_eq!(test_flags, [true, false]);
-        assert!(read_item_attributes(&body[0]).iter().all(is_test_attribute));
-        assert!(!module.attrs.iter().any(is_test_attribute));
+        assert!(!has_test_attribute(&module.attrs, &[]));
         let without_attribute = SourceFile::parse(
             Language::Rust,
             "src/words.rs".to_owned(),

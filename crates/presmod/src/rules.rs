@@ -251,8 +251,9 @@ define_rules! {
             },
             Rust: {
                 details: "A `#[test]` function is a demonstration, and a module in the `tests` module is \
-                          a chapter. The docs of a test are its `///` comments. The docs of a chapter are \
-                          its `///` comments or the `//!` comments in its body.",
+                          a chapter. A function with another test attribute, such as `#[rstest]`, is \
+                          a demonstration as well. The docs of a test are its `///` comments. The docs \
+                          of a chapter are its `///` comments or the `//!` comments in its body.",
                 fix: "Add `///` comments that start with one sentence that says what the test shows, \
                       such as `/// Empty input returns no tokens.`.",
             },
@@ -870,7 +871,8 @@ defines each helper and fixture above the tests that use it.
 items bind, in the order of their declarations. The `#[cfg(test)]` module `tests` is not in it.
 - The test module is the inline `#[cfg(test)] mod tests` at the end of the file. A \
 `#[test]` function is a demonstration, and a module in `tests` is a chapter. The file of a \
-`#[cfg(test)] mod tests;` declaration is not a source module and has no poster.
+`#[cfg(test)] mod tests;` declaration is not a source module and has no poster. The \
+`test-attributes` setting adds the names of other test attributes.
 - Each module is in its own file. An `impl` block is in the module of its type, or for a \
 trait `impl`, in the package of the trait or of the type.
 - The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in \
