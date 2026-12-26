@@ -226,26 +226,29 @@ fn has_settings_table(language: Language, text: &str) -> bool {
     }
 }
 
-/// Returns the languages of the project in `directory`, in the order of `Language::ALL`.
-/// The list is empty if the directory has no project file.
+/// Returns the languages of a project that has the project files `project_files`, given
+/// as pairs of a language and the text of its project file, in the order of
+/// `Language::ALL`. The list is empty if there is no project file.
 ///
-/// When the directory has more than one project file, the languages whose project file
-/// has a `presmod` settings table are the result. This lets a Rust project that a build
-/// tool packages for Python have a `pyproject.toml` without settings. When no project
-/// file has the table, the languages are ambiguous.
-pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError> {
-    let present: Vec<Language> = Language::ALL
-        .into_iter()
-        .filter(|language| directory.join(language.project_file_name()).is_file())
-        .collect();
-    if present.len() < 2 {
-        return Ok(present);
+/// When there is more than one project file, the languages whose project file has a
+/// `presmod` settings table are the result. This lets a Rust project that a build tool
+/// packages for Python have a `pyproject.toml` without settings. When no project file has
+/// the table, the languages are ambiguous.
+pub fn choose_languages(
+    project_files: &[(Language, &str)],
+) -> Result<Vec<Language>, LanguageError> {
+    if project_files.len() < 2 {
+        return Ok(project_files
+            .iter()
+            .map(|(language, _)| *language)
+            .collect());
     }
-    let with_table: Vec<Language> = present
+    let with_table: Vec<Language> = Language::ALL
         .into_iter()
         .filter(|language| {
-            std::fs::read_to_string(directory.join(language.project_file_name()))
-                .is_ok_and(|text| has_settings_table(*language, &text))
+            project_files.iter().any(|(candidate, text)| {
+                candidate == language && has_settings_table(*language, text)
+            })
         })
         .collect();
     if with_table.is_empty() {
@@ -253,6 +256,24 @@ pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError
     } else {
         Ok(with_table)
     }
+}
+
+/// Returns the languages of the project in `directory`, as `choose_languages` describes.
+/// The list is empty if the directory has no project file.
+pub fn detect_languages(directory: &Path) -> Result<Vec<Language>, LanguageError> {
+    let texts: Vec<(Language, String)> = Language::ALL
+        .into_iter()
+        .filter_map(|language| {
+            let path = directory.join(language.project_file_name());
+            path.is_file()
+                .then(|| (language, std::fs::read_to_string(path).unwrap_or_default()))
+        })
+        .collect();
+    let project_files: Vec<(Language, &str)> = texts
+        .iter()
+        .map(|(language, text)| (*language, text.as_str()))
+        .collect();
+    choose_languages(&project_files)
 }
 
 /// Returns the language of the project in `directory`, or `None` if the directory has no
@@ -271,7 +292,7 @@ pub fn detect_language(directory: &Path) -> Result<Option<Language>, LanguageErr
 #[cfg(test)]
 mod tests {
     //! Shows how the project language is detected and how each language formats its names.
-    use super::{Language, LanguageError, detect_language, detect_languages};
+    use super::{Language, LanguageError, choose_languages, detect_language, detect_languages};
     use std::borrow::Cow;
 
     /// Writes the project files in a new directory and returns the detected language.
@@ -317,6 +338,16 @@ mod tests {
             ]),
             Err(LanguageError::Multiple)
         );
+    }
+
+    /// `choose_languages` selects from the text of the project files without a file system.
+    #[test]
+    fn project_file_texts_select_the_languages() {
+        let table = "[workspace.metadata.presmod]\n";
+        let files = [(Language::Python, ""), (Language::Rust, table)];
+        assert_eq!(choose_languages(&files), Ok(vec![Language::Rust]));
+        assert_eq!(choose_languages(&files[..1]), Ok(vec![Language::Python]));
+        assert_eq!(choose_languages(&[]), Ok(Vec::new()));
     }
 
     /// `detect_languages` returns every language whose project file has a settings table.

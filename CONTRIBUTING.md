@@ -201,11 +201,13 @@ variant. A new rule code in the README needs a new link definition.
 
 ## Release process
 
-The crate, the PyPI package and the extension have one version. The extension downloads
-the binary from the GitHub release with its own version, so the versions must be equal.
+The crate, the PyPI package, the extension and the `presmod-wasm` crate have one version.
+The extension downloads the binary from the GitHub release with its own version, so the
+versions must be equal.
 To release a version:
 
-1. Set the version in `crates/presmod/Cargo.toml` and in `editors/vscode/package.json`.
+1. Set the version in `crates/presmod/Cargo.toml`, `crates/presmod-wasm/Cargo.toml` and
+   `editors/vscode/package.json`.
    Run `cargo check` to update `Cargo.lock`, and commit the change.
 2. Create a GitHub release with the tag `vX.Y.Z` for that commit.
 
