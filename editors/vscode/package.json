@@ -79,6 +79,11 @@
         "command": "presmod.showPosterChangesWithRevision",
         "title": "Show Poster Changes with Revision...",
         "category": "presmod"
+      },
+      {
+        "command": "presmod.reportProblem",
+        "title": "Report a Problem",
+        "category": "presmod"
       }
     ],
     "keybindings": [
@@ -106,6 +111,11 @@
           "command": "presmod.togglePosterChanges",
           "when": "activeCustomEditorId == presmod.poster",
           "group": "navigation"
+        },
+        {
+          "command": "presmod.reportProblem",
+          "group": "navigation",
+          "when": "editorLangId == python || editorLangId == rust"
         }
       ],
       "commandPalette": [

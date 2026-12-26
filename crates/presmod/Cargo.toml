@@ -39,12 +39,13 @@ serde_json = "1.0.157"
 toml = "1.2.3"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 futures-util = "0.3.34"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "multipart"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "macros", "signal", "sync", "time"] }
 similar = "3.2.1"
 syn = { version = "3.0.10", features = ["full", "visit", "extra-traits"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 mimalloc = "0.1.52"
+zip = { version = "6", default-features = false, features = ["deflate"] }
 ra-ap-rustc_lexer = "=0.186.0"
 
 [dev-dependencies]

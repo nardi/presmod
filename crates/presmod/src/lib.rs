@@ -18,6 +18,7 @@
 //! frontend package.
 
 pub mod aliases;
+pub mod anonymize;
 pub mod cache;
 pub mod checks;
 pub mod cli;
@@ -58,6 +59,7 @@ mod project_testing;
 pub mod proptest_blocks;
 pub mod python;
 pub mod references;
+pub mod report;
 pub mod rules;
 pub mod rust;
 pub mod rust_syntax;
