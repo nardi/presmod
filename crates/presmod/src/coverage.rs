@@ -11,8 +11,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
 
 use serde::Deserialize;
+
+use crate::layout::canonicalize_existing_part;
 
 /// The coverage data for one source file.
 #[derive(Debug, Default, Deserialize)]
@@ -165,7 +168,7 @@ impl CoverageReport {
                 .collect(),
         }
         .into_iter()
-        .map(|(path, coverage)| (path.replace('\\', "/"), coverage))
+        .map(|(path, coverage)| (report_key(&path), coverage))
         .collect();
         Ok(CoverageReport { files })
     }
@@ -176,36 +179,43 @@ impl CoverageReport {
         self.files.extend(other.files);
     }
 
-    /// Returns the coverage data for a file, by its path relative to the project root.
+    /// Returns the coverage data for a file, by its path relative to `project_root`.
     ///
-    /// A path in the report matches when it is equal to `project_path` or ends with `/`
-    /// followed by `project_path`. The second case covers a report with absolute paths.
-    fn find_file(&self, project_path: &str) -> Option<&FileCoverage> {
-        self.files.get(project_path).or_else(|| {
+    /// A relative path in the report matches when it equals `project_path`. An absolute
+    /// path matches when it equals `project_root` joined with `project_path`, where the
+    /// root is taken as given and in its canonical form. Other paths do not match, so a
+    /// dependency with a file of the same suffix is ignored.
+    fn find_file(&self, project_root: &Path, project_path: &str) -> Option<&FileCoverage> {
+        if let Some(coverage) = self.files.get(project_path) {
+            return Some(coverage);
+        }
+        [
+            project_root.to_path_buf(),
+            canonicalize_existing_part(project_root),
+        ]
+        .iter()
+        .find_map(|root| {
             self.files
-                .iter()
-                .find(|(path, _)| {
-                    path.strip_suffix(project_path)
-                        .is_some_and(|start| start.ends_with('/'))
-                })
-                .map(|(_, coverage)| coverage)
+                .get(&report_key(&root.join(project_path).to_string_lossy()))
         })
     }
 
     /// Measures the lines from `first_line` to `last_line` in a source file.
     ///
-    /// A line counts as executed when one of its test contexts has a node ID whose file
-    /// part is the test file path, or ends with `/` followed by it. A line that only the
-    /// import of the module executes, such as a `def` line or a constant, has only the
-    /// empty context. Such a line is not counted, because no test can execute it.
+    /// The source path is relative to `project_root`. A line counts as executed when one
+    /// of its test contexts has a node ID whose file part is the test file path, or ends
+    /// with `/` followed by it. A line that only the import of the module executes, such
+    /// as a `def` line or a constant, has only the empty context. Such a line is not
+    /// counted, because no test can execute it.
     pub fn measure_lines(
         &self,
+        project_root: &Path,
         source_path: &str,
         first_line: u32,
         last_line: u32,
         test_path: &str,
     ) -> LineCoverage {
-        let Some(file) = self.find_file(source_path) else {
+        let Some(file) = self.find_file(project_root, source_path) else {
             return LineCoverage::FileNotMeasured;
         };
         let in_range = |line: &&u32| (first_line..=last_line).contains(*line);
@@ -264,12 +274,13 @@ impl CoverageReport {
     /// can occur more than once.
     pub fn find_executing_tests(
         &self,
+        project_root: &Path,
         source_path: &str,
         line: u32,
         test_path: &str,
     ) -> Vec<String> {
         let contexts = self
-            .find_file(source_path)
+            .find_file(project_root, source_path)
             .and_then(|file| file.contexts.get(&line.to_string()));
         contexts
             .into_iter()
@@ -283,6 +294,12 @@ impl CoverageReport {
             })
             .collect()
     }
+}
+
+/// Returns the key of a file path in a report, with `/` as the separator and no leading `./`.
+fn report_key(path: &str) -> String {
+    let slashes = path.replace('\\', "/");
+    slashes.strip_prefix("./").unwrap_or(&slashes).to_owned()
 }
 
 /// Returns whether a test context comes from a test in the test file at `test_path`.
@@ -304,6 +321,10 @@ mod tests {
         CoverageError, CoverageReport, FileCoverage, LineCoverage, LlvmFile, is_test_file_context,
         read_llvm_file,
     };
+    use std::path::Path;
+
+    /// The project root of the absolute paths in `REPORT` and `LLVM_REPORT`.
+    const ROOT: &str = "/home/user/demo";
 
     const REPORT: &str = r#"{
         "meta": {"version": "7.18.0"},
@@ -326,8 +347,14 @@ mod tests {
     #[test]
     fn executing_tests_have_qualified_names() {
         let report = CoverageReport::parse(REPORT).unwrap();
-        let tests =
-            |line| report.find_executing_tests("src/demo/tokens.py", line, "tests/test_tokens.py");
+        let tests = |line| {
+            report.find_executing_tests(
+                Path::new(ROOT),
+                "src/demo/tokens.py",
+                line,
+                "tests/test_tokens.py",
+            )
+        };
         assert_eq!(tests(3), ["test_words", "test_split"]);
         assert_eq!(tests(4), Vec::<String>::new());
         assert_eq!(tests(8), ["TestEdge.test_empty"]);
@@ -339,14 +366,26 @@ mod tests {
     fn only_the_own_test_file_counts() {
         let report = CoverageReport::parse(REPORT).unwrap();
         assert_eq!(
-            report.measure_lines("src/demo/tokens.py", 2, 5, "tests/test_tokens.py"),
+            report.measure_lines(
+                Path::new(ROOT),
+                "src/demo/tokens.py",
+                2,
+                5,
+                "tests/test_tokens.py"
+            ),
             LineCoverage::Measured {
                 statements: 3,
                 executed: 1
             }
         );
         assert_eq!(
-            report.measure_lines("src/demo/tokens.py", 8, 9, "tests/test_tokens.py"),
+            report.measure_lines(
+                Path::new(ROOT),
+                "src/demo/tokens.py",
+                8,
+                9,
+                "tests/test_tokens.py"
+            ),
             LineCoverage::Measured {
                 statements: 1,
                 executed: 1
@@ -359,15 +398,33 @@ mod tests {
     fn lines_without_statements_and_missing_files_are_distinct() {
         let report = CoverageReport::parse(REPORT).unwrap();
         assert_eq!(
-            report.measure_lines("src/demo/tokens.py", 6, 7, "tests/test_tokens.py"),
+            report.measure_lines(
+                Path::new(ROOT),
+                "src/demo/tokens.py",
+                6,
+                7,
+                "tests/test_tokens.py"
+            ),
             LineCoverage::NoStatements
         );
         assert_eq!(
-            report.measure_lines("src/demo/other.py", 1, 9, "tests/test_other.py"),
+            report.measure_lines(
+                Path::new(ROOT),
+                "src/demo/other.py",
+                1,
+                9,
+                "tests/test_other.py"
+            ),
             LineCoverage::FileNotMeasured
         );
         assert_eq!(
-            report.measure_lines("demo/tokens.py", 1, 9, "test_tokens.py"),
+            report.measure_lines(
+                Path::new("/home/user/demo/src"),
+                "demo/tokens.py",
+                1,
+                9,
+                "test_tokens.py"
+            ),
             LineCoverage::Measured {
                 statements: 4,
                 executed: 2
@@ -380,8 +437,88 @@ mod tests {
     fn lines_that_only_the_import_executes_do_not_count() {
         let report = CoverageReport::parse(REPORT).unwrap();
         assert_eq!(
-            report.measure_lines("src/demo/tokens.py", 1, 1, "tests/test_tokens.py"),
+            report.measure_lines(
+                Path::new(ROOT),
+                "src/demo/tokens.py",
+                1,
+                1,
+                "tests/test_tokens.py"
+            ),
             LineCoverage::NoStatements
+        );
+    }
+
+    /// A file of a dependency with the same suffix as a project file does not match it.
+    #[test]
+    fn a_dependency_file_with_the_same_suffix_is_ignored() {
+        let report = CoverageReport::parse(
+            r#"{"files": {
+                "/home/user/.cargo/registry/src/dep-1.0.0/src/builder.rs": {
+                    "executed_lines": [1, 2], "missing_lines": []
+                }
+            }}"#,
+        )
+        .unwrap();
+        let root = Path::new(ROOT);
+        assert!(report.find_file(root, "src/builder.rs").is_none());
+        assert_eq!(
+            report.measure_lines(root, "src/builder.rs", 1, 2, "tests/test_builder.rs"),
+            LineCoverage::FileNotMeasured
+        );
+        let report = CoverageReport::parse(
+            r#"{"files": {
+                "/home/user/.cargo/registry/src/dep-1.0.0/src/builder.rs": {
+                    "executed_lines": [1, 2], "missing_lines": []
+                },
+                "/home/user/demo/src/builder.rs": {
+                    "executed_lines": [1], "missing_lines": [2]
+                }
+            }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            report.measure_lines(root, "src/builder.rs", 1, 2, "tests/test_builder.rs"),
+            LineCoverage::Measured {
+                statements: 2,
+                executed: 0
+            }
+        );
+    }
+
+    /// A relative report path matches only when it equals the project path, ignoring a leading `./`.
+    #[test]
+    fn a_relative_report_path_matches_the_project_path_only() {
+        let report = CoverageReport::parse(
+            r#"{"files": {
+                "./src/lib.rs": {"executed_lines": [1], "missing_lines": []},
+                "other/src/util.rs": {"executed_lines": [1], "missing_lines": []}
+            }}"#,
+        )
+        .unwrap();
+        let root = Path::new(ROOT);
+        assert!(report.find_file(root, "src/lib.rs").is_some());
+        assert!(report.find_file(root, "src/util.rs").is_none());
+        assert!(report.find_file(root, "util.rs").is_none());
+    }
+
+    /// An absolute report path with Windows separators matches the project file under the root.
+    #[test]
+    fn windows_separators_match_the_project_root() {
+        let report = CoverageReport::parse(
+            r#"{"files": {
+                "C:\\proj\\src\\lib.rs": {"executed_lines": [1], "missing_lines": []}
+            }}"#,
+        )
+        .unwrap();
+        assert!(
+            report
+                .find_file(Path::new("C:\\proj"), "src/lib.rs")
+                .is_some()
+        );
+        assert!(
+            report
+                .find_file(Path::new("C:\\other"), "src/lib.rs")
+                .is_none()
         );
     }
 
@@ -434,16 +571,22 @@ mod tests {
     fn merged_reports_contain_the_files_of_each_report() {
         let mut report = CoverageReport::parse(REPORT).unwrap();
         report.merge(CoverageReport::parse(LLVM_REPORT).unwrap());
-        assert!(report.find_file("src/demo/tokens.py").is_some());
-        assert!(report.find_file("src/lib.rs").is_some());
-        assert!(report.find_file("src/other.rs").is_none());
+        assert!(
+            report
+                .find_file(Path::new(ROOT), "src/demo/tokens.py")
+                .is_some()
+        );
+        assert!(report.find_file(Path::new(ROOT), "src/lib.rs").is_some());
+        assert!(report.find_file(Path::new(ROOT), "src/other.rs").is_none());
     }
 
     /// A line in an llvm-cov report is executed when a segment with a count covers it.
     #[test]
     fn llvm_segments_give_executed_and_missing_lines() {
         let report = CoverageReport::parse(LLVM_REPORT).unwrap();
-        let measure = |first, last| report.measure_lines("src/lib.rs", first, last, "src/lib.rs");
+        let measure = |first, last| {
+            report.measure_lines(Path::new(ROOT), "src/lib.rs", first, last, "src/lib.rs")
+        };
         assert_eq!(
             measure(3, 4),
             LineCoverage::Measured {
@@ -474,12 +617,12 @@ mod tests {
         );
         assert_eq!(measure(20, 30), LineCoverage::NoStatements);
         assert_eq!(
-            report.measure_lines("src/other.rs", 1, 9, "src/other.rs"),
+            report.measure_lines(Path::new(ROOT), "src/other.rs", 1, 9, "src/other.rs"),
             LineCoverage::FileNotMeasured
         );
         assert!(
             report
-                .find_executing_tests("src/lib.rs", 3, "src/lib.rs")
+                .find_executing_tests(Path::new(ROOT), "src/lib.rs", 3, "src/lib.rs")
                 .is_empty()
         );
     }

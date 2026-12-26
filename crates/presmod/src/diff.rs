@@ -335,6 +335,7 @@ pub fn create_poster_content(project: &Project, module: ModuleId) -> PosterConte
     let mut sink = ViolationSink::new(levels, levels);
     let inputs = PosterInputs {
         index,
+        project_root: &project.settings.project_root,
         module,
         source: project
             .module_source(module)
@@ -1045,6 +1046,7 @@ fn compare_module_code(
     let sources = DemonstrationSources {
         references: &new.2.references,
         demonstrations: &poster.demonstrations,
+        project_root: &new.0.project.settings.project_root,
         coverage: coverage.zip(test_path),
     };
     let message = "The source module is parsed.";

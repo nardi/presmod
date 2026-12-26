@@ -22,11 +22,14 @@ use crate::rules::Rule;
 use crate::sources::SourceFile;
 use crate::summaries::TestModule;
 use crate::violations::{ViolationFile, ViolationLocation, ViolationSink};
+use std::path::Path;
 
 /// The files and the data that a poster is created from.
 pub struct PosterInputs<'a> {
     /// The project index.
     pub index: &'a ProjectIndex,
+    /// The project root, which the source paths of the modules are relative to.
+    pub project_root: &'a Path,
     /// The module.
     pub module: ModuleId,
     /// The parsed source module.
@@ -184,11 +187,21 @@ fn complete_definitions<'a>(
         // of the logical module.
         let companions = &inputs.index.layout.source_modules[inputs.module.index()].companions;
         let measured = companions.iter().map(|companion| &companion.path).fold(
-            coverage.measure_lines(&source.path, first_line, last_line, &test_file.source.path),
+            coverage.measure_lines(
+                inputs.project_root,
+                &source.path,
+                first_line,
+                last_line,
+                &test_file.source.path,
+            ),
             |result, path| match result {
-                LineCoverage::FileNotMeasured => {
-                    coverage.measure_lines(path, first_line, last_line, &test_file.source.path)
-                }
+                LineCoverage::FileNotMeasured => coverage.measure_lines(
+                    inputs.project_root,
+                    path,
+                    first_line,
+                    last_line,
+                    &test_file.source.path,
+                ),
                 measured => measured,
             },
         );
@@ -239,6 +252,7 @@ mod tests {
         let module = project.index.find_module("demo.tokens").unwrap();
         let inputs = PosterInputs {
             index: &project.index,
+            project_root: &project.settings.project_root,
             module,
             source: project.module_source(module).unwrap(),
             test_source: project.test_source(project.index.test_file(module).unwrap()),
