@@ -912,7 +912,7 @@ A language profile maps the terms of the convention to one language. It also add
 | --- | --- | --- |
 | Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file |
 | Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module |
-| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file |
+| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file that is not an external test file |
 | Test module | Test file | Inline `#[cfg(test)] mod tests` |
 | Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules |
 | Top-level package | The package that the `package` setting selects | The crate |
@@ -960,11 +960,13 @@ Recommendations:
 
 #### Rust
 
-A Rust module is a source file. The module path follows from the file path, as in `src/tokens.rs` for the module `demo::tokens` in the crate `demo`, and not from the `mod` declarations. The files `main.rs` and `build.rs` and the directory `bin/` are not modules.
+A Rust module is a source file. The module path follows from the file path, as in `src/tokens.rs` for the module `demo::tokens` in the crate `demo`, and not from the `mod` declarations. The only declaration that changes the modules is `#[cfg(test)] mod tests;`, as described below. The files `main.rs` and `build.rs` and the directory `bin/` are not modules.
 
 A Rust path on the command line and in the docs uses `::` as the separator. It can start with `crate` for the top-level module. In the docs, it can also start with `self` or `super`, which are relative to the module of the docs. In the docs in the `tests` module, `super` is the source module. A path with `.` as the separator, such as `demo.tokens`, is also accepted.
 
 The test module is the inline `#[cfg(test)] mod tests` at the end of the source module, so both modules are in one file. The test module is not part of the public interface, whatever its visibility is. Other modules can therefore share the helpers in a `pub(crate) mod tests`. A module in the `tests` module is a chapter. The docs for a chapter are its `///` comments or the `//!` comments in its body.
+
+An *external test file* is the file that `#[cfg(test)] mod tests;` declares, such as `src/tests.rs` for `src/lib.rs`, or the file in its `#[path]` attribute. The files of the modules below it are external test files as well. An external test file is not a source module, so it has no poster and no rule applies to it. `presmod check` reports only [`PMT002`](#pmt002) for the declaration, and not also [`PMT001`](#pmt001) and [`PMC001`](#pmc001). If you give an external test file on the command line, `presmod check` skips it with a warning, and `presmod show` returns an error. Without `#[cfg(test)]` on the declaration, the file is a source module.
 
 A project import is a top-level `use` item. For the storyline, the declaration of a function is its signature. The declaration of another item, such as a struct or a trait, is the whole item.
 

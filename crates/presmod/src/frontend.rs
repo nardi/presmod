@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
-use crate::layout::{LayoutError, ProjectFile, ProjectLayout};
+use crate::layout::{ExternalTestFile, LayoutError, ProjectFile, ProjectLayout};
 use crate::poster_model::{DemonstrationsSection, InterfaceSection, ItemUse, PosterTestFile};
 use crate::python::{
     create_python_demonstrations_section, create_python_interface_section, discover_python_layout,
@@ -18,8 +18,8 @@ use crate::python::{
 };
 use crate::rust::{
     create_rust_demonstrations_section, create_rust_interface_section, discover_rust_layout,
-    find_rust_demonstrated_items, find_test_module, read_rust_module_docstring,
-    report_placement_violations, summarize_rust_file,
+    find_external_test_files, find_rust_demonstrated_items, find_test_module,
+    read_rust_module_docstring, report_placement_violations, summarize_rust_file,
 };
 use crate::settings::Settings;
 use crate::sources::SourceFile;
@@ -34,6 +34,18 @@ pub fn discover_layout(
     match settings.language {
         Language::Python => discover_python_layout(settings, files),
         Language::Rust => discover_rust_layout(settings, files),
+    }
+}
+
+/// Returns the files that the summaries of the source modules declare as an external
+/// `tests` module. A Python project has no such files.
+pub fn find_test_module_files(
+    layout: &ProjectLayout,
+    summaries: &[FileSummary],
+) -> Vec<ExternalTestFile> {
+    match layout.language {
+        Language::Python => Vec::new(),
+        Language::Rust => find_external_test_files(layout, summaries),
     }
 }
 
@@ -118,8 +130,8 @@ mod tests {
     //! Shows that each function selects the frontend for the language of the file.
     use super::{
         create_demonstrations_section, create_interface_section, discover_layout,
-        find_demonstrated_items, has_inline_tests, read_module_docstring, report_module_placement,
-        summarize_file,
+        find_demonstrated_items, find_test_module_files, has_inline_tests, read_module_docstring,
+        report_module_placement, summarize_file,
     };
     use crate::language::Language;
     use crate::layout::ProjectFile;
@@ -128,7 +140,7 @@ mod tests {
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::{Rule, RuleLevel, Severity};
     use crate::settings::RuleLevels;
-    use crate::summaries::FileRole;
+    use crate::summaries::{FileRole, TestModule};
     use crate::violations::ViolationSink;
 
     /// Returns a Rust project with a documented module and a test module.
@@ -290,5 +302,26 @@ mod tests {
                 .collect();
             assert_eq!(reported, expected);
         }
+    }
+
+    /// Only a Rust module can declare its tests in another file.
+    #[test]
+    fn external_tests_exist_only_in_a_rust_project() {
+        let rust = load_memory_project(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+        ]);
+        let lib = rust.index.find_module("demo").unwrap();
+        let declaration = rust.index.module(lib).summary.clone();
+        let files = list_project_files(&["src/lib.rs", "src/tests.rs"]);
+        let mut layout = discover_layout(&rust.settings, files).unwrap();
+        let mut undeclared = declaration.clone();
+        undeclared.test_module = TestModule::Absent;
+        let summaries = [declaration, undeclared];
+        let test_files = find_test_module_files(&layout, &summaries);
+        assert_eq!(test_files.len(), 1);
+        assert_eq!(test_files[0].path, "src/tests.rs");
+        layout.language = Language::Python;
+        assert!(find_test_module_files(&layout, &summaries).is_empty());
     }
 }

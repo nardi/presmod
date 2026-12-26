@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use proc_macro2::{LineColumn, Span};
 use ruff_text_size::TextRange;
 use syn::spanned::Spanned;
-use syn::{Attribute, Item, ItemMod, Visibility};
+use syn::{Attribute, Expr, ExprLit, Item, ItemMod, Lit, Visibility};
 
 use crate::docstrings::{Docstring, StringKind, create_summary};
 use crate::imports::ImportSummary;
@@ -229,11 +229,28 @@ pub fn find_test_module(items: &[Item]) -> Option<&ItemMod> {
 /// Returns where the body of the `tests` module in a list of items is.
 fn describe_test_module(items: &[Item]) -> TestModule {
     if find_test_module(items).is_some() {
-        TestModule::Inline
-    } else if items.iter().any(|item| read_test_module(item).is_some()) {
-        TestModule::External
-    } else {
-        TestModule::Absent
+        return TestModule::Inline;
+    }
+    match items.iter().find_map(read_test_module) {
+        Some(module) => TestModule::External {
+            path: read_path_attribute(module),
+        },
+        None => TestModule::Absent,
+    }
+}
+
+/// Returns the value of the `#[path]` attribute of a module.
+fn read_path_attribute(module: &ItemMod) -> Option<String> {
+    let attribute = module
+        .attrs
+        .iter()
+        .find(|attribute| attribute.path().is_ident("path"))?;
+    match &attribute.meta.require_name_value().ok()?.value {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(path),
+            ..
+        }) => Some(path.value()),
+        _ => None,
     }
 }
 
@@ -904,7 +921,21 @@ mod tests {
         );
         assert_eq!(
             summarize("#[cfg(test)]\npub mod tests;\n"),
-            (false, TestModule::External)
+            (false, TestModule::External { path: None })
+        );
+        assert_eq!(
+            summarize("#[cfg(test)]\n#[path = \"words_tests.rs\"]\nmod tests;\n"),
+            (
+                false,
+                TestModule::External {
+                    path: Some("words_tests.rs".to_owned())
+                }
+            )
+        );
+        // The compiler rejects a path that is not a string literal.
+        assert_eq!(
+            summarize("#[cfg(test)]\n#[path = 1]\nmod tests;\n"),
+            (false, TestModule::External { path: None })
         );
         assert_eq!(summarize("pub mod tests {}\n"), (true, TestModule::Absent));
         assert_eq!(

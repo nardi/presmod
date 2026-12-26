@@ -16,5 +16,5 @@ pub use interface::{
     create_rust_interface_section, find_test_module, read_rust_module_docstring,
     summarize_rust_file,
 };
-pub use layout::discover_rust_layout;
+pub use layout::{discover_rust_layout, find_external_test_files};
 pub use placement::report_placement_violations;

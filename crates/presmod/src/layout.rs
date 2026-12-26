@@ -2,7 +2,8 @@
 //! and `find_test_file`, `find_source_module` and `resolve_target`, which map source
 //! modules, test files and command line targets to each other.
 //!
-//! The layout depends only on file paths, so this module reads no file content. It walks
+//! This module reads no file content. The layout depends only on file paths, except for
+//! `external_test_files`, which `Project::load` sets from the file summaries. It walks
 //! the project directory once and skips the files that git ignores and the hidden files.
 
 use std::collections::HashMap;
@@ -63,6 +64,18 @@ pub enum TestFileLookup {
     Missing { expected_path: String },
 }
 
+/// A file that contains the `tests` module of a Rust module in another file, or a module
+/// below that `tests` module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalTestFile {
+    /// The path relative to the project root.
+    pub path: String,
+    /// The dotted module path that the file has as a source module, such as `demo.tests`.
+    pub module_path: String,
+    /// The path of the file that declares the `tests` module.
+    pub declaring_file: String,
+}
+
 /// The source modules and test files in a project.
 #[derive(Debug)]
 pub struct ProjectLayout {
@@ -78,6 +91,9 @@ pub struct ProjectLayout {
     pub source_modules: Vec<SourceModuleFile>,
     /// The test files, sorted by path.
     pub test_files: Vec<ProjectFile>,
+    /// The files that are not source modules, because a Rust module declares them with
+    /// `#[cfg(test)] mod tests;`.
+    pub external_test_files: Vec<ExternalTestFile>,
     /// The index of the source module for each dotted module path.
     module_indexes: HashMap<String, usize>,
     /// The source modules for each package directory and test file name.
@@ -95,6 +111,11 @@ pub enum LayoutError {
     TargetNotFound { target: String },
     /// The command line target is a test file that has no source module.
     OrphanTestFile { path: String },
+    /// The command line target is a file with the `tests` module of another file.
+    ExternalTestFile {
+        path: String,
+        declaring_file: String,
+    },
 }
 
 impl fmt::Display for LayoutError {
@@ -118,6 +139,13 @@ impl fmt::Display for LayoutError {
                     "The test file `{path}` has no source module, so it has no poster."
                 )
             }
+            Self::ExternalTestFile {
+                path,
+                declaring_file,
+            } => write!(
+                formatter,
+                "The file `{path}` contains the tests of `{declaring_file}`, so it has no poster."
+            ),
         }
     }
 }
@@ -148,7 +176,7 @@ pub(crate) fn join_path(directory: &str, path: &str) -> String {
 }
 
 /// Converts a relative path into a string with `/` as the separator.
-fn path_to_string(path: &Path) -> String {
+pub(crate) fn path_to_string(path: &Path) -> String {
     let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
     parts.join("/")
 }
@@ -226,6 +254,7 @@ impl ProjectLayout {
             test_layout,
             source_modules,
             test_files,
+            external_test_files: Vec::new(),
             module_indexes,
             modules_by_test_name,
         }
@@ -362,11 +391,21 @@ impl ProjectLayout {
             return self.find_module(&self.package).ok_or_else(not_found);
         };
         let module_path = self.language.parse_module_path(target, &self.package, None);
-        if let Some(index) = module_path.and_then(|path| self.find_module(&path)) {
+        if let Some(index) = module_path.as_ref().and_then(|path| self.find_module(path)) {
             return Ok(index);
         }
-        let relative = relative_project_path(project_root, &current_directory.join(target))
-            .ok_or_else(not_found)?;
+        let relative = relative_project_path(project_root, &current_directory.join(target));
+        let external_test_file = self.external_test_files.iter().find(|file| {
+            Some(file.module_path.as_str()) == module_path.as_deref()
+                || Some(&file.path) == relative.as_ref()
+        });
+        if let Some(file) = external_test_file {
+            return Err(LayoutError::ExternalTestFile {
+                path: file.path.clone(),
+                declaring_file: file.declaring_file.clone(),
+            });
+        }
+        let relative = relative.ok_or_else(not_found)?;
         let init_path = join_path(&relative, "__init__.py");
         let init_pxd_path = join_path(&relative, "__init__.pxd");
         if let Some(index) = self
@@ -410,7 +449,7 @@ fn canonicalize_existing_part(path: &Path) -> PathBuf {
 }
 
 /// Resolves the `..` components in a path without file system access.
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         if component == Component::ParentDir {
@@ -426,8 +465,9 @@ fn normalize_path(path: &Path) -> PathBuf {
 mod tests {
     //! Shows how paths are split and joined, and how the inline layout maps modules.
     use super::{
-        LayoutError, ProjectFile, ProjectLayout, SourceModuleFile, TestFileLookup, TestLayout,
-        join_path, relative_project_path, split_path, strip_directory, walk_project_files,
+        ExternalTestFile, LayoutError, ProjectFile, ProjectLayout, SourceModuleFile,
+        TestFileLookup, TestLayout, join_path, normalize_path, path_to_string,
+        relative_project_path, split_path, strip_directory, walk_project_files,
     };
     use crate::language::Language;
     use crate::project_testing::write_project_directory;
@@ -621,5 +661,38 @@ mod tests {
         let rust_files = walk_project_files(directory.path(), Language::Rust);
         assert_eq!(rust_files.len(), 1);
         assert_eq!(rust_files[0].path, "src/demo/main.rs");
+    }
+
+    /// An external test file is not a target, and the error names the file that declares it.
+    #[test]
+    fn an_external_test_file_is_not_a_target() {
+        let mut layout = ProjectLayout::from_inline_modules(
+            Language::Rust,
+            "demo".to_owned(),
+            "src".to_owned(),
+            Vec::new(),
+        );
+        layout.external_test_files = vec![ExternalTestFile {
+            path: "src/tests.rs".to_owned(),
+            module_path: "demo.tests".to_owned(),
+            declaring_file: "src/lib.rs".to_owned(),
+        }];
+        let directory = tempfile::tempdir().unwrap();
+        for target in ["src/tests.rs", "demo::tests", "crate::tests"] {
+            let error = layout
+                .resolve_target(Some(target), directory.path(), directory.path())
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "The file `src/tests.rs` contains the tests of `src/lib.rs`, so it has no poster."
+            );
+        }
+    }
+
+    /// A path in an attribute can contain `..`, and a project path has `/` as the separator.
+    #[test]
+    fn parent_directories_in_a_path_are_resolved() {
+        let path = normalize_path(Path::new("src/words/../words_tests.rs"));
+        assert_eq!(path_to_string(&path), "src/words_tests.rs");
     }
 }
