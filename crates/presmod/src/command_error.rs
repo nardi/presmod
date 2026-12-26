@@ -24,6 +24,13 @@ pub enum CommandError {
     Settings(SettingsError),
     /// The project cannot be loaded.
     Project(ProjectError),
+    /// The settings or the layout of a workspace member are not valid.
+    Member {
+        /// The directory of the member, relative to the workspace root.
+        directory: String,
+        /// The error for the member.
+        error: Box<CommandError>,
+    },
     /// The coverage report cannot be read.
     UnreadableCoverage { path: PathBuf, message: String },
     /// The coverage report is not a coverage.py or `cargo llvm-cov` JSON report.
@@ -56,6 +63,9 @@ impl fmt::Display for CommandError {
         match self {
             CommandError::Settings(error) => error.fmt(formatter),
             CommandError::Project(error) => error.fmt(formatter),
+            CommandError::Member { directory, error } => {
+                write!(formatter, "In the workspace member `{directory}`: {error}")
+            }
             CommandError::UnreadableCoverage { path, message } => {
                 write!(
                     formatter,
@@ -151,6 +161,14 @@ mod tests {
         );
         let output = CommandError::Output(io::Error::other("closed"));
         assert_eq!(output.to_string(), "Cannot write the output: closed.");
+        let member = CommandError::Member {
+            directory: "crates/first".to_owned(),
+            error: Box::new(outside),
+        };
+        assert_eq!(
+            member.to_string(),
+            "In the workspace member `crates/first`: The file `a.py` is not in the project."
+        );
     }
 
     /// A layout error converts into a project error.

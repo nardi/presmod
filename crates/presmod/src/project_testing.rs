@@ -28,6 +28,41 @@ pub const DEMO_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// A Cargo workspace with the library crates `first` and `second-crate` and the binary
+/// crate `tool`, which several test modules use.
+///
+/// The workspace turns the rule `PMC001` off, and the crate `first` sets its level to
+/// warning.
+pub const WORKSPACE_FILES: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.metadata.presmod.lint.rules]\nPMC001 = \"off\"\n",
+    ),
+    (
+        "crates/first/Cargo.toml",
+        "[package]\nname = \"first\"\n\n[package.metadata.presmod.lint.rules]\nPMC001 = \"warning\"\n",
+    ),
+    (
+        "crates/first/src/lib.rs",
+        "//! Contains the first crate.\n\npub mod tokens;\n",
+    ),
+    (
+        "crates/first/src/tokens.rs",
+        "//! Splits text.\n\n/// Splits text.\npub fn split() {}\n",
+    ),
+    (
+        "crates/second/Cargo.toml",
+        "[package]\nname = \"second-crate\"\n",
+    ),
+    (
+        "crates/second/src/lib.rs",
+        "//! Contains the second crate.\n\n/// Joins text.\npub fn join() {}\n",
+    ),
+    ("crates/tool/Cargo.toml", "[package]\nname = \"tool\"\n"),
+    ("crates/tool/src/main.rs", "fn main() {}\n"),
+    ("crates/notes/README.md", "No crate.\n"),
+];
+
 /// Writes file contents into a new temporary directory, which is removed when the
 /// returned value is dropped.
 pub fn write_project_directory(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -108,7 +143,7 @@ mod tests {
     //! Shows how the helpers load a project from file contents in memory and render a poster.
 
     use super::{
-        DEMO_FILES, MemoryReader, load_memory_project, render_markdown_poster,
+        DEMO_FILES, MemoryReader, WORKSPACE_FILES, load_memory_project, render_markdown_poster,
         write_project_directory,
     };
     use crate::layout::ProjectFile;
@@ -138,6 +173,8 @@ mod tests {
             std::fs::read_to_string(directory.path().join("a/b.txt")).unwrap(),
             "text"
         );
+        let workspace = write_project_directory(WORKSPACE_FILES);
+        assert!(workspace.path().join("crates/first/src/lib.rs").is_file());
     }
 
     /// A `MemoryReader` returns the text of a file in its map and a not found error for another path.

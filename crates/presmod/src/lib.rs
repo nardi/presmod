@@ -67,6 +67,7 @@ pub mod poster_output;
 pub mod posters;
 pub mod project;
 pub mod project_loading;
+pub mod project_location;
 #[cfg(test)]
 mod project_testing;
 pub mod proptest_blocks;
@@ -88,3 +89,4 @@ pub mod terminal;
 mod testing;
 pub mod titles;
 pub mod violations;
+pub mod workspaces;

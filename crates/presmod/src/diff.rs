@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 use std::hash::Hash;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::checks::{CheckSelection, check_project, select_checked_modules};
@@ -22,8 +23,6 @@ use crate::diff_model::{
 use crate::docstrings::{Docstring, write_cleaned_docstring};
 use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_source_files};
 use crate::index::{ModuleId, ProjectIndex, to_module_id};
-use crate::language::{Language, SETTINGS_FILE_NAME};
-use crate::layout::walk_project_files;
 use crate::markdown::{DemonstrationNumber, write_declaration, write_dedented_code};
 use crate::poster_model::{
     ChapterHeading, ChapterItem, DefinitionKind, Demonstration, EntryOrigin, InterfaceSection,
@@ -32,12 +31,12 @@ use crate::poster_model::{
 use crate::posters::{PosterInputs, create_poster};
 use crate::project::{DiskReader, FileReader, Project, ProjectError};
 use crate::project_loading::resolve_override_file;
+use crate::project_location::{
+    LocatedProject, list_project_paths, locate_projects, select_project,
+};
 use crate::rules::Rule;
 use crate::rules::Severity;
-use crate::settings::{
-    RuleLevels, SettingsError, find_project, merge_settings_file, parse_language_settings,
-    read_lint_table, read_project_file,
-};
+use crate::settings::{RuleLevels, SettingsSource, find_project};
 use crate::titles::{TitleSource, write_title};
 use crate::violations::{RuleViolation, ViolationFile, ViolationSink};
 
@@ -118,57 +117,70 @@ pub struct LoadedRevisions {
     pub lint_changed: bool,
 }
 
-/// Returns the error for a project file that cannot be read in a commit.
-fn create_settings_error(
-    project_root: &Path,
-    language: Language,
-    error: &std::io::Error,
-) -> SettingsError {
-    SettingsError::Unreadable {
-        path: project_root.join(language.project_file_name()),
-        message: format!("{error} in the commit"),
-    }
-}
-
-/// Loads the project in a commit, with `lint_text` as the `pyproject.toml` text for the
-/// linter configuration. `lint_text` is `None` when the commit is the new revision.
+/// Loads the project in a commit, with the linter configuration in `lint_source`.
+/// `lint_source` is `None` when the commit is the new revision.
+///
+/// `located` is the project on disk. The settings and the files of the commit are at the
+/// same paths.
 fn load_commit(
     repository: &GitRepository,
-    language: Language,
+    located: &LocatedProject,
     commit: &str,
-    lint_text: Option<&str>,
+    lint_source: Option<&SettingsSource>,
     cache: &mut Cache,
-) -> Result<(RevisionProject, String), CommandError> {
+) -> Result<(RevisionProject, SettingsSource), CommandError> {
+    let language = located.settings.language;
     let project_root = &repository.directory;
     let files = repository.list_files(commit).map_err(CommandError::Git)?;
     let mut reader = CommitReader::new(&files, repository.open_blob_reader());
-    let settings_text = reader.read_file(SETTINGS_FILE_NAME).ok();
-    // A language without a project file reads its settings from the settings file.
-    let project_text = if language.has_project_file() {
-        reader
-            .read_file(language.project_file_name())
-            .map_err(|error| create_settings_error(project_root, language, &error))?
-    } else {
-        settings_text.clone().unwrap_or_default()
-    };
-    let text = merge_settings_file(
-        language,
-        project_root,
-        &project_text,
-        settings_text.as_deref(),
-    )?;
-    let mut settings = parse_language_settings(language, project_root.clone(), &text)?;
-    if let Some(lint_text) = lint_text {
-        settings.lint = parse_language_settings(language, project_root.clone(), lint_text)?.lint;
+    let member = located
+        .source
+        .workspace
+        .as_ref()
+        .map(|workspace| workspace.location.clone());
+    // The settings of the workspace are above the project root when the command runs in
+    // the directory of a member. A workspace outside the git repository has no files in a
+    // commit, so its settings count as empty.
+    let mut workspace_reader = member
+        .as_ref()
+        .filter(|location| location.workspace_root != *project_root)
+        .map(|location| {
+            let workspace = GitRepository {
+                directory: location.workspace_root.clone(),
+            };
+            let files = workspace.list_files(commit).unwrap_or_default();
+            CommitReader::new(&files, workspace.open_blob_reader())
+        });
+    let settings_reader = workspace_reader.as_mut().unwrap_or(&mut reader);
+    let source = SettingsSource::read(language, project_root.clone(), member, |path| {
+        settings_reader
+            .read_file(path)
+            .map_err(|error| io::Error::new(error.kind(), format!("{error} in the commit")))
+    })?;
+    let mut settings = source.parse()?;
+    if let Some(lint_source) = lint_source {
+        settings.lint = lint_source.parse()?.lint;
     }
-    let source_files = select_source_files(language, &files);
+    let mut source_files = select_source_files(language, &files);
+    source_files.retain(|file| located.contains_file(&file.path));
     let project = Project::load(settings, source_files, &mut reader, cache)?;
-    let source = RevisionSource::Commit(Box::new(reader));
-    Ok((RevisionProject { project, source }, text))
+    let revision_source = RevisionSource::Commit(Box::new(reader));
+    let revision = RevisionProject {
+        project,
+        source: revision_source,
+    };
+    Ok((revision, source))
 }
 
 /// Finds the project from the current directory upward and loads the two revisions.
-pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, CommandError> {
+///
+/// In the root of a workspace with several members, the file from standard input or
+/// `paths`, which are relative to the current directory, select the member. The result is
+/// an error that lists the members when they do not select one.
+pub fn load_revisions(
+    options: RevisionOptions<'_>,
+    paths: &[PathBuf],
+) -> Result<LoadedRevisions, CommandError> {
     let (project_root, language) = find_project(options.current_directory)?;
     if options.override_file.is_some() && !options.range.ends_in_working_tree() {
         return Err(CommandError::StdinWithoutWorkingTree);
@@ -187,10 +199,16 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
     let renames = repository
         .find_renames(&old_commit, &new_revision)
         .map_err(CommandError::Git)?;
-    let disk_text = read_project_file(&project_root, language)?;
-    let disk_settings = parse_language_settings(language, project_root.clone(), &disk_text)?;
+    let mut selected_paths = list_project_paths(
+        &project_root,
+        options.current_directory,
+        paths.iter().map(PathBuf::as_path),
+    );
+    selected_paths.extend(override_file.iter().map(|(path, _)| path.clone()));
+    let projects = locate_projects(project_root.clone(), language)?;
+    let located = select_project(projects, None, &selected_paths)?;
     let mut cache = if options.uses_cache {
-        Cache::open(&disk_settings.cache_dir)
+        Cache::open(&located.settings.cache_dir)
     } else {
         Cache::disabled()
     };
@@ -198,26 +216,33 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         Revision::Commit { id } => Some(id.clone()),
         Revision::WorkingTree => None,
     };
-    let (new, new_text) = match new_revision {
-        Revision::Commit { id } => load_commit(&repository, language, &id, None, &mut cache)?,
+    let (new, new_source) = match new_revision {
+        Revision::Commit { id } => load_commit(&repository, &located, &id, None, &mut cache)
+            .map_err(|error| located.describe_error(error))?,
         Revision::WorkingTree => {
             let mut reader = DiskReader {
                 project_root: &project_root,
                 override_file: override_file.clone(),
             };
-            let files = walk_project_files(&project_root, language);
-            let project = Project::load(disk_settings, files, &mut reader, &mut cache)?;
+            let project = Project::load(
+                located.settings.clone(),
+                located.files.clone(),
+                &mut reader,
+                &mut cache,
+            )
+            .map_err(|error| located.describe_error(error.into()))?;
             let source = RevisionSource::WorkingTree { override_file };
-            (RevisionProject { project, source }, disk_text)
+            (RevisionProject { project, source }, located.source.clone())
         }
     };
-    let (old, old_text) = load_commit(
+    let (old, old_source) = load_commit(
         &repository,
-        language,
+        &located,
         &old_commit,
-        Some(&new_text),
+        Some(&new_source),
         &mut cache,
-    )?;
+    )
+    .map_err(|error| located.describe_error(error))?;
     Ok(LoadedRevisions {
         old,
         new,
@@ -225,7 +250,7 @@ pub fn load_revisions(options: RevisionOptions<'_>) -> Result<LoadedRevisions, C
         renames,
         old_commit,
         new_commit,
-        lint_changed: read_lint_table(language, &old_text) != read_lint_table(language, &new_text),
+        lint_changed: old_source.lint_tables() != new_source.lint_tables(),
     })
 }
 
@@ -1189,10 +1214,11 @@ mod tests {
     use crate::git::RevisionRange;
     use crate::git_testing::{commit_all, create_repository, run_git, write_files};
     use crate::language::Language;
-    use crate::project_testing::{DEMO_FILES, load_memory_project};
+    use crate::project_testing::{DEMO_FILES, WORKSPACE_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::rules::Severity;
     use std::path::Path;
+    use std::path::PathBuf;
 
     /// Returns the error from `load_revisions` for the project in `directory`.
     fn load_error(
@@ -1206,7 +1232,7 @@ mod tests {
             range,
             override_file,
         };
-        load_revisions(options).err().unwrap().to_string()
+        load_revisions(options, &[]).err().unwrap().to_string()
     }
 
     /// Standard input with a committed revision range is rejected with an error that names `--stdin-filename`.
@@ -1217,6 +1243,86 @@ mod tests {
         let override_file = Some((Path::new("src/demo/tokens.py"), String::new()));
         let message = load_error(directory.path(), &range, override_file);
         assert!(message.contains("`--stdin-filename`"), "{message}");
+    }
+
+    /// In a workspace, a path selects the member, whose files are the only files in both
+    /// revisions.
+    ///
+    /// A diff in the directory of the member has the same settings, and a diff without a path
+    /// is an error that lists the members.
+    #[test]
+    fn a_path_selects_the_workspace_member() {
+        let directory = create_repository(WORKSPACE_FILES);
+        let manifest = WORKSPACE_FILES[0].1;
+        write_files(
+            directory.path(),
+            &[
+                ("Cargo.toml", &manifest.replace("off", "error")),
+                ("crates/second/src/lib.rs", "//! Changed docs.\n"),
+            ],
+        );
+        let member = directory.path().join("crates/second");
+        commit_all(directory.path(), "Change the second crate");
+        for argument in ["HEAD~1", "HEAD~1..HEAD"] {
+            let range = RevisionRange::parse(Some(argument));
+            for (current_directory, path) in [
+                (directory.path(), "crates/second/src/lib.rs"),
+                (member.as_path(), "src/lib.rs"),
+            ] {
+                let options = RevisionOptions {
+                    current_directory,
+                    uses_cache: false,
+                    range: &range,
+                    override_file: None,
+                };
+                let loaded = load_revisions(options, &[PathBuf::from(path)]).unwrap();
+                assert!(loaded.lint_changed);
+                for revision in [&loaded.old, &loaded.new] {
+                    let project = &revision.project;
+                    assert_eq!(project.index.layout.package, "second_crate");
+                    assert_eq!(project.index.layout.source_modules.len(), 1);
+                    assert_eq!(
+                        project
+                            .settings
+                            .lint
+                            .project_level(Rule::UndemonstratedItem),
+                        crate::rules::RuleLevel::Reported(Severity::Error)
+                    );
+                }
+            }
+        }
+        let range = RevisionRange::parse(None);
+        let message = load_error(directory.path(), &range, None);
+        assert!(message.contains("`first` in `crates/first`"), "{message}");
+        let override_file = Some((Path::new("crates/first/src/lib.rs"), String::new()));
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let message = load_error(directory.path(), &range, override_file);
+        assert!(message.contains("--stdin-filename"), "{message}");
+    }
+
+    /// An error for a workspace member in a commit names the member.
+    #[test]
+    fn an_error_in_a_commit_names_the_workspace_member() {
+        let directory = create_repository(WORKSPACE_FILES);
+        let manifest = ("crates/second/Cargo.toml", "[package\n");
+        write_files(directory.path(), &[manifest]);
+        commit_all(directory.path(), "Break the second crate");
+        write_files(directory.path(), &[WORKSPACE_FILES[4]]);
+        for argument in ["HEAD", "HEAD~1..HEAD"] {
+            let range = RevisionRange::parse(Some(argument));
+            let options = RevisionOptions {
+                current_directory: directory.path(),
+                uses_cache: false,
+                range: &range,
+                override_file: None,
+            };
+            let paths = [PathBuf::from("crates/second")];
+            let message = load_revisions(options, &paths).err().unwrap().to_string();
+            assert!(
+                message.starts_with("In the workspace member `crates/second`: "),
+                "{message}"
+            );
+        }
     }
 
     /// An unknown revision returns an error that contains the revision name.
@@ -1253,7 +1359,7 @@ mod tests {
             range: &range,
             override_file: None,
         };
-        assert!(load_revisions(options).is_ok());
+        assert!(load_revisions(options, &[]).is_ok());
         write_files(
             directory.path(),
             &[(
@@ -1340,12 +1446,15 @@ mod tests {
         write_files(directory, &[("src/demo/extra.py", extra)]);
         commit_all(directory, "Change the modules");
         let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
-        load_revisions(RevisionOptions {
-            current_directory: directory,
-            uses_cache: false,
-            range: &range,
-            override_file: None,
-        })
+        load_revisions(
+            RevisionOptions {
+                current_directory: directory,
+                uses_cache: false,
+                range: &range,
+                override_file: None,
+            },
+            &[],
+        )
         .unwrap()
     }
 
@@ -1463,12 +1572,15 @@ mod tests {
         );
         commit_all(directory.path(), "Change the docs");
         let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
-        let mut loaded = load_revisions(RevisionOptions {
-            current_directory: directory.path(),
-            uses_cache: false,
-            range: &range,
-            override_file: None,
-        })
+        let mut loaded = load_revisions(
+            RevisionOptions {
+                current_directory: directory.path(),
+                uses_cache: false,
+                range: &range,
+                override_file: None,
+            },
+            &[],
+        )
         .unwrap();
         let diff = create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
         assert_eq!(loaded.new.project.settings.language, Language::Cpp);

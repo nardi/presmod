@@ -445,6 +445,178 @@ fn each_language_has_its_own_cache_directory() {
     assert!(!single.path().join(".presmod_cache/rust").exists());
 }
 
+/// Creates a workspace with the library crates `first` and `second`, and with `tables` at
+/// the end of the root `Cargo.toml` file.
+fn create_workspace(tables: &str) -> TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = format!("[workspace]\nmembers = [\"crates/*\"]\n{tables}");
+    fs::write(directory.path().join("Cargo.toml"), manifest).unwrap();
+    for name in ["first", "second"] {
+        let sources = directory.path().join("crates").join(name).join("src");
+        fs::create_dir_all(&sources).unwrap();
+        fs::write(
+            sources.parent().unwrap().join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            sources.join("lib.rs"),
+            format!("//! Contains the {name} crate.\n\n/// Has no test.\npub fn untested() {{}}\n"),
+        )
+        .unwrap();
+    }
+    directory
+}
+
+/// Returns the paths of the violations from `check` with `arguments`, without duplicates.
+fn list_violation_paths(directory: &Path, arguments: &[&str], input: &str) -> Vec<String> {
+    let arguments = [&["-q", "check", "--output-format", "json"], arguments].concat();
+    let output = run_presmod_with_input(directory, &arguments, input);
+    let violations: serde_json::Value = serde_json::from_str(&read_stdout(&output)).unwrap();
+    let mut paths: Vec<String> = violations
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|violation| violation["path"].as_str().unwrap().to_owned())
+        .collect();
+    paths.dedup();
+    paths
+}
+
+#[test]
+fn check_in_a_workspace_root_checks_each_member() {
+    let directory = create_workspace("");
+    let [first, second] = ["crates/first/src/lib.rs", "crates/second/src/lib.rs"];
+    // The second run reads the cache from the first run.
+    for _ in 0..2 {
+        assert_eq!(
+            list_violation_paths(directory.path(), &[], ""),
+            [first, second]
+        );
+        assert_eq!(
+            list_violation_paths(directory.path(), &["crates/second"], ""),
+            [second]
+        );
+    }
+    let input = "//! Contains the second crate.\n\npub fn changed() {}\n";
+    let from_editor = ["--stdin-filename", second];
+    assert_eq!(
+        list_violation_paths(directory.path(), &from_editor, input),
+        [second]
+    );
+    let output = run_presmod(directory.path(), &["check"]);
+    assert_eq!(output.status.code(), Some(1));
+    let summary = read_stderr(&output);
+    assert!(summary.contains("Checked 2 files in"), "{summary}");
+    let member = directory.path().join("crates/second");
+    assert_eq!(list_violation_paths(&member, &[], ""), ["src/lib.rs"]);
+}
+
+#[test]
+fn members_inherit_the_workspace_settings() {
+    let directory = create_workspace(
+        "[workspace.metadata.presmod.lint.rules]\nPMC001 = \"off\"\nPMT001 = \"off\"\n",
+    );
+    let run = |current_directory: &Path| run_presmod(current_directory, &["-q", "check"]);
+    let member = directory.path().join("crates/first");
+    assert_eq!(read_stdout(&run(directory.path())), "");
+    assert_eq!(read_stdout(&run(&member)), "");
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"first\"\n[package.metadata.presmod.lint.rules]\nPMT001 = \"warning\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_stdout(&run(directory.path())),
+        "crates/first/src/lib.rs:1: warning[PMT001] The module has no `tests` module.\n"
+    );
+    assert_eq!(
+        read_stdout(&run(&member)),
+        "src/lib.rs:1: warning[PMT001] The module has no `tests` module.\n"
+    );
+}
+
+#[test]
+fn the_package_setting_selects_one_workspace_crate() {
+    let directory = create_workspace("[workspace.metadata.presmod]\npackage = \"first\"\n");
+    assert_eq!(
+        list_violation_paths(directory.path(), &[], ""),
+        ["crates/first/src/lib.rs"]
+    );
+    let output = run_presmod(directory.path(), &["check", "crates/second"]);
+    assert_eq!(output.status.code(), Some(0));
+    let status = read_stderr(&output);
+    assert!(status.contains("warning: "), "{status}");
+    assert!(status.contains("selected package `first`"), "{status}");
+}
+
+#[test]
+fn a_coverage_report_applies_to_each_member() {
+    let directory = create_workspace("");
+    let files: Vec<serde_json::Value> = ["first", "second"]
+        .iter()
+        .map(|name| {
+            let path = directory.path().join(format!("crates/{name}/src/lib.rs"));
+            serde_json::json!({
+                "filename": path.canonicalize().unwrap(),
+                "segments": [[4, 1, 0, true, true, false], [4, 22, 0, false, false, false]],
+            })
+        })
+        .collect();
+    let report = serde_json::json!({
+        "type": "llvm.coverage.json.export",
+        "version": "2.0.1",
+        "data": [{"files": files, "functions": []}],
+    });
+    fs::write(directory.path().join("coverage.json"), report.to_string()).unwrap();
+    let output = run_presmod(
+        directory.path(),
+        &["-q", "check", "--coverage", "coverage.json"],
+    );
+    let violations = read_stdout(&output);
+    for name in ["first", "second"] {
+        let start = format!("crates/{name}/src/lib.rs:4: warning[PMC002]");
+        assert!(violations.contains(&start), "{violations}");
+    }
+}
+
+#[test]
+fn a_command_for_one_project_selects_a_member() {
+    let directory = create_workspace("");
+    for target in ["second", "crates/second/src/lib.rs"] {
+        let output = run_presmod(directory.path(), &["show", "--print", target]);
+        let poster = read_stdout(&output);
+        assert!(poster.contains("Contains the second crate."), "{poster}");
+    }
+    let output = run_presmod(directory.path(), &["show", "--print"]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = read_stderr(&output);
+    assert!(message.contains("`second` in `crates/second`"), "{message}");
+}
+
+#[test]
+fn errors_for_a_rust_project_name_the_rust_settings() {
+    let directory = create_workspace("");
+    let manifest = directory.path().join("crates/second/Cargo.toml");
+    fs::write(&manifest, "[package\n").unwrap();
+    let output = run_presmod(directory.path(), &["check"]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = read_stderr(&output);
+    assert!(
+        message.contains("In the workspace member `crates/second`: "),
+        "{message}"
+    );
+    fs::remove_dir_all(directory.path().join("crates")).unwrap();
+    let output = run_presmod(directory.path(), &["check"]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = read_stderr(&output);
+    assert!(
+        message.contains("[workspace.metadata.presmod]"),
+        "{message}"
+    );
+    assert!(!message.contains("[tool.presmod]"), "{message}");
+}
+
 #[test]
 fn a_command_for_one_language_rejects_two_settings_tables() {
     let directory = copy_mixed_fixture(true);

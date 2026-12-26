@@ -32,7 +32,9 @@ use crate::layout::relative_project_path;
 use crate::loaded_diff::LoadedDiff;
 use crate::poster_output::{create_poster_markdown, render_poster};
 use crate::project::DiskReader;
-use crate::project_loading::{LoadOptions, LoadedProject, load_project, load_projects};
+use crate::project_loading::{
+    LoadOptions, LoadedProject, TargetBase, load_projects, load_target_project,
+};
 use crate::rules::Rule;
 use crate::rules::Severity;
 use crate::rules::{ProjectRuleSetting, write_rule_explanation, write_rule_list};
@@ -74,7 +76,7 @@ pub fn print_poster<W: Write>(
     format: PosterFormat,
 ) -> Result<(), CommandError> {
     let current_directory = options.current_directory;
-    let mut loaded = load_project(options)?;
+    let mut loaded = load_target_project(options, target, TargetBase::CurrentDirectory)?;
     let module = resolve_module(&loaded, target, current_directory)?;
     let kind = match format {
         PosterFormat::Markdown => RenderedKind::Markdown,
@@ -489,7 +491,7 @@ pub fn load_diff(
     let coverage = coverage_path
         .map(|path| read_coverage(path, current_directory))
         .transpose()?;
-    let mut loaded = load_revisions(revisions)?;
+    let mut loaded = load_revisions(revisions, paths)?;
     let project_root = loaded.new.project.settings.project_root.clone();
     let selection = select_paths(&project_root, current_directory, paths)?;
     let diff = create_project_diff(&mut loaded, &selection, coverage.as_ref())?;
@@ -656,7 +658,7 @@ mod tests {
     use crate::poster_output::render_poster;
     use crate::project_loading::LoadOptions;
     use crate::project_loading::{load_project, load_projects};
-    use crate::project_testing::{DEMO_FILES, write_project_directory};
+    use crate::project_testing::{DEMO_FILES, WORKSPACE_FILES, write_project_directory};
     use crate::terminal::{Spinner, StatusWriter};
     use anstream::AutoStream;
     use anstream::ColorChoice;
@@ -902,6 +904,44 @@ mod tests {
             ),
             "{status}"
         );
+    }
+
+    /// A path in one workspace member has no warning, although the other members do not check
+    /// it.
+    ///
+    /// The warning for a path without a checked file names the crates, or only the crate in the
+    /// `package` setting.
+    #[test]
+    fn a_path_in_one_workspace_member_has_no_warning() {
+        let check = |files: &[(&str, &str)], path: &str| {
+            let directory = write_project_directory(files);
+            let paths = [PathBuf::from(path)];
+            let check_options = CheckOptions {
+                paths: &paths,
+                format: ViolationFormat::Text,
+                coverage_paths: &[],
+                language: None,
+            };
+            let (result, output, status) = run_check_in(directory.path(), check_options);
+            result.unwrap();
+            assert!(
+                output.lines().all(|line| line.starts_with(path)),
+                "{output}"
+            );
+            status
+        };
+        let status = check(WORKSPACE_FILES, "crates/second");
+        assert!(!status.contains("warning:"), "{status}");
+        assert!(status.contains("Checked 1 file in"), "{status}");
+        let status = check(WORKSPACE_FILES, "crates/tool");
+        assert!(
+            status.contains("packages `first`, `second_crate`."),
+            "{status}"
+        );
+        let mut files = WORKSPACE_FILES.to_vec();
+        files[0].1 = "[workspace]\nmembers = [\"crates/*\"]\n[workspace.metadata.presmod]\npackage = \"first\"\n";
+        let status = check(&files, "crates/second");
+        assert!(status.contains("selected package `first`."), "{status}");
     }
 
     /// A file from standard input that is a checked file produces no warning.

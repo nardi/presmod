@@ -19,42 +19,40 @@ use crate::layout::{
 };
 use crate::settings::Settings;
 use crate::summaries::{FileSummary, TestModule};
+use crate::workspaces::normalize_crate_name;
 
-/// A crate that has a `src/lib.rs` file.
+/// The name of the library file of a crate without a `path` in its `[lib]` table.
+const DEFAULT_LIBRARY_PATH: &str = "src/lib.rs";
+
+/// A crate that has a library file.
 struct CrateCandidate {
     /// The crate name, with underscores in place of hyphens.
     name: String,
-    /// The directory of the source files, relative to the project root.
-    source_directory: String,
+    /// The library file, relative to the project root.
+    library_path: String,
 }
 
-/// Returns the crate name for a package name from `Cargo.toml`.
-fn normalize_crate_name(name: &str) -> String {
-    name.replace('-', "_")
-}
-
-/// Returns the crates in the project, which are the directories that contain
-/// `src/lib.rs`.
+/// Returns the crates in the project, which are the crate with the file in the
+/// `library_path` setting and the directories that contain `src/lib.rs`.
 fn find_crate_candidates(settings: &Settings, files: &[ProjectFile]) -> Vec<CrateCandidate> {
+    let crate_directory = settings.crate_directory.as_str();
+    let default_path = join_path(crate_directory, DEFAULT_LIBRARY_PATH);
+    let project_library = settings.library_path.as_ref().unwrap_or(&default_path);
     files
         .iter()
         .filter_map(|file| {
-            let source_directory = file
-                .path
-                .strip_suffix("/lib.rs")
-                .or_else(|| (file.path == "lib.rs").then_some(""))?;
-            let crate_directory = if source_directory == "src" {
-                ""
+            let name = if file.path == *project_library {
+                settings.project_name.as_deref().unwrap_or("crate")
+            } else if file.path == default_path {
+                // The `[lib]` table selects another file for the library.
+                return None;
             } else {
-                source_directory.strip_suffix("/src")?
-            };
-            let name = match crate_directory.rsplit('/').next() {
-                Some(name) if !name.is_empty() => normalize_crate_name(name),
-                _ => normalize_crate_name(settings.project_name.as_deref().unwrap_or("crate")),
+                let directory = file.path.strip_suffix(DEFAULT_LIBRARY_PATH)?;
+                split_path(directory.strip_suffix('/')?).1
             };
             Some(CrateCandidate {
-                name,
-                source_directory: source_directory.to_owned(),
+                name: normalize_crate_name(name),
+                library_path: file.path.clone(),
             })
         })
         .collect()
@@ -70,7 +68,7 @@ fn select_crate(
         return candidates
             .into_iter()
             .find(|candidate| candidate.name == name)
-            .ok_or_else(|| LayoutError::ConfiguredPackageNotFound {
+            .ok_or_else(|| LayoutError::ConfiguredCrateNotFound {
                 package: package.clone(),
             });
     }
@@ -85,7 +83,7 @@ fn select_crate(
     }
     match candidates.len() {
         1 => Ok(candidates.remove(0)),
-        _ => Err(LayoutError::PackageNotFound),
+        _ => Err(LayoutError::CrateNotFound),
     }
 }
 
@@ -99,7 +97,10 @@ pub fn discover_rust_layout(
     files: Vec<ProjectFile>,
 ) -> Result<ProjectLayout, LayoutError> {
     let selected = select_crate(settings, find_crate_candidates(settings, &files))?;
-    let package_root = selected.source_directory;
+    let library_path = selected.library_path;
+    let package_root = split_path(&library_path).0.to_owned();
+    // The build script is next to the library when the library is not in `src`.
+    let build_script = join_path(&settings.crate_directory, "build.rs");
     let package = selected.name;
     // The files below a directory make the file with the same name a package.
     let directories: BTreeSet<&str> = files
@@ -114,6 +115,7 @@ pub fn discover_rust_layout(
         };
         let (directory, name) = split_path(relative);
         let is_binary = (directory.is_empty() && name == "main.rs")
+            || file.path == build_script
             || directory == "bin"
             || directory.starts_with("bin/");
         if is_binary {
@@ -125,6 +127,7 @@ pub fn discover_rust_layout(
             directory,
             name,
             file,
+            file.path == library_path,
         ));
     }
     source_modules.sort_by(|first, second| first.file.path.cmp(&second.file.path));
@@ -207,7 +210,7 @@ pub fn find_external_test_files(
 
 /// Creates the record for the module in one file.
 ///
-/// The files `lib.rs` and `mod.rs` and a file `name.rs` next to a directory `name` are
+/// The library file, a file `mod.rs` and a file `name.rs` next to a directory `name` are
 /// packages, which correspond to an `__init__.py` file.
 fn create_rust_module(
     package: &str,
@@ -215,6 +218,7 @@ fn create_rust_module(
     directory: &str,
     name: &str,
     file: &ProjectFile,
+    is_root: bool,
 ) -> SourceModuleFile {
     let stem = name.strip_suffix(".rs").unwrap_or(name);
     let mut module_path = package.to_owned();
@@ -222,7 +226,6 @@ fn create_rust_module(
         module_path.push('.');
         module_path.push_str(part);
     }
-    let is_root = directory.is_empty() && stem == "lib";
     let has_directory = directories.contains(join_path(directory, stem).as_str());
     let is_package = is_root || stem == "mod" || has_directory;
     if !is_root && stem != "mod" {
@@ -260,6 +263,33 @@ mod tests {
                 modified: 0,
             })
             .collect()
+    }
+
+    /// A `path` in the `[lib]` table selects the library file, and the modules are in its
+    /// directory.
+    ///
+    /// The file `src/lib.rs` is then not a library, and `build.rs` is not a module.
+    #[test]
+    fn the_library_path_selects_the_crate() {
+        let settings = crate::settings::parse_language_settings(
+            crate::language::Language::Rust,
+            std::path::PathBuf::from("."),
+            "[package]\nname = \"demo\"\n[lib]\npath = \"./core.rs\"\n",
+        )
+        .unwrap();
+        let files = create_files(&["build.rs", "core.rs", "parse.rs", "src/lib.rs"]);
+        let layout = discover_rust_layout(&settings, files).unwrap();
+        let modules: Vec<&str> = layout
+            .source_modules
+            .iter()
+            .map(|module| module.module_path.as_str())
+            .collect();
+        assert_eq!(modules, ["demo", "demo.parse"]);
+        assert_eq!(layout.package_root, "");
+        assert_eq!(
+            discover_rust_layout(&settings, create_files(&["src/lib.rs"])).err(),
+            Some(LayoutError::CrateNotFound)
+        );
     }
 
     /// Returns the settings for a project with the name `demo`.
@@ -340,7 +370,7 @@ mod tests {
             &create_settings(),
             create_files(&["a/src/lib.rs", "b/src/lib.rs"]),
         );
-        assert_eq!(result.err(), Some(LayoutError::PackageNotFound));
+        assert_eq!(result.err(), Some(LayoutError::CrateNotFound));
     }
 
     /// The `package` setting selects its crate and rejects a crate that does not exist.
@@ -353,7 +383,7 @@ mod tests {
         let result = discover_rust_layout(&create_settings_with_package("c"), files);
         assert_eq!(
             result.err(),
-            Some(LayoutError::ConfiguredPackageNotFound {
+            Some(LayoutError::ConfiguredCrateNotFound {
                 package: "c".to_owned()
             })
         );

@@ -2,30 +2,45 @@
 //! `pyproject.toml`, the `[package.metadata.presmod]` table in `Cargo.toml` or a table in
 //! the settings file, and `LintScope`, which matches the `include` and `exclude` patterns.
 //!
+//! `SettingsSource` contains the texts for one project. A member of a Cargo workspace has
+//! two texts, because it inherits the settings in the `Cargo.toml` file of the workspace.
+//!
 //! The settings are read once for each command. All other modules receive them as a
 //! reference, so this module is the only place that knows the table layout.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
-use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::language::{
     Language, LanguageError, SETTINGS_FILE_NAME, detect_language, detect_languages,
     has_cpp_build_file, has_settings_file_table,
 };
+use crate::layout::{join_path, strip_directory};
 use crate::rules::Rule;
 use crate::rules::{RuleLevel, Severity};
+use crate::workspaces::{MemberLocation, find_enclosing_workspace, normalize_manifest_path};
 
 /// The settings for one project, from its project file or the settings file.
+#[derive(Clone)]
 pub struct Settings {
     /// The language of the project.
     pub language: Language,
-    /// The directory that contains the project file.
+    /// The directory that contains the project file, or the workspace root for a member
+    /// that a command loads from the workspace root.
     pub project_root: PathBuf,
+    /// The directory of the crate relative to the project root. It is empty except for a
+    /// member that a command loads from the workspace root.
+    pub crate_directory: String,
+    /// The value of `path` in the `[lib]` table of `Cargo.toml`, relative to the project
+    /// root, if the table has one.
+    pub library_path: Option<String>,
     /// The value of `name` in the `[project]` table of `pyproject.toml`, or in the
     /// `[package]` table of `Cargo.toml`, if the table has one.
     pub project_name: Option<String>,
@@ -45,18 +60,67 @@ pub struct Settings {
 }
 
 /// The `[tool.presmod.lint]` table.
+#[derive(Clone)]
 pub struct LintSettings {
     /// The files that the linter checks.
     pub scope: LintScope,
     /// The project levels from `[tool.presmod.lint.rules]`, with `None` for the default level.
     project_levels: [Option<RuleLevel>; Rule::COUNT],
-    /// The levels from `[tool.presmod.lint.per-path-rules]`, in the order of the table.
+    /// The levels from `[tool.presmod.lint.per-path-rules]`, in the order of the table. The
+    /// levels from the workspace come before the levels from the member.
     path_levels: Vec<PathLevels>,
 }
 
+/// The directory that the patterns in one settings table are relative to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PatternBase {
+    /// The project root.
+    ProjectRoot,
+    /// This directory below the project root, for the table of a member that a command
+    /// loads from the workspace root.
+    CrateDirectory(String),
+    /// The workspace root above the project root, for the inherited table of the member in
+    /// this directory of the workspace.
+    WorkspaceRoot(String),
+}
+
+impl PatternBase {
+    /// Returns the path for the comparison with a pattern, for a path relative to the
+    /// project root. The result is `None` for a path outside the directory.
+    fn rebase_path<'p>(&self, path: &'p str) -> Option<Cow<'p, str>> {
+        match self {
+            Self::ProjectRoot => Some(Cow::Borrowed(path)),
+            Self::CrateDirectory(directory) => strip_directory(path, directory).map(Cow::Borrowed),
+            Self::WorkspaceRoot(directory) => Some(Cow::Owned(join_path(directory, path))),
+        }
+    }
+}
+
+/// A list of patterns with the directory that they are relative to.
+#[derive(Clone)]
+struct PathPatterns {
+    /// The compiled patterns.
+    patterns: GlobSet,
+    /// The directory.
+    base: PatternBase,
+}
+
+impl PathPatterns {
+    /// Returns whether a pattern matches `path`, which is relative to the project root.
+    fn is_match(&self, path: &str) -> bool {
+        self.base
+            .rebase_path(path)
+            .is_some_and(|rebased| self.patterns.is_match(rebased.as_ref()))
+    }
+}
+
 /// The rule levels for the files that match one pattern.
+#[derive(Clone)]
 struct PathLevels {
-    /// The pattern as it is written in `pyproject.toml`.
+    /// The directory that the pattern is relative to, which also identifies the table that
+    /// contains the pattern.
+    base: PatternBase,
+    /// The pattern as it is written in the project file.
     pattern: String,
     /// The compiled pattern.
     matcher: GlobMatcher,
@@ -76,11 +140,12 @@ impl RuleLevels {
 }
 
 /// The files that the linter checks, from `include` and `exclude`.
+#[derive(Clone)]
 pub struct LintScope {
     /// The compiled `include` patterns.
-    include: GlobSet,
+    include: PathPatterns,
     /// The compiled `exclude` patterns.
-    exclude: GlobSet,
+    exclude: PathPatterns,
 }
 
 impl LintScope {
@@ -265,17 +330,286 @@ pub fn load_settings(start: &Path) -> Result<Settings, SettingsError> {
     load_language_settings(project_root, language)
 }
 
-/// Reads the settings of `language` from its project file in `project_root`.
+/// Reads the settings of `language` from its project file in `project_root`, and from the
+/// `Cargo.toml` file of the workspace for a member of a workspace.
 pub fn load_language_settings(
     project_root: PathBuf,
     language: Language,
 ) -> Result<Settings, SettingsError> {
-    let text = read_project_file(&project_root, language)?;
-    let mut settings = parse_language_settings(language, project_root, &text)?;
-    if language == Language::Cpp && settings.project_name.is_none() {
-        settings.project_name = read_cpp_project_name(&settings.project_root);
+    SettingsSource::find(language, project_root)?.load()
+}
+
+/// The `Cargo.toml` text of a workspace whose settings a member inherits.
+#[derive(Clone, Debug)]
+pub struct WorkspaceSource {
+    /// The place of the member.
+    pub location: MemberLocation,
+    /// The text, with the table from the settings file added.
+    pub text: String,
+}
+
+/// The texts that contain the settings for one project.
+#[derive(Clone, Debug)]
+pub struct SettingsSource {
+    /// The language of the project.
+    pub language: Language,
+    /// The project root. It is the workspace root for a member that a command loads from
+    /// the workspace root.
+    pub project_root: PathBuf,
+    /// The text of the project file, with the table from the settings file added.
+    pub text: String,
+    /// The workspace that contains the project, if it is a member of one.
+    pub workspace: Option<WorkspaceSource>,
+}
+
+impl SettingsSource {
+    /// Reads the texts for the project in `project_root` from the files on disk, with the
+    /// text of its workspace for a member of a Cargo workspace.
+    pub fn find(
+        language: Language,
+        project_root: PathBuf,
+    ) -> Result<SettingsSource, SettingsError> {
+        let member = match language {
+            Language::Rust => find_enclosing_workspace(&project_root),
+            Language::Python | Language::Cpp => None,
+        };
+        Self::read_from_disk(language, project_root, member)
     }
-    Ok(settings)
+
+    /// Reads the texts with `read_file`, which receives paths relative to the workspace root
+    /// for a member of a workspace, and relative to the project root for another project.
+    ///
+    /// A `Cargo.toml` file that is not in the workspace root counts as an empty file, because
+    /// a member in an old commit can have no workspace.
+    pub fn read(
+        language: Language,
+        project_root: PathBuf,
+        member: Option<MemberLocation>,
+        mut read_file: impl FnMut(&str) -> io::Result<String>,
+    ) -> Result<SettingsSource, SettingsError> {
+        let (base, directory) = match &member {
+            Some(location) => (&location.workspace_root, location.directory.as_str()),
+            None => (&project_root, ""),
+        };
+        let mut read_directory = |directory: &str, is_optional: bool| {
+            let absolute = base.join(directory);
+            let name = language.project_file_name();
+            let text = match read_file(&join_path(directory, name)) {
+                Ok(text) => text,
+                Err(error) if is_optional && error.kind() == io::ErrorKind::NotFound => {
+                    String::new()
+                }
+                Err(error) => {
+                    return Err(SettingsError::Unreadable {
+                        path: absolute.join(name),
+                        message: error.to_string(),
+                    });
+                }
+            };
+            let settings_text = read_file(&join_path(directory, SETTINGS_FILE_NAME)).ok();
+            merge_settings_file(language, &absolute, &text, settings_text.as_deref())
+        };
+        // A language without a project file reads the settings file only, which is optional.
+        let text = read_directory(directory, !language.has_project_file())?;
+        let workspace_text = member
+            .is_some()
+            .then(|| read_directory("", true))
+            .transpose()?;
+        Ok(SettingsSource {
+            language,
+            text,
+            workspace: member
+                .zip(workspace_text)
+                .map(|(location, text)| WorkspaceSource { location, text }),
+            project_root,
+        })
+    }
+
+    /// Reads the texts from the files on disk.
+    pub fn read_from_disk(
+        language: Language,
+        project_root: PathBuf,
+        member: Option<MemberLocation>,
+    ) -> Result<SettingsSource, SettingsError> {
+        let base = member
+            .as_ref()
+            .map_or(&project_root, |location| &location.workspace_root)
+            .clone();
+        Self::read(language, project_root, member, |path| {
+            std::fs::read_to_string(base.join(path))
+        })
+    }
+
+    /// Reads the settings from the texts, and the name of a C/C++ project from its build
+    /// file on disk.
+    pub fn load(&self) -> Result<Settings, SettingsError> {
+        let mut settings = self.parse()?;
+        if self.language == Language::Cpp && settings.project_name.is_none() {
+            settings.project_name = read_cpp_project_name(&settings.project_root);
+        }
+        Ok(settings)
+    }
+
+    /// Returns the `lint` tables in the texts, which decide the linter configuration.
+    pub fn lint_tables(&self) -> [Option<toml::Value>; 2] {
+        let workspace = self.workspace.as_ref();
+        [
+            read_lint_table(self.language, &self.text),
+            workspace.and_then(|workspace| read_lint_table(self.language, &workspace.text)),
+        ]
+    }
+
+    /// Returns the location of the member that a command loads from the workspace root, or
+    /// `None` for another project.
+    fn loaded_member(&self) -> Option<&MemberLocation> {
+        self.workspace
+            .as_ref()
+            .map(|workspace| &workspace.location)
+            .filter(|location| location.workspace_root == self.project_root)
+    }
+
+    /// Returns the cache directory for the `cache-dir` settings of the project and of its
+    /// workspace.
+    ///
+    /// A cache in a directory of the workspace has a subdirectory for each member, and the
+    /// commands in the workspace root and in the member use different ones. The file paths
+    /// in their cache entries differ, so a shared cache would lose entries each time.
+    fn select_cache_directory(&self, own: Option<&str>, inherited: Option<&str>) -> PathBuf {
+        const DEFAULT_NAME: &str = ".presmod_cache";
+        let Some(WorkspaceSource { location, .. }) = &self.workspace else {
+            return self.project_root.join(own.unwrap_or(DEFAULT_NAME));
+        };
+        let workspace_root = &location.workspace_root;
+        let member_root = workspace_root.join(&location.directory);
+        let is_loaded_from_workspace = self.loaded_member().is_some();
+        let directory = match (own, inherited) {
+            (Some(own), _) => member_root.join(own),
+            (None, Some(inherited)) => workspace_root.join(inherited),
+            (None, None) if is_loaded_from_workspace => workspace_root.join(DEFAULT_NAME),
+            (None, None) => return member_root.join(DEFAULT_NAME),
+        };
+        if is_loaded_from_workspace {
+            directory.join("members").join(&location.directory)
+        } else if own.is_some() {
+            directory
+        } else {
+            directory.join("member-roots").join(&location.directory)
+        }
+    }
+
+    /// Reads the settings from the texts.
+    ///
+    /// A key in the table of a member replaces the same key in the table of the workspace.
+    /// In the `lint` table, this applies to each rule, and the levels for paths in the member
+    /// replace the levels for paths in the workspace. A member does not inherit `package`,
+    /// because this key selects one crate in the workspace root.
+    pub fn parse(&self) -> Result<Settings, SettingsError> {
+        let language = self.language;
+        let project_file = |root: &Path| root.join(language.project_file_name());
+        let (path, own_base) = match self.loaded_member() {
+            Some(location) => (
+                project_file(&location.workspace_root.join(&location.directory)),
+                PatternBase::CrateDirectory(location.directory.clone()),
+            ),
+            None => (project_file(&self.project_root), PatternBase::ProjectRoot),
+        };
+        let (file, table) = read_settings_table(language, &path, &self.text)?;
+        let mut hasher = Xxh3::new();
+        hasher.update(self.text.as_bytes());
+        let mut inherited = PresmodTable::default();
+        let mut workspace_base = PatternBase::ProjectRoot;
+        if let Some(workspace) = &self.workspace {
+            let path = project_file(&workspace.location.workspace_root);
+            (_, inherited) = read_settings_table(language, &path, &workspace.text)?;
+            // The separator keeps the hash different when text moves between the files.
+            hasher.update(&[0]);
+            hasher.update(workspace.text.as_bytes());
+            if self.loaded_member().is_none() {
+                workspace_base = PatternBase::WorkspaceRoot(workspace.location.directory.clone());
+            }
+        }
+        let name_table = match language {
+            Language::Python => file.get("project"),
+            Language::Rust => file.get("package"),
+            Language::Cpp => None,
+        };
+        let project_name = name_table
+            .and_then(|table| table.get("name"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        let crate_directory = self
+            .loaded_member()
+            .map(|location| location.directory.clone())
+            .unwrap_or_default();
+        let library_path = file
+            .get("lib")
+            .filter(|_| language == Language::Rust)
+            .and_then(|table| table.get("path"))
+            .and_then(toml::Value::as_str)
+            .and_then(normalize_manifest_path)
+            .map(|path| join_path(&crate_directory, &path));
+        let cache_dir =
+            self.select_cache_directory(table.cache_dir.as_deref(), inherited.cache_dir.as_deref());
+        let lint = create_lint_settings(
+            language,
+            (inherited.lint.unwrap_or_default(), workspace_base),
+            (table.lint.unwrap_or_default(), own_base),
+        )?;
+        Ok(Settings {
+            language,
+            project_root: self.project_root.clone(),
+            crate_directory,
+            library_path,
+            project_name,
+            package: table.package,
+            test_root: table
+                .test_root
+                .or(inherited.test_root)
+                .map(|root| root.trim_end_matches('/').to_owned()),
+            cache_dir,
+            test_attributes: table
+                .test_attributes
+                .or(inherited.test_attributes)
+                .unwrap_or_default(),
+            lint,
+            fingerprint: hasher.digest(),
+        })
+    }
+}
+
+/// Returns the parsed project file and its table with the `presmod` settings. The errors
+/// contain `path`.
+fn read_settings_table(
+    language: Language,
+    path: &Path,
+    text: &str,
+) -> Result<(toml::Table, PresmodTable), SettingsError> {
+    let invalid = |error: toml::de::Error| SettingsError::Invalid {
+        path: path.to_path_buf(),
+        message: error.message().to_owned(),
+    };
+    let file: toml::Table = text.parse().map_err(invalid)?;
+    let table = match read_presmod_value(language, &file) {
+        Some(value) => value.clone().try_into().map_err(invalid)?,
+        None => PresmodTable::default(),
+    };
+    // Only the last segment of an attribute path is compared, so a path never matches.
+    if let Some(name) = table
+        .test_attributes
+        .iter()
+        .flatten()
+        .find(|name| syn::parse_str::<syn::Ident>(name).is_err())
+    {
+        return Err(SettingsError::Invalid {
+            path: path.to_path_buf(),
+            message: format!(
+                "`test-attributes` contains `{name}`, which is not an attribute name. For an \
+                 attribute with a path, use the last segment, such as `my_test` for \
+                 `#[my_crate::my_test]`."
+            ),
+        });
+    }
+    Ok((file, table))
 }
 
 /// Returns the project name of a C/C++ project, which is the name in the `project` call
@@ -323,24 +657,8 @@ pub(crate) fn find_project_call_name(text: &str) -> Option<String> {
 /// Returns the text of the project file of `language` in `project_root`, with the table
 /// from the settings file added as `merge_settings_file` describes.
 pub fn read_project_file(project_root: &Path, language: Language) -> Result<String, SettingsError> {
-    let path = project_root.join(language.project_file_name());
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        // A language without a project file reads the settings file only, which is optional.
-        Err(error)
-            if !language.has_project_file() && error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            String::new()
-        }
-        Err(error) => {
-            return Err(SettingsError::Unreadable {
-                path,
-                message: error.to_string(),
-            });
-        }
-    };
-    let settings_text = std::fs::read_to_string(project_root.join(SETTINGS_FILE_NAME)).ok();
-    merge_settings_file(language, project_root, &text, settings_text.as_deref())
+    SettingsSource::read_from_disk(language, project_root.to_path_buf(), None)
+        .map(|source| source.text)
 }
 
 /// Returns the text of a project file with the settings of `language` from the text of
@@ -557,86 +875,66 @@ pub fn parse_language_settings(
     project_root: PathBuf,
     text: &str,
 ) -> Result<Settings, SettingsError> {
-    let invalid = |message: &str| SettingsError::Invalid {
-        path: project_root.join(language.project_file_name()),
-        message: message.to_owned(),
-    };
-    let file: toml::Table = text
-        .parse()
-        .map_err(|error: toml::de::Error| invalid(error.message()))?;
-    let name_table = match language {
-        Language::Python => file.get("project"),
-        Language::Rust => file.get("package"),
-        Language::Cpp => None,
-    };
-    let project_name = name_table
-        .and_then(|table| table.get("name"))
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned);
-    let table: PresmodTable = match read_presmod_value(language, &file) {
-        Some(value) => value
-            .clone()
-            .try_into()
-            .map_err(|error: toml::de::Error| invalid(error.message()))?,
-        None => PresmodTable::default(),
-    };
-    let test_attributes = table.test_attributes.unwrap_or_default();
-    // Only the last segment of an attribute path is compared, so a path never matches.
-    if let Some(name) = test_attributes
-        .iter()
-        .find(|name| syn::parse_str::<syn::Ident>(name).is_err())
-    {
-        return Err(invalid(&format!(
-            "`test-attributes` contains `{name}`, which is not an attribute name. For an attribute with a path, use the last segment, such as `my_test` for `#[my_crate::my_test]`"
-        )));
-    }
-    let lint = create_lint_settings(language, table.lint.unwrap_or_default())?;
-    let cache_dir = project_root.join(table.cache_dir.as_deref().unwrap_or(".presmod_cache"));
-    Ok(Settings {
+    SettingsSource {
         language,
-        project_name,
-        package: table.package,
-        test_root: table
-            .test_root
-            .map(|root| root.trim_end_matches('/').to_owned()),
-        cache_dir,
-        test_attributes,
-        lint,
-        fingerprint: xxh3_64(text.as_bytes()),
         project_root,
-    })
+        text: text.to_owned(),
+        workspace: None,
+    }
+    .parse()
 }
 
-/// Compiles the scope and the rule levels in the `[tool.presmod.lint]` table.
+/// Compiles the scope and the rule levels in the `[tool.presmod.lint]` tables of the
+/// workspace and of the project, each with the directory that its patterns are relative to.
 fn create_lint_settings(
     language: Language,
-    table: LintTable,
+    (inherited, inherited_base): (LintTable, PatternBase),
+    (own, own_base): (LintTable, PatternBase),
 ) -> Result<LintSettings, SettingsError> {
-    let include = table.include.unwrap_or_else(|| {
-        vec![format!(
-            "**/*.{{{}}}",
-            language.source_extensions().join(",")
-        )]
-    });
-    let exclude = table.exclude.unwrap_or_else(|| {
-        language
-            .default_lint_excludes()
-            .iter()
-            .map(|pattern| (*pattern).to_owned())
-            .collect()
-    });
-    let scope = LintScope {
-        include: compile_patterns(&include)?,
-        exclude: compile_patterns(&exclude)?,
+    let select_patterns = |own: Option<Vec<String>>,
+                           inherited: Option<Vec<String>>,
+                           default: Vec<String>|
+     -> Result<PathPatterns, SettingsError> {
+        let (patterns, base) = match (own, inherited) {
+            (None, Some(inherited)) => (inherited, &inherited_base),
+            (own, _) => (own.unwrap_or(default), &own_base),
+        };
+        Ok(PathPatterns {
+            patterns: compile_patterns(&patterns)?,
+            base: base.clone(),
+        })
     };
-    let project_levels = read_levels(table.rules.unwrap_or_default())?;
+    let default_include = vec![format!(
+        "**/*.{{{}}}",
+        language.source_extensions().join(",")
+    )];
+    let default_exclude = language
+        .default_lint_excludes()
+        .iter()
+        .map(|pattern| (*pattern).to_owned())
+        .collect();
+    let scope = LintScope {
+        include: select_patterns(own.include, inherited.include, default_include)?,
+        exclude: select_patterns(own.exclude, inherited.exclude, default_exclude)?,
+    };
+    let inherited_levels = read_levels(inherited.rules.unwrap_or_default())?;
+    let mut project_levels = read_levels(own.rules.unwrap_or_default())?;
+    for (level, inherited_level) in project_levels.iter_mut().zip(inherited_levels) {
+        *level = level.or(inherited_level);
+    }
     let mut path_levels = Vec::new();
-    for (pattern, levels) in table.per_path_rules.unwrap_or_default() {
-        path_levels.push(PathLevels {
-            matcher: compile_pattern(&pattern)?.compile_matcher(),
-            levels: read_levels(levels)?,
-            pattern,
-        });
+    for (table, base) in [
+        (inherited.per_path_rules, inherited_base),
+        (own.per_path_rules, own_base),
+    ] {
+        for (pattern, levels) in table.unwrap_or_default() {
+            path_levels.push(PathLevels {
+                base: base.clone(),
+                matcher: compile_pattern(&pattern)?.compile_matcher(),
+                levels: read_levels(levels)?,
+                pattern,
+            });
+        }
     }
     Ok(LintSettings {
         scope,
@@ -687,36 +985,40 @@ impl LintSettings {
     /// Returns the level of each rule for the file at `path`, relative to the project root.
     ///
     /// A level for a path replaces the project level, and the project level replaces the
-    /// default level.
+    /// default level. A level for a path in a member replaces the level for the path in its
+    /// workspace.
     pub fn levels_for(&self, path: &str) -> Result<RuleLevels, SettingsError> {
         let mut levels = RuleLevels(Rule::ALL.map(Rule::default_level));
-        let mut sources: [Option<&str>; Rule::COUNT] = [None; Rule::COUNT];
+        let mut sources: [Option<&PathLevels>; Rule::COUNT] = [None; Rule::COUNT];
         for rule in Rule::ALL {
             if let Some(level) = self.project_levels[rule.index()] {
                 levels.0[rule.index()] = level;
             }
         }
-        for path_levels in self
-            .path_levels
-            .iter()
-            .filter(|entry| entry.matcher.is_match(path))
-        {
+        for path_levels in self.path_levels.iter().filter(|entry| {
+            entry
+                .base
+                .rebase_path(path)
+                .is_some_and(|rebased| entry.matcher.is_match(rebased.as_ref()))
+        }) {
             for rule in Rule::ALL {
                 let Some(level) = path_levels.levels[rule.index()] else {
                     continue;
                 };
                 match sources[rule.index()] {
-                    Some(first_pattern) if levels.0[rule.index()] != level => {
+                    Some(first)
+                        if first.base == path_levels.base && levels.0[rule.index()] != level =>
+                    {
                         return Err(SettingsError::ConflictingLevels {
                             rule,
                             path: path.to_owned(),
-                            first_pattern: first_pattern.to_owned(),
+                            first_pattern: first.pattern.clone(),
                             second_pattern: path_levels.pattern.clone(),
                         });
                     }
                     _ => {
                         levels.0[rule.index()] = level;
-                        sources[rule.index()] = Some(&path_levels.pattern);
+                        sources[rule.index()] = Some(path_levels);
                     }
                 }
             }
@@ -729,16 +1031,18 @@ impl LintSettings {
 mod tests {
     //! Shows how the project settings are parsed and checked.
     use super::{
-        LintScope, LintSettings, RuleLevels, Settings, SettingsError, created_settings_path,
-        find_project, find_project_call_name, find_project_languages, find_project_root,
-        load_language_settings, load_settings, merge_settings_file, parse_language_settings,
-        parse_settings, presmod_settings_path, read_lint_table, read_project_file,
+        LintScope, LintSettings, RuleLevels, Settings, SettingsError, SettingsSource,
+        WorkspaceSource, created_settings_path, find_project, find_project_call_name,
+        find_project_languages, find_project_root, load_language_settings, load_settings,
+        merge_settings_file, parse_language_settings, parse_settings, presmod_settings_path,
+        read_lint_table, read_project_file,
     };
     use crate::language::Language;
-    use crate::project_testing::write_project_directory;
+    use crate::project_testing::{DEMO_FILES, WORKSPACE_FILES, write_project_directory};
     use crate::rules::Rule;
     use crate::rules::RuleLevel;
     use crate::rules::Severity;
+    use crate::workspaces::MemberLocation;
     use std::path::Path;
     use std::path::PathBuf;
 
@@ -765,6 +1069,208 @@ mod tests {
             Some(&["workspace", "metadata", "presmod"][..])
         );
         assert_eq!(presmod_settings_path(Language::Rust, &empty), None);
+    }
+
+    /// Returns the settings of the member `crates/first` in the workspace `/project`, for the
+    /// texts of the two `Cargo.toml` files. The project root is the workspace root or the
+    /// directory of the member.
+    fn member_settings(
+        project_root: &str,
+        member_text: &str,
+        workspace_text: &str,
+    ) -> Result<Settings, SettingsError> {
+        SettingsSource {
+            language: Language::Rust,
+            project_root: PathBuf::from(project_root),
+            text: member_text.to_owned(),
+            workspace: Some(WorkspaceSource {
+                location: MemberLocation {
+                    workspace_root: PathBuf::from("/project"),
+                    directory: "crates/first".to_owned(),
+                },
+                text: workspace_text.to_owned(),
+            }),
+        }
+        .parse()
+    }
+
+    /// A member inherits each key of the workspace table that its own table does not contain,
+    /// except `package`.
+    ///
+    /// The patterns are relative to the directory of their file, so a command in the workspace
+    /// root and a command in the member give the same levels.
+    #[test]
+    fn a_member_inherits_the_settings_of_the_workspace() {
+        let workspace_text = r#"
+[workspace.metadata.presmod]
+package = "other"
+test-root = "checks"
+[workspace.metadata.presmod.lint]
+include = ["crates/*/src/**"]
+exclude = ["crates/first/src/old.rs"]
+rules = { PMD001 = "off", PMD006 = "error" }
+[workspace.metadata.presmod.lint.per-path-rules]
+"crates/first/src/a.rs" = { PMC001 = "off", PMT001 = "off" }
+"#;
+        let member_text = r#"
+[package]
+name = "first"
+[lib]
+path = "src/core.rs"
+[package.metadata.presmod.lint]
+rules = { PMD001 = "warning" }
+[package.metadata.presmod.lint.per-path-rules]
+"src/a.rs" = { PMC001 = "warning" }
+"#;
+        for (project_root, prefix) in [("/project", "crates/first/"), ("/project/crates/first", "")]
+        {
+            let settings = member_settings(project_root, member_text, workspace_text).unwrap();
+            assert_eq!(settings.package, None);
+            assert_eq!(settings.test_root.as_deref(), Some("checks"));
+            assert_eq!(settings.library_path, Some(format!("{prefix}src/core.rs")));
+            let lint = &settings.lint;
+            assert!(lint.scope.contains(&format!("{prefix}src/a.rs")));
+            assert!(!lint.scope.contains(&format!("{prefix}src/old.rs")));
+            assert!(!lint.scope.contains(&format!("{prefix}benches/a.rs")));
+            assert_eq!(
+                lint.project_level(Rule::MissingModuleDocs),
+                RuleLevel::Reported(Severity::Warning)
+            );
+            assert_eq!(
+                lint.project_level(Rule::GeneratedTitle),
+                RuleLevel::Reported(Severity::Error)
+            );
+            let levels = lint.levels_for(&format!("{prefix}src/a.rs")).unwrap();
+            assert_eq!(
+                levels.level(Rule::UndemonstratedItem),
+                RuleLevel::Reported(Severity::Warning)
+            );
+            assert_eq!(levels.level(Rule::MissingTestModule), RuleLevel::Off);
+        }
+    }
+
+    /// The patterns in the table of a member replace the patterns of the workspace, and are
+    /// relative to the directory of the member.
+    #[test]
+    fn a_member_replaces_the_patterns_of_the_workspace() {
+        let settings = member_settings(
+            "/project",
+            "[package.metadata.presmod.lint]\nexclude = [\"src/new.rs\"]\n",
+            "[workspace.metadata.presmod.lint]\nexclude = [\"**/old.rs\"]\n",
+        )
+        .unwrap();
+        assert!(!settings.lint.scope.contains("crates/first/src/new.rs"));
+        assert!(settings.lint.scope.contains("crates/first/src/old.rs"));
+        assert!(!settings.lint.scope.contains("crates/second/src/old.rs"));
+    }
+
+    /// Each member has its own cache directory, and a command in the workspace root and a
+    /// command in the member use different ones.
+    #[test]
+    fn a_member_has_separate_cache_directories() {
+        let own = "[package.metadata.presmod]\ncache-dir = \"own\"\n";
+        let inherited = "[workspace.metadata.presmod]\ncache-dir = \"build\"\n";
+        for (member_text, workspace_text, from_workspace, from_member) in [
+            (
+                "",
+                "",
+                "/project/.presmod_cache/members/crates/first",
+                "/project/crates/first/.presmod_cache",
+            ),
+            (
+                "",
+                inherited,
+                "/project/build/members/crates/first",
+                "/project/build/member-roots/crates/first",
+            ),
+            (
+                own,
+                inherited,
+                "/project/crates/first/own/members/crates/first",
+                "/project/crates/first/own",
+            ),
+        ] {
+            let select = |project_root: &str| {
+                member_settings(project_root, member_text, workspace_text)
+                    .unwrap()
+                    .cache_dir
+            };
+            assert_eq!(select("/project"), PathBuf::from(from_workspace));
+            assert_eq!(select("/project/crates/first"), PathBuf::from(from_member));
+        }
+    }
+
+    /// An error in the workspace table names the `Cargo.toml` file of the workspace, and a
+    /// change in either file changes the fingerprint.
+    #[test]
+    fn the_workspace_text_is_part_of_the_settings() {
+        let invalid = "[workspace.metadata.presmod]\nunknown = 1\n";
+        let error = member_settings("/project", "", invalid).err().unwrap();
+        // The separator in an error message depends on the operating system.
+        let manifest = Path::new("/project").join("Cargo.toml");
+        let start = format!("`{}` is not valid", manifest.display());
+        assert!(error.to_string().starts_with(&start), "{error}");
+        let fingerprint = |member: &str, workspace: &str| {
+            member_settings("/project", member, workspace)
+                .unwrap()
+                .fingerprint
+        };
+        assert_ne!(fingerprint("", ""), fingerprint("", "#"));
+        assert_ne!(fingerprint("#", ""), fingerprint("", "#"));
+    }
+
+    /// `SettingsSource::find` reads the workspace text for a member on disk, and the lint
+    /// tables of both files are the linter configuration.
+    #[test]
+    fn a_member_on_disk_finds_the_text_of_its_workspace() {
+        let directory = write_project_directory(WORKSPACE_FILES);
+        let member = directory.path().join("crates/first");
+        let source = SettingsSource::find(Language::Rust, member.clone()).unwrap();
+        assert!(source.workspace.is_some());
+        assert!(source.lint_tables().iter().all(Option::is_some));
+        assert_eq!(
+            load_settings(&directory.path().join("crates/second/src"))
+                .unwrap()
+                .lint
+                .project_level(Rule::UndemonstratedItem),
+            RuleLevel::Off
+        );
+        let python = write_project_directory(DEMO_FILES);
+        let source =
+            SettingsSource::read_from_disk(Language::Python, python.path().to_path_buf(), None)
+                .unwrap();
+        assert_eq!(source.load().unwrap().project_name.as_deref(), Some("demo"));
+    }
+
+    /// A project file that cannot be read is an error, and a workspace file that does not
+    /// exist counts as empty.
+    #[test]
+    fn a_missing_workspace_file_counts_as_empty() {
+        let location = MemberLocation {
+            workspace_root: PathBuf::from("/project"),
+            directory: "first".to_owned(),
+        };
+        let read = |existing: &'static str| {
+            SettingsSource::read(
+                Language::Rust,
+                PathBuf::from("/project"),
+                Some(location.clone()),
+                move |path| match path == existing {
+                    true => Ok(String::new()),
+                    false => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                },
+            )
+        };
+        assert_eq!(
+            read("first/Cargo.toml").unwrap().workspace.unwrap().text,
+            ""
+        );
+        let error = read("Cargo.toml").err().unwrap();
+        let manifest = Path::new("/project").join("first").join("Cargo.toml");
+        assert!(
+            error.to_string().contains(&manifest.display().to_string()),
+            "{error}"
+        );
     }
 
     /// Settings without a `tool.presmod` table use the default values.
@@ -832,6 +1338,34 @@ PMC001 = "off"
         assert_eq!(
             legacy.level(Rule::MissingModuleDocs),
             RuleLevel::Reported(Severity::Warning)
+        );
+    }
+
+    /// A member inherits `test-attributes` from the workspace table, and its own list
+    /// replaces the inherited one.
+    #[test]
+    fn a_member_inherits_the_test_attributes() {
+        let read = |own: &str| {
+            let directory = write_project_directory(&[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"first\"]\n\n[workspace.metadata.presmod]\ntest-attributes = [\"shared\"]\n",
+                ),
+                (
+                    "first/Cargo.toml",
+                    &format!("[package]\nname = \"first\"\n{own}"),
+                ),
+            ]);
+            SettingsSource::find(Language::Rust, directory.path().join("first"))
+                .unwrap()
+                .load()
+                .unwrap()
+                .test_attributes
+        };
+        assert_eq!(read(""), ["shared"]);
+        assert_eq!(
+            read("[package.metadata.presmod]\ntest-attributes = [\"own\"]\n"),
+            ["own"]
         );
     }
 
