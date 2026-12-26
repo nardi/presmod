@@ -14,7 +14,7 @@ use pulldown_latex::config::DisplayMode;
 use pulldown_latex::{RenderConfig, Storage, push_mathml};
 
 use crate::highlighting::{NameKind, NameKinds, write_escaped_html, write_highlighted_code};
-use crate::imports::ImportBinding;
+use crate::imports::{ImportBinding, ImportLocation};
 use crate::index::{ModuleId, NameTarget, ProjectIndex};
 use crate::markdown::markdown_options;
 use crate::poster_model::{ChapterHeading, EntryOrigin, InterfaceSection, Poster};
@@ -137,7 +137,11 @@ pub(crate) fn insert_file_name_kinds(
             DefinitionKindName::Attribute => {}
         }
     }
-    for import in &summary.imports {
+    let visible_imports = summary
+        .imports
+        .iter()
+        .filter(|import| import.location != ImportLocation::Chapter);
+    for import in visible_imports {
         let bound_name = match &import.binding {
             ImportBinding::Module { bound_name, .. } => {
                 names.insert(bound_name, NameKind::Module);

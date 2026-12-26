@@ -21,7 +21,9 @@ use crate::poster_model::{
     CoverageState, Definition, DefinitionKind, EntryOrigin, InterfaceEntry, InterfaceSection,
 };
 use crate::rules::Rule;
-use crate::rust::imports::{UseScope, collect_rust_imports, find_child_modules};
+use crate::rust::imports::{
+    UseScope, collect_chapter_imports, collect_rust_imports, find_child_modules,
+};
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
 use crate::summaries::{AllItem, AllItems, CInterface};
@@ -436,6 +438,7 @@ fn summarize_tests(items: &[Item], module_path: &str) -> FileSummary {
             child_modules: &child_modules,
         };
         imports = collect_rust_imports(body, &scope);
+        imports.extend(collect_chapter_imports(body, &scope.module_path));
         for item in body {
             match item {
                 _ if is_test_function(item) => {

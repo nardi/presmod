@@ -18,6 +18,9 @@ pub enum ImportLocation {
     TypeChecking,
     /// The import is inside a function.
     Function,
+    /// The import is in a chapter of a Rust `tests` module. The import rules check it,
+    /// but it binds no name in the namespace of the test file.
+    Chapter,
 }
 
 /// The name that an import binds and the object that it binds the name to.
