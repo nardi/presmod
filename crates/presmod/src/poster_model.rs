@@ -6,6 +6,8 @@
 //! refer to an entry, and which rule violation explains a missing part. The frontends
 //! create the sections, and `posters.rs` combines them.
 
+use std::borrow::Cow;
+
 use ruff_python_ast::Stmt;
 use ruff_text_size::TextRange;
 
@@ -198,6 +200,31 @@ pub struct Demonstration<'a> {
     /// macro calls. For a test function in a `proptest!` call, it also includes the
     /// tokens in the arguments. The list is empty for a Python test function.
     pub identifiers: Vec<String>,
+}
+
+/// Returns the name of an anchor, with `-` in place of each character that is not an ASCII
+/// letter, a digit, `_`, `-` or `.`.
+///
+/// A Python or Rust name is unchanged. The name of a C/C++ test case is a string, so it can
+/// contain spaces and punctuation that a link cannot contain.
+pub fn format_anchor_name(name: &str) -> Cow<'_, str> {
+    if name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "_-.".contains(character))
+    {
+        return Cow::Borrowed(name);
+    }
+    Cow::Owned(
+        name.chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || "_-.".contains(character) {
+                    character
+                } else {
+                    '-'
+                }
+            })
+            .collect(),
+    )
 }
 
 /// The anchor for a demonstration, which is unique on its poster.
@@ -457,6 +484,7 @@ mod tests {
         Demonstration, DemonstrationAnchor, DemonstrationsSection, EntryOrigin, IndentedCode,
         InterfaceEntry, InterfaceSection, ItemUse, Numbering, Poster, PosterKind, PosterTestFile,
         Signature, SignatureParameter, TestFileItem, find_extern_item, find_external_import,
+        format_anchor_name,
     };
     use crate::imports::ImportBinding;
     use crate::imports::ImportSummary;
@@ -1031,5 +1059,16 @@ mod tests {
         let demonstration = poster.demonstrations.demonstrations().next().unwrap();
         assert!(demonstration.identifiers.contains(&"start".to_owned()));
         assert!(demonstration.statements.is_empty());
+    }
+
+    /// The function `format_anchor_name` keeps a name that a link can contain and replaces
+    /// each other character with `-`.
+    #[test]
+    fn anchor_names_contain_only_link_characters() {
+        assert!(matches!(
+            format_anchor_name("Suite.test_a-b"),
+            std::borrow::Cow::Borrowed("Suite.test_a-b")
+        ));
+        assert_eq!(format_anchor_name("parses a word!"), "parses-a-word-");
     }
 }

@@ -60,12 +60,20 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         .collect();
     let base = match role {
         FileRole::SourceModule { package } => RelativeImportBase::Package(package),
-        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
-            RelativeImportBase::TestFile
-        }
+        FileRole::TestFile
+        | FileRole::RustModule { .. }
+        | FileRole::RustTests { .. }
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => RelativeImportBase::TestFile,
     };
     let mut imports = collect_imports(source, base);
     let mut extern_items = Vec::new();
+    let extern_headers = source
+        .cython
+        .as_ref()
+        .map(|cython| cython.extern_headers.clone())
+        .unwrap_or_default();
     if let Some(cython) = &source.cython {
         // The recovered Python parse reads `from m cimport a, b` as `from m import
         // cimport, a, b`, so each import on the line of a `cimport` statement is removed
@@ -104,7 +112,12 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
                 .collect();
             mark_interface_imports(&mut imports, &names, &declaration_names);
         }
-        FileRole::TestFile | FileRole::RustModule { .. } | FileRole::RustTests { .. } => {
+        FileRole::TestFile
+        | FileRole::RustModule { .. }
+        | FileRole::RustTests { .. }
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => {
             for definition in &definition_nodes {
                 match definition.statement {
                     DefinitionStatement::Function(_) if is_test_function_name(definition.name) => {
@@ -133,6 +146,7 @@ pub fn summarize_python_file(source: &SourceFile, role: FileRole<'_>) -> FileSum
         extern_items,
         c_interface,
         tests,
+        extern_headers,
         has_macro_items: false,
         test_module: TestModule::Absent,
     }
@@ -439,5 +453,25 @@ mod tests {
         let python =
             summarize_python_file(&python_source, FileRole::SourceModule { package: "demo" });
         assert_eq!(python.c_interface, crate::summaries::CInterface::Empty);
+    }
+
+    /// The summary of a Cython file lists the headers of its `cdef extern from` statements.
+    #[test]
+    fn a_cython_summary_lists_the_extern_headers() {
+        let source = SourceFile::parse(
+            Language::Python,
+            "_ffi.pyx".to_owned(),
+            "cdef extern from \"_ffi.h\":\n    int run()\n".to_owned(),
+        );
+        let summary = summarize_python_file(&source, FileRole::SourceModule { package: "demo" });
+        assert_eq!(summary.extern_headers.len(), 1);
+        assert_eq!(summary.extern_headers[0].header, "_ffi.h");
+        let plain = SourceFile::parse(
+            Language::Python,
+            "plain.py".to_owned(),
+            "x = 1\n".to_owned(),
+        );
+        let summary = summarize_python_file(&plain, FileRole::SourceModule { package: "demo" });
+        assert!(summary.extern_headers.is_empty());
     }
 }

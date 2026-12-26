@@ -1,13 +1,14 @@
 //! Contains `scan_cython`, which reads the Cython-specific declarations of a `.pyx` or
-//! `.pxd` file: `cimport` statements, `cdef`/`cpdef` declarations and `cdef extern`
-//! blocks.
+//! `.pxd` file: `cimport` statements, `cdef`/`cpdef` declarations, `cdef extern` blocks
+//! and the headers of `cdef extern from` statements.
 //!
 //! The Python parser recovers from the Cython syntax, but it does not represent `cdef`
 //! or `cimport`, so this module scans the file by lines. Outside `cdef extern` blocks,
 //! only lines that start at the first column count, so the declarations inside a
 //! function or class body are not read.
 
-use crate::summaries::{DefinitionKindName, ExternItem};
+use crate::imports::ModuleFile;
+use crate::summaries::{DefinitionKindName, ExternHeader, ExternItem};
 
 /// A `cimport` statement in a Cython file, with the line on which it is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +56,8 @@ pub struct CythonFile {
     pub definitions: Vec<CythonDefinition>,
     /// The items that `cdef extern` blocks and statements declare, in source order.
     pub extern_items: Vec<ExternItem>,
+    /// The headers of the `cdef extern from` statements, in source order.
+    pub extern_headers: Vec<ExternHeader>,
     /// The top-level C type aliases and unscoped `enum` constant names, in source order.
     pub c_declarations: Vec<String>,
     /// The byte ranges `(start, end)` of the `cdef extern` blocks and statements.
@@ -122,6 +125,7 @@ pub fn scan_cython(text: &str) -> CythonFile {
             index = scan_extern_statement(
                 &lines,
                 index,
+                line_number,
                 start,
                 end,
                 after_extern.trim_start(),
@@ -337,9 +341,11 @@ fn strip_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
 
 /// Scans a top-level `cdef extern` statement or block, and returns the index of its last
 /// line.
+#[allow(clippy::too_many_arguments)]
 fn scan_extern_statement(
     lines: &[(&str, u32)],
     index: usize,
+    line: u32,
     start: u32,
     end: u32,
     after_extern: &str,
@@ -347,7 +353,11 @@ fn scan_extern_statement(
     file: &mut CythonFile,
 ) -> usize {
     if let Some(after_from) = strip_keyword(after_extern, "from") {
-        let header = parse_extern_from_header(after_from);
+        let extern_header = parse_extern_from_header(after_from, line);
+        let header = extern_header.as_ref().map(|entry| entry.header.clone());
+        if let Some(entry) = extern_header {
+            file.extern_headers.push(entry);
+        }
         if after_from.ends_with(':') {
             return scan_extern_block(lines, index, start, end, header, open_string, file);
         }
@@ -365,18 +375,23 @@ fn scan_extern_statement(
     index
 }
 
-/// Returns the header name after `from` in a `cdef extern from` statement, or `None` when
+/// Returns the header after `from` in a `cdef extern from` statement, or `None` when
 /// the statement names no header, as in `cdef extern from *`.
-fn parse_extern_from_header(after_from: &str) -> Option<String> {
+fn parse_extern_from_header(after_from: &str, line: u32) -> Option<ExternHeader> {
     let after_from = after_from.trim_start();
-    let (closing, rest) = match after_from.chars().next()? {
-        '"' => ('"', &after_from[1..]),
-        '\'' => ('\'', &after_from[1..]),
-        '<' => ('>', &after_from[1..]),
+    let (closing, angle, rest) = match after_from.chars().next()? {
+        '"' => ('"', false, &after_from[1..]),
+        '\'' => ('\'', false, &after_from[1..]),
+        '<' => ('>', true, &after_from[1..]),
         _ => return None,
     };
     let end = rest.find(closing)?;
-    Some(rest[..end].to_owned())
+    Some(ExternHeader {
+        header: rest[..end].to_owned(),
+        angle,
+        file: ModuleFile::Primary,
+        line,
+    })
 }
 
 /// Scans the indented body of a `cdef extern` block that starts at `index`, and returns
@@ -893,7 +908,8 @@ mod tests {
     use super::{
         CythonDefinition, CythonFile, CythonImport, is_cython_path, scan_cython, strip_comment,
     };
-    use crate::summaries::DefinitionKindName;
+    use crate::imports::ModuleFile;
+    use crate::summaries::{DefinitionKindName, ExternHeader};
 
     /// A parenthesized `from` cimport list binds its names, on one line or on several, and
     /// commas and brackets inside quoted names do not split the list.
@@ -1336,5 +1352,44 @@ mod tests {
             .map(|definition| definition.name.as_str())
             .collect();
         assert_eq!(defined_names, ["ScopedStatus", "Box", "after_enum"]);
+    }
+
+    /// `parse_extern_from_header` reads the header of a `cdef extern from` statement into an
+    /// `ExternHeader`, and ignores a statement that names no header.
+    #[test]
+    fn extern_from_statements_record_their_header() {
+        let file = scan_cython(concat!(
+            "cdef extern from \"_ffi.h\":\n",
+            "    int run()\n",
+            "cdef extern from 'other.h' namespace \"ns\" nogil:\n",
+            "cdef extern from <math.h>:\n",
+            "cdef extern from *:\n",
+            "cdef extern from \"open:\n",
+            "cdef extern int global_value\n",
+            "cdef externals from \"no.h\"\n",
+            "cdef int value\n",
+        ));
+        let headers: Vec<(&str, bool, u32)> = file
+            .extern_headers
+            .iter()
+            .map(|header| (header.header.as_str(), header.angle, header.line))
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                ("_ffi.h", false, 1),
+                ("other.h", false, 3),
+                ("math.h", true, 4)
+            ]
+        );
+        assert_eq!(
+            file.extern_headers[0],
+            ExternHeader {
+                header: "_ffi.h".to_owned(),
+                angle: false,
+                file: ModuleFile::Primary,
+                line: 1
+            }
+        );
     }
 }

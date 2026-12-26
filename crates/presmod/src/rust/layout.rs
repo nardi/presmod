@@ -405,6 +405,7 @@ mod tests {
             extern_items: Vec::new(),
             c_interface: CInterface::Empty,
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
             test_module,
         }

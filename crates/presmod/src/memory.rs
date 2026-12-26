@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::cache::Cache;
 use crate::command_error::CommandError;
-use crate::language::{Language, choose_languages};
+use crate::language::{CPP_BUILD_FILES, Language, SETTINGS_FILE_NAME, choose_languages};
 use crate::layout::ProjectFile;
 use crate::project::{FileReader, Project, SummaryKey};
-use crate::settings::parse_language_settings;
+use crate::settings::{find_project_call_name, merge_settings_file, parse_language_settings};
 
 /// Reads files from a map of contents, for a project that is not on disk.
 pub struct MemoryReader {
@@ -39,6 +39,14 @@ impl FileReader for MemoryReader {
     }
 }
 
+/// Returns the text of the file at `path` in `files`, or `None` if there is no such file.
+fn find_file_text<'a>(files: &'a [(String, String)], path: &str) -> Option<&'a str> {
+    files
+        .iter()
+        .find(|(candidate, _)| candidate == path)
+        .map(|(_, text)| text.as_str())
+}
+
 /// Returns the language of the project that has the files `files`, with the paths
 /// relative to the project root. The rule is the one of the command line, as
 /// `choose_languages` describes. A project that has more than one language, or project
@@ -46,6 +54,7 @@ impl FileReader for MemoryReader {
 pub fn detect_memory_language(files: &[(String, String)]) -> Language {
     let project_files: Vec<(Language, &str)> = Language::ALL
         .into_iter()
+        .filter(|language| language.has_project_file())
         .filter_map(|language| {
             files
                 .iter()
@@ -53,7 +62,11 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
                 .map(|(_, text)| (language, text.as_str()))
         })
         .collect();
-    match choose_languages(&project_files).as_deref() {
+    let presmod_file = find_file_text(files, SETTINGS_FILE_NAME);
+    let has_build_file = files
+        .iter()
+        .any(|(path, _)| CPP_BUILD_FILES.contains(&path.as_str()));
+    match choose_languages(&project_files, presmod_file, has_build_file).as_deref() {
         Ok([first, ..]) => *first,
         _ => Language::Python,
     }
@@ -67,11 +80,20 @@ pub fn detect_memory_language(files: &[(String, String)]) -> Language {
 /// `pyproject.toml`.
 pub fn load_memory_project(files: &[(String, String)]) -> Result<Project, CommandError> {
     let language = detect_memory_language(files);
-    let project_file = files
-        .iter()
-        .find(|(path, _)| *path == language.project_file_name())
-        .map_or("", |(_, text)| text.as_str());
-    let settings = parse_language_settings(language, PathBuf::from("/project"), project_file)?;
+    let project_file = find_file_text(files, language.project_file_name()).unwrap_or("");
+    let project_text = merge_settings_file(
+        language,
+        Path::new("/project"),
+        project_file,
+        find_file_text(files, SETTINGS_FILE_NAME),
+    )?;
+    let mut settings = parse_language_settings(language, PathBuf::from("/project"), &project_text)?;
+    if language == Language::Cpp && settings.project_name.is_none() {
+        settings.project_name = ["CMakeLists.txt", "meson.build"]
+            .into_iter()
+            .filter_map(|name| find_file_text(files, name))
+            .find_map(find_project_call_name);
+    }
     let extensions: Vec<String> = language
         .source_extensions()
         .iter()
@@ -182,5 +204,47 @@ mod tests {
         assert_eq!(detect_memory_language(&ambiguous), Language::Python);
         let only_rust = files(&[("Cargo.toml", "[package]\nname = \"demo\"\n")]);
         assert_eq!(detect_memory_language(&only_rust), Language::Rust);
+    }
+
+    /// A `presmod.toml` file selects its language and supplies the settings of the project.
+    #[test]
+    fn the_settings_file_selects_the_language_and_supplies_the_settings() {
+        let files = vec![
+            (
+                "pyproject.toml".to_owned(),
+                "[project]\nname = \"demo\"\n".to_owned(),
+            ),
+            (
+                "Cargo.toml".to_owned(),
+                "[package]\nname = \"demo\"\n".to_owned(),
+            ),
+            ("presmod.toml".to_owned(), "[rust]\n".to_owned()),
+            ("src/lib.rs".to_owned(), "//! Demo.\n".to_owned()),
+        ];
+        assert_eq!(detect_memory_language(&files), Language::Rust);
+        let project = load_memory_project(&files).unwrap();
+        assert!(project.index.find_module("demo").is_some());
+        let mut repeated = files;
+        repeated[1].1 = "[package.metadata.presmod]\n".to_owned();
+        assert!(load_memory_project(&repeated).is_err());
+    }
+
+    /// A C/C++ project has no project file, and its name is in the build file.
+    #[test]
+    fn a_cpp_project_takes_its_name_from_the_build_file() {
+        let header = "/// Contains `parse`.\nint parse(int x);\n".to_owned();
+        let named = vec![
+            ("CMakeLists.txt".to_owned(), "project(demo)\n".to_owned()),
+            ("src/parser.h".to_owned(), header.clone()),
+        ];
+        assert_eq!(detect_memory_language(&named), Language::Cpp);
+        let project = load_memory_project(&named).unwrap();
+        assert!(project.index.find_module("demo.parser").is_some());
+        let unnamed = vec![
+            ("Makefile".to_owned(), String::new()),
+            ("src/parser.h".to_owned(), header),
+        ];
+        let project = load_memory_project(&unnamed).unwrap();
+        assert!(project.index.find_module("project.parser").is_some());
     }
 }

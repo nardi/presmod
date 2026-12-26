@@ -4,7 +4,7 @@
 //!
 //! The pages highlight the code on the server, so that they need no highlighting
 //! library. The Python tokens come from the Ruff lexer, and the Rust tokens come from the
-//! lexer in `ra_ap_rustc_lexer`. The class names are the short token names that Pygments
+//! lexer in `ra_ap_rustc_lexer`. The C/C++ tokens come from the lexer of the C/C++ scanner. The class names are the short token names that Pygments
 //! uses for each language, so that a Pygments stylesheet also applies.
 //!
 //! A name gets the class for its kind, such as a module or a class, when the code block
@@ -18,6 +18,7 @@ use ruff_python_ast::token::{Token, TokenKind};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextSize};
 
+use crate::cpp_syntax::{CPP_KEYWORDS, LexemeKind, is_cpp_float_literal, lex_cpp};
 use crate::language::Language;
 
 /// Writes `code` as HTML, with the highlighter for the language whose code fence tag is
@@ -31,6 +32,7 @@ pub fn write_highlighted_code<W: Write>(
     match Language::from_code_fence_tag(tag) {
         Some(Language::Python) => write_highlighted_python(output, code, names),
         Some(Language::Rust) => write_highlighted_rust(output, code, names),
+        Some(Language::Cpp) => write_highlighted_cpp(output, code, names),
         None => write_escaped_html(output, code),
     }
 }
@@ -587,12 +589,129 @@ pub(crate) fn write_highlighted_rust<W: Write>(
     Ok(())
 }
 
+/// The C/C++ keywords that start a declaration or set a storage class or a qualifier.
+const CPP_DECLARATION_KEYWORDS: &[&str] = &[
+    "class",
+    "const",
+    "constexpr",
+    "consteval",
+    "constinit",
+    "enum",
+    "explicit",
+    "extern",
+    "friend",
+    "inline",
+    "mutable",
+    "namespace",
+    "register",
+    "static",
+    "struct",
+    "template",
+    "thread_local",
+    "typedef",
+    "typename",
+    "union",
+    "using",
+    "virtual",
+    "volatile",
+];
+
+/// The C/C++ keywords that name a type.
+const CPP_TYPE_KEYWORDS: &[&str] = &[
+    "auto", "bool", "char", "char8_t", "char16_t", "char32_t", "double", "float", "int", "long",
+    "short", "signed", "unsigned", "void", "wchar_t",
+];
+
+/// Returns the Pygments class for a C/C++ word.
+///
+/// `following` is the text after the word, and `previous_word` is the last word that sets
+/// the class of the next name.
+fn select_cpp_word_class(
+    word: &str,
+    following: &str,
+    previous_word: &str,
+    names: &NameKinds,
+) -> &'static str {
+    let following = following.trim_start_matches([' ', '\t']);
+    if matches!(word, "true" | "false" | "nullptr") {
+        "kc"
+    } else if CPP_DECLARATION_KEYWORDS.contains(&word) {
+        "kd"
+    } else if CPP_TYPE_KEYWORDS.contains(&word) {
+        "kt"
+    } else if word == "this" {
+        "bp"
+    } else if CPP_KEYWORDS.contains(&word) {
+        "k"
+    } else if matches!(previous_word, "class" | "struct" | "union" | "enum") {
+        "nc"
+    } else if previous_word == "namespace" || following.starts_with("::") {
+        "nn"
+    } else if let Some(kind) = names.get(word) {
+        kind.class()
+    } else if following.starts_with('(') {
+        "nf"
+    } else if word.starts_with(char::is_uppercase) {
+        "nc"
+    } else {
+        "n"
+    }
+}
+
+/// Writes C/C++ code as HTML, with a `span` element and a Pygments class for each token.
+///
+/// `names` contains the kinds for the names that the poster defines. The code does not need
+/// to be valid C/C++, so a declaration without a body is also highlighted. The highlighter
+/// reads tokens only. It does not parse the code, so it classifies a name by the word
+/// before it and the text after it. A preprocessor directive is one token, from the `#` to
+/// the end of its last line.
+pub(crate) fn write_highlighted_cpp<W: Write>(
+    output: &mut W,
+    code: &str,
+    names: &NameKinds,
+) -> fmt::Result {
+    let mut position = 0;
+    // The last word that sets the class of the next name.
+    let mut previous_word = "";
+    for lexeme in lex_cpp(code) {
+        // The lexer skips whitespace, so the text between two lexemes is whitespace.
+        write_escaped_html(output, &code[position..lexeme.start])?;
+        let text = &code[lexeme.start..lexeme.end];
+        let class = match lexeme.kind {
+            LexemeKind::Identifier => {
+                let class = select_cpp_word_class(text, &code[lexeme.end..], previous_word, names);
+                previous_word = text;
+                class
+            }
+            kind => {
+                previous_word = "";
+                match kind {
+                    LexemeKind::Number if is_cpp_float_literal(text) => "mf",
+                    LexemeKind::Number => "mi",
+                    LexemeKind::String => "s",
+                    LexemeKind::Character => "sc",
+                    LexemeKind::Directive => "cp",
+                    LexemeKind::Comment if text.starts_with("//") => "c1",
+                    LexemeKind::Comment => "cm",
+                    _ if text.len() == 1 && "()[]{};,.".contains(text) => "p",
+                    _ => "o",
+                }
+            }
+        };
+        write!(output, "<span class=\"{class}\">")?;
+        write_escaped_html(output, text)?;
+        output.write_str("</span>")?;
+        position = lexeme.end;
+    }
+    write_escaped_html(output, &code[position..])
+}
+
 #[cfg(test)]
 mod tests {
     //! Shows how the Python highlighter writes escaped HTML with classed spans.
     use super::{
-        NameKind, NameKinds, write_escaped_html, write_highlighted_code, write_highlighted_python,
-        write_highlighted_rust,
+        NameKind, NameKinds, write_escaped_html, write_highlighted_code, write_highlighted_cpp,
+        write_highlighted_python, write_highlighted_rust,
     };
     use crate::testing::assert_write_errors_are_returned;
 
@@ -621,7 +740,7 @@ mod tests {
     fn code_fence_tags_select_the_highlighter() {
         let names = NameKinds::default();
         let mut outputs = Vec::new();
-        for tag in ["python", "rust", "text"] {
+        for tag in ["python", "rust", "text", "cpp"] {
             let mut output = String::new();
             write_highlighted_code(&mut output, tag, "fn f() -> u8", &names).unwrap();
             outputs.push(output);
@@ -629,6 +748,7 @@ mod tests {
         assert!(outputs[0].contains("<span class=\"n\">fn</span>"));
         assert!(outputs[1].contains("<span class=\"kd\">fn</span>"));
         assert_eq!(outputs[2], "fn f() -&gt; u8");
+        assert!(outputs[3].contains("<span class=\"o\">-</span>"));
     }
 
     /// A function signature without a body gets classes for its keyword, name, and annotations.
@@ -836,5 +956,82 @@ mod tests {
             "<span class=\"n\">é</span> <span class=\"n\">ü</span>"
         );
         assert_eq!(highlight_rust("\u{2603}"), "\u{2603}");
+    }
+
+    /// Returns the HTML that `write_highlighted_cpp` writes for `code`.
+    fn highlight_cpp(code: &str) -> String {
+        let mut output = String::new();
+        let names = NameKinds::default();
+        write_highlighted_cpp(&mut output, code, &names).unwrap();
+        assert_write_errors_are_returned(|output| write_highlighted_cpp(output, code, &names));
+        output
+    }
+
+    /// `write_highlighted_cpp` gives a declaration keywords, types, a function name and
+    /// punctuation their classes.
+    #[test]
+    fn cpp_declarations_have_classes_for_keywords_types_and_names() {
+        assert_eq!(
+            highlight_cpp("static int add(int a);"),
+            "<span class=\"kd\">static</span> <span class=\"kt\">int</span> \
+             <span class=\"nf\">add</span><span class=\"p\">(</span>\
+             <span class=\"kt\">int</span> <span class=\"n\">a</span>\
+             <span class=\"p\">)</span><span class=\"p\">;</span>"
+        );
+    }
+
+    /// `write_highlighted_cpp` gives classes to classes, namespaces, constants and `this`.
+    #[test]
+    fn cpp_class_namespace_and_constant_names_have_classes() {
+        let html = highlight_cpp(
+            "namespace demo { class Tool : Base {}; }\nauto x = std::move(this) ? true : nullptr;\nreturn x;",
+        );
+        assert!(html.contains("<span class=\"nn\">demo</span>"), "{html}");
+        assert!(html.contains("<span class=\"nc\">Tool</span>"), "{html}");
+        assert!(html.contains("<span class=\"nc\">Base</span>"), "{html}");
+        assert!(html.contains("<span class=\"nn\">std</span>"), "{html}");
+        assert!(html.contains("<span class=\"bp\">this</span>"), "{html}");
+        assert!(html.contains("<span class=\"kc\">nullptr</span>"), "{html}");
+        assert!(html.contains("<span class=\"kc\">true</span>"), "{html}");
+        assert!(html.contains("<span class=\"k\">return</span>"), "{html}");
+    }
+
+    /// `write_highlighted_cpp` gives classes to comments, literals and preprocessor lines.
+    #[test]
+    fn cpp_comments_literals_and_directives_have_classes() {
+        let html = highlight_cpp(
+            "#include <vector>\n// line\n/* block */\nconst char* s = \"a<b\"; char c = 'x'; int i = 4; double d = 1.5;",
+        );
+        assert!(
+            html.starts_with("<span class=\"cp\">#include &lt;vector&gt;</span>"),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"c1\">// line</span>"), "{html}");
+        assert!(
+            html.contains("<span class=\"cm\">/* block */</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"s\">&quot;a&lt;b&quot;</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"sc\">&#x27;x&#x27;</span>"),
+            "{html}"
+        );
+        assert!(html.contains("<span class=\"mi\">4</span>"), "{html}");
+        assert!(html.contains("<span class=\"mf\">1.5</span>"), "{html}");
+        assert!(html.contains("<span class=\"o\">*</span>"), "{html}");
+    }
+
+    /// `write_highlighted_cpp` gives the kind from the poster to a name, and writes the
+    /// text after the last token.
+    #[test]
+    fn cpp_names_from_the_poster_have_their_kind() {
+        let mut names = NameKinds::default();
+        names.insert("tokens", NameKind::Module);
+        let mut output = String::new();
+        write_highlighted_cpp(&mut output, "tokens\n", &names).unwrap();
+        assert_eq!(output, "<span class=\"nn\">tokens</span>\n");
     }
 }

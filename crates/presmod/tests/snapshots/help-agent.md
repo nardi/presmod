@@ -29,6 +29,14 @@ This project follows the presentable modules convention. `presmod` checks the co
 - Each module is in its own file. An `impl` block is in the module of its type, or for a trait `impl`, in the package of the trait or of the type.
 - The settings are in `[package.metadata.presmod]` or `[workspace.metadata.presmod]` in `Cargo.toml`.
 
+### C/C++
+
+- The module docs are the first comment block in the header, and the item docs are the comment blocks above a declaration.
+- The public interface contains the declarations at namespace level that are not `static`, not in an anonymous namespace and not in a `detail` or `internal` namespace, in the order of their declarations.
+- The test module is a test file in the mirrored location under the test root. A test case is a demonstration, and a suite is a chapter.
+- A header and the implementation files with the same name are one module.
+- The settings are in `[cpp]` in `presmod.toml`.
+
 ## Workflow
 
 1. Before you change a module, run `presmod show TARGET` and read the poster. TARGET is a module path or a file path. The poster contains the interface, the docs and the tests, so you do not need to read the full source and test module.
@@ -45,30 +53,30 @@ This project follows the presentable modules convention. `presmod` checks the co
 
 ## Rules
 
-- `PMD001` A source module has no module docs. Languages: Python, Rust.
-- `PMD002` A defined item in the public interface has no item docs. Languages: Python, Rust.
-- `PMD003` A test module has no module docs. Languages: Python, Rust.
-- `PMD004` A test or a chapter has no docs. Languages: Python, Rust.
-- `PMD005` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust.
-- `PMD006` The first paragraph of the docs for a test or a chapter is not one sentence. Languages: Python, Rust.
-- `PMD007` A reference link label or code span does not resolve. Languages: Python, Rust.
+- `PMD001` A source module has no module docs. Languages: Python, Rust, C/C++.
+- `PMD002` A defined item in the public interface has no item docs. Languages: Python, Rust, C/C++.
+- `PMD003` A test module has no module docs. Languages: Python, Rust, C/C++.
+- `PMD004` A test or a chapter has no docs. Languages: Python, Rust, C/C++.
+- `PMD005` The first paragraph of the module docs of a source module is not one sentence. Languages: Python, Rust, C/C++.
+- `PMD006` The first paragraph of the docs for a test or a chapter is not one sentence. Languages: Python, Rust, C/C++.
+- `PMD007` A reference link label or code span does not resolve. Languages: Python, Rust, C/C++.
 - `PMD008` A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. Languages: Python.
 - `PMI001` A source module has no `__all__`. Languages: Python.
 - `PMI002` A source module assigns a value to `__all__` that is not a list or tuple with only string literals. Languages: Python.
 - `PMI003` The public interface contains an item that the module does not define or import. Languages: Python, Rust.
 - `PMI004` A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. Languages: Rust.
-- `PMT001` A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. Languages: Python, Rust.
+- `PMT001` A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. Languages: Python, Rust, C/C++.
 - `PMT002` A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. Languages: Rust.
-- `PMT003` A test file has no source module. Languages: Python.
+- `PMT003` A test file has no source module. Languages: Python, C/C++.
 - `PMT004` Two source modules map to the same test file name. Languages: Python.
 - `PMT005` A chapter contains another chapter. Languages: Python, Rust.
 - `PMT006` A test, fixture or helper in a test file uses a module-level name that the file defines further down. Languages: Python.
-- `PMT007` The `tests` module of a Rust file, or a module in it, imports items with a glob, as in `use super::*`. Languages: Rust.
-- `PMC001` A defined item in the public interface has no demonstration that refers to it. Languages: Python, Rust.
+- `PMT007` A test module imports items with a glob, as in `use super::*` in Rust, or a C/C++ test file has a `using namespace` directive. Languages: Rust, C/C++.
+- `PMC001` A defined item in the public interface has no demonstration that refers to it. Languages: Python, Rust, C/C++.
 - `PMC002` No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. Languages: Python, Rust.
-- `PMS001` A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. Languages: Python, Rust.
+- `PMS001` A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. Languages: Python, Rust, C/C++.
 - `PMS002` A project import takes an item that is not part of the public interface of the module that it imports from. Languages: Python, Rust.
-- `PMS003` Modules in one package form an import cycle that the removal steps do not remove. Languages: Python, Rust.
+- `PMS003` Modules in one package form an import cycle that the removal steps do not remove. Languages: Python, Rust, C/C++.
 - `PMS004` A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. Languages: Rust.
 - `PMS005` An inherent `impl` block is in another module than the type that it extends. Languages: Rust.
 - `PMS006` A trait `impl` block is not directly in the package of its trait or of its type. Languages: Rust.

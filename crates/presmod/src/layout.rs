@@ -116,6 +116,8 @@ pub enum LayoutError {
         path: String,
         declaring_file: String,
     },
+    /// The project has no source file in the language of the project.
+    NoSourceFiles,
 }
 
 impl fmt::Display for LayoutError {
@@ -133,6 +135,9 @@ impl fmt::Display for LayoutError {
                 formatter,
                 "`{target}` is not a module path, a source module, a test file or a package directory."
             ),
+            Self::NoSourceFiles => {
+                formatter.write_str("The project has no C/C++ source files outside the test root.")
+            }
             Self::OrphanTestFile { path } => {
                 write!(
                     formatter,
@@ -352,9 +357,13 @@ impl ProjectLayout {
             TestLayout::Mirrored { test_root } => test_root,
             TestLayout::Sibling | TestLayout::Inline => &self.package_root,
         };
-        let relative = strip_directory(path, &self.package_root)
-            .or_else(|| strip_directory(path, test_root))
-            .expect("Each test file is in the package root or in the test root.");
+        // An empty package root contains every path, so the test root must come first.
+        let relative = if self.package_root.is_empty() {
+            strip_directory(path, test_root)
+        } else {
+            strip_directory(path, &self.package_root).or_else(|| strip_directory(path, test_root))
+        }
+        .expect("Each test file is in the package root or in the test root.");
         let (directory, name) = split_path(relative);
         self.modules_by_test_name
             .get(&(directory.to_owned(), name.to_owned()))
@@ -618,6 +627,10 @@ mod tests {
         assert_eq!(
             orphan.to_string(),
             "The test file `tests/test_orphan.py` has no source module, so it has no poster."
+        );
+        assert_eq!(
+            LayoutError::NoSourceFiles.to_string(),
+            "The project has no C/C++ source files outside the test root."
         );
     }
 

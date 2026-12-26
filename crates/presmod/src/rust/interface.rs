@@ -360,7 +360,11 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
         FileRole::RustModule { module_path } => {
             summarize_module(source, items, module_path, docstring_summary)
         }
-        FileRole::SourceModule { .. } | FileRole::TestFile => FileSummary {
+        FileRole::SourceModule { .. }
+        | FileRole::TestFile
+        | FileRole::CppModule { .. }
+        | FileRole::CppCompanion { .. }
+        | FileRole::CppTests { .. } => FileSummary {
             docstring_summary,
             all_items: AllItems::Undeclared,
             definitions: Vec::new(),
@@ -368,6 +372,7 @@ pub fn summarize_rust_file(source: &SourceFile, role: FileRole<'_>) -> FileSumma
             extern_items: Vec::new(),
             c_interface: CInterface::Empty,
             tests: Vec::new(),
+            extern_headers: Vec::new(),
             has_macro_items: false,
             test_module: TestModule::Absent,
         },
@@ -440,6 +445,7 @@ fn summarize_module(
         extern_items: Vec::new(),
         c_interface: CInterface::Empty,
         tests: Vec::new(),
+        extern_headers: Vec::new(),
         has_macro_items: items.iter().any(|item| matches!(item, Item::Macro(_))),
         test_module: describe_test_module(items),
     }
@@ -501,6 +507,7 @@ fn summarize_tests(items: &[Item], module_path: &str, test_attributes: &[String]
         extern_items: Vec::new(),
         c_interface: CInterface::Empty,
         tests,
+        extern_headers: Vec::new(),
         has_macro_items: false,
         test_module: TestModule::Absent,
     }

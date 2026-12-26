@@ -35,9 +35,23 @@ test("the project root is also the nearest directory with `Cargo.toml`", () => {
   assert.equal(findProjectRoot(path.join(root, "src", "shapes", "mod.rs"), isFile), root);
 });
 
-test("Python and Rust files are source files", () => {
+test("the project root of a C/C++ file is the nearest directory with a build file", () => {
+  const root = path.resolve("/work/native");
+  const files = new Set([path.join(root, "CMakeLists.txt"), path.resolve("/work/Cargo.toml")]);
+  const isFile = (candidate: string) => files.has(candidate);
+  assert.equal(findProjectRoot(path.join(root, "src", "parser.cc"), isFile), root);
+  const settingsRoot = path.resolve("/work/settings");
+  const settingsFiles = new Set([path.join(settingsRoot, "presmod.toml")]);
+  assert.equal(findProjectRoot(path.join(settingsRoot, "a.h"), (candidate) => settingsFiles.has(candidate)), settingsRoot);
+});
+
+test("Python, Rust and C/C++ files are source files", () => {
   assert.ok(isSourceLanguage("python") && isSourceLanguage("rust"));
   assert.ok(isSourceLanguage("cython"));
+  assert.ok(isSourceLanguage("c") && isSourceLanguage("cpp"));
+  assert.ok(isSourceFile("/p/a.hpp") && isSourceFile("/p/a.c"));
+  assert.ok(isProjectFile("/p/CMakeLists.txt") && isProjectFile("/p/presmod.toml"));
+  assert.equal(findSourceLanguage("/p/a.cc"), "cpp");
   assert.ok(!isSourceLanguage("toml"));
   assert.ok(isSourceFile("/p/a.py") && isSourceFile("/p/a.rs"));
   assert.ok(!isSourceFile("/p/a.ts"));
@@ -52,7 +66,7 @@ test("the language of a source file comes from its extension", () => {
 });
 
 test("language names are listed as alternatives", () => {
-  assert.equal(SOURCE_LANGUAGE_NAMES, "Python or Rust");
+  assert.equal(SOURCE_LANGUAGE_NAMES, "Python, Rust or C/C++");
   assert.equal(formatAlternatives(["C"]), "C");
   assert.equal(formatAlternatives(["C", "Python", "Rust"]), "C, Python or Rust");
 });

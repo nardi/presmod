@@ -8,12 +8,19 @@ import init, { WasmProject, detect_language } from './pkg/presmod_wasm.js';
 const SOURCE_EXTENSIONS = {
   python: ['py', 'pyx', 'pxd', 'pyi'],
   rust: ['rs'],
+  cpp: ['h', 'hh', 'hpp', 'hxx', 'c', 'cc', 'cpp', 'cxx'],
 };
+// The project file of each language. A C/C++ project has no project file of its own, so
+// it reads the settings file only. Any language can have the settings file.
 const SETTINGS_FILES = { python: 'pyproject.toml', rust: 'Cargo.toml' };
+const SHARED_SETTINGS_FILE = 'presmod.toml';
 
 // The directories that hold dependencies or build output, whose files are not part of the
 // project. The viewer does not fetch them.
 const SKIPPED_DIRECTORIES = new Set(['target', 'node_modules', '.venv', 'venv', 'site-packages', '.git']);
+// The directories of a C/C++ project that hold build output or sources of other projects.
+// They are the default excludes of the command line, which the viewer also skips.
+const CPP_SKIPPED_DIRECTORIES = new Set(['third_party', 'vendor', 'external', 'extern', 'subprojects', '_deps']);
 
 // The number of files that are fetched at the same time.
 const FETCH_CONCURRENCY = 8;
@@ -233,9 +240,15 @@ async function fetchFile(repository, sha, path, cache, token) {
 
 // Returns whether a path is a source file of the language, outside the directories that
 // hold dependencies or build output.
-function isSourcePath(path, extensions) {
+function isSkippedCppDirectory(segment) {
+  return CPP_SKIPPED_DIRECTORIES.has(segment) || segment.startsWith('build') || segment.startsWith('cmake-build-');
+}
+
+function isSourcePath(path, extensions, language) {
   const segments = path.split('/');
   if (segments.some((segment) => SKIPPED_DIRECTORIES.has(segment))) return false;
+  // The last segment is the file name, so only the directories are matched.
+  if (language === 'cpp' && segments.slice(0, -1).some(isSkippedCppDirectory)) return false;
   const name = segments[segments.length - 1];
   return name.includes('.') && extensions.includes(name.split('.').pop());
 }
@@ -248,17 +261,30 @@ async function fetchProjectFiles(repository, sha, paths, cache, token) {
   for (const [language, name] of Object.entries(SETTINGS_FILES)) {
     if (paths.includes(name)) settings[language] = await fetchFile(repository, sha, name, cache, token);
   }
+  const sharedSettings = paths.includes(SHARED_SETTINGS_FILE)
+    ? await fetchFile(repository, sha, SHARED_SETTINGS_FILE, cache, token)
+    : undefined;
+  const rootFiles = paths.filter((path) => !path.includes('/'));
   await init();
-  const language = detect_language(settings.python, settings.rust);
+  const language = detect_language(settings.python, settings.rust, sharedSettings, rootFiles);
   const extensions = SOURCE_EXTENSIONS[language];
-  const files = [[SETTINGS_FILES[language], settings[language]]];
-  const queue = paths.filter((path) => isSourcePath(path, extensions));
+  const files = [];
+  if (settings[language] !== undefined) files.push([SETTINGS_FILES[language], settings[language]]);
+  if (sharedSettings !== undefined) files.push([SHARED_SETTINGS_FILE, sharedSettings]);
+  // A C/C++ project can name itself in a build file, which the project loader reads.
+  if (language === 'cpp') {
+    for (const name of ['CMakeLists.txt', 'meson.build']) {
+      if (paths.includes(name)) files.push([name, await fetchFile(repository, sha, name, cache, token)]);
+    }
+  }
+  const sourceStart = files.length;
+  const queue = paths.filter((path) => isSourcePath(path, extensions, language));
   const total = queue.length;
   const workers = Array.from({ length: Math.min(FETCH_CONCURRENCY, total) }, async () => {
     while (queue.length > 0) {
       const path = queue.shift();
       files.push([path, await fetchFile(repository, sha, path, cache, token)]);
-      setStatus(`Fetching files… ${files.length - 1} of ${total}`);
+      setStatus(`Fetching files… ${files.length - sourceStart} of ${total}`);
     }
   });
   await Promise.all(workers);

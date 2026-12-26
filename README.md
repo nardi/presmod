@@ -7,7 +7,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-rustdoc-blue)](https://nardi.github.io/presmod/)
 
-The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages and Rust crates.
+The *Presentable Modules* convention, or *PresMod* for short, is a way to structure a package so that its module layout reflects the architecture and behavior of the code in a systematic manner, which makes the code more accessible and easier to review. The basic principles of the convention regarding modularization, documentation and test coverage are defined in a language-agnostic way, and they are used to define concrete rules for multiple languages. Currently there are rulesets for Python packages, Rust crates and C/C++ projects.
 
 The convention sets guidelines around how a module should be documented, how it should be tested, and how it should relate to other modules. If these are followed, a module (or package) can be effectively summarized into a document called a *poster*, which introduces the module, presents its public interface, and demonstrates its behavior. The hoped-for side effect is that the compilation of this poster as one document encourages developers to tie description, interface and tests together into a *storyline* that provides a better way for an unfamiliar reader to familiarize themselves with the code.
 
@@ -702,7 +702,7 @@ assert_eq!(token.text, "a");
 
 A project root can have a `presmod` table in more than one configuration file. For example, a Python package with a Rust extension has a `pyproject.toml` and a `Cargo.toml` in the same directory. In that case, `presmod check` will check the files for each language and print all rule violations in one list. The exit status is 1 when the check finds an error in any language.
 
-Each table has its own `package` setting, which selects the Python package or the Rust crate to check. To limit the check to one language, use `--language python` or `--language rust`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
+Each table has its own `package` setting, which selects the top-level package or the crate to check. To limit the check to one language, use `--language python`, `--language rust` or `--language cpp`. This also works when the project file of the language has no `presmod` table. Each language has its own cache in a subdirectory of its cache directory, such as `.presmod_cache/rust`. There are no rules that compare the files of different languages.
 
 All other commands are single-language. They'll raise an error if no language is selected and the project root has a `presmod` table for more than one language.
 
@@ -753,8 +753,11 @@ Settings are defined in a `presmod` table in a TOML configuration file. There is
 | --- | --- | --- |
 | Python | `pyproject.toml` | `[tool.presmod]` |
 | Rust | `Cargo.toml` | `[package.metadata.presmod]` or `[workspace.metadata.presmod]` |
+| C/C++ | `presmod.toml` | `[cpp]` |
 
-`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files.
+Instead of the project file, a `presmod.toml` file in the project root can contain the settings for any language. In this file, the table is named after the language: `[python]`, `[rust]` or `[cpp]`. The content of the table is the same as in the project file, and the example below applies to it as well. If both the project file and `presmod.toml` contain the settings for one language, `presmod` reports an error and does not merge them.
+
+`presmod` detects the languages of a project from the project files in the project root. If one project file with a `presmod` table or a table in `presmod.toml` is found, that language profile will be used. If the project root contains more than one project file and none of them has the table, `presmod` reports an error. [Mixed projects](#mixed-projects) can have the table in multiple project files. A C/C++ project has no project file, so `presmod` also selects C/C++ when the project root contains a build file and no other language is selected. The [C/C++ profile](#cc) lists the build files.
 
 The example below uses the table names for Python. In `Cargo.toml`, `[tool.presmod.lint]` is `[package.metadata.presmod.lint]`, and the same holds for the other tables:
 
@@ -912,23 +915,23 @@ Module docs and item docs are CommonMark markdown, with tables, task lists, stri
 
 A language profile maps the terms of the convention to one language. It also adds the requirements that only apply to that language. This table has a row for each term above that depends on the language. The poster, the storyline and a sentence are the same for each language:
 
-| Term | Python | Rust |
-| --- | --- | --- |
-| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file |
-| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module |
-| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file that is not an external test file |
-| Test module | Test file | Inline `#[cfg(test)] mod tests` |
-| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules |
-| Top-level package | The package that the `package` setting selects | The crate |
-| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` |
-| Module path | `demo.tokens` | `demo::tokens` |
-| Module docs | Module docstring | `//!` comments |
-| Item docs | Docstring | `///` comments |
-| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level |
-| Re-exported item | Item that an import binds | Item that a `pub use` item binds |
-| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order, without the test module |
-| Demonstration | Test function | `#[test]` function |
-| Chapter | Test class | Module in the `tests` module |
+| Term | Python | Rust | C/C++ |
+| --- | --- | --- | --- |
+| Current project | The directory with the `pyproject.toml` file | The directory with the `Cargo.toml` file | The directory with a build file, such as `CMakeLists.txt` |
+| Module | `.py` or `.pyx` file | `.rs` file, and the inline `tests` module | Header with its implementation files, or a source file without a header |
+| Source module | `.py` or `.pyx` file that is not a test file | `.rs` file that is not an external test file | Module that is not a test file |
+| Test module | Test file | Inline `#[cfg(test)] mod tests` | Test file |
+| Package | Directory with an `__init__.py` file | Package module together with the directory of its submodules | Directory that contains modules |
+| Top-level package | The package that the `package` setting selects | The crate | The package that the `package` setting selects |
+| Package module | `__init__.py` file | `lib.rs`, `x/mod.rs`, or `x.rs` together with the directory `x/` | Header `x.h` next to the directory `x/`, or a virtual module without a file |
+| Module path | `demo.tokens` | `demo::tokens` | `demo::tokens` |
+| Module docs | Module docstring | `//!` comments | First comment block in the header |
+| Item docs | Docstring | `///` comments | Comment block above the declaration |
+| Defined item | Function, class or attribute at the top level | Function, struct, enum, trait, constant or other named item at the top level | Function, class, struct, enum, variable or other declaration at namespace level |
+| Re-exported item | Item that an import binds | Item that a `pub use` item binds | None, because `presmod` does not read `using` declarations as re-exports |
+| Public interface | The items in `__all__`, in that order | The items that are not private and the items that `pub use` items bind, in declaration order, without the test module | The declarations in the header at namespace level that have external linkage, in declaration order |
+| Demonstration | Test function | `#[test]` function | Test case |
+| Chapter | Test class | Module in the `tests` module | Test case with sections, or a test suite |
 
 #### Python
 
@@ -943,7 +946,9 @@ A test file and a `conftest.py` file are not source modules. An `__init__.py` fi
 
 A Cython project adds `.pyx`, `.pxd` and `.pyi` files next to the `.py` files, and `presmod` reads them as part of the Python project. A `.pyx` file is a source module, and its test file is `test_<name>.py`, as for a `.py` module. A `.pxd` declaration file or `.pyi` stub file with the same name as a module is a companion of that module: the module file, its `.pyx` file, its `.pxd` file and its `.pyi` file form one logical module, and the companion files have no test files of their own. The declarations in a `.pxd` file, such as `cdef class` and `cpdef` items, count as the public interface of the module when the module file has no `__all__`. A coverage.py report that measures `.pyx` or `.pxd` lines counts for `PMC002` of the logical module.
 
-An item in a `cdef extern` block counts as a re-exported item, because the C header defines it. `cimport` statements and `from cython.cimports.pkg.mod import name` in pure Python mode count as imports for the import rules. [`PMS002`](#pms002) checks a `cimport` against the C interface in the `.pxd` file for the target module, while `import` checks the Python `__all__`. The C interface contains the names that the `.pxd` file declares or cimports. When the `.pxd` file assigns `__all__`, `__all__` limits the C interface to the names in that list. A module without a `.pxd` file has an empty C interface.
+An item in a `cdef extern` block counts as a re-exported item, because the C header defines it. `presmod` records the header in each `cdef extern from "header.h"` statement. [`PMS001`](#pms001) checks that header as an import when its path is in a package directory in the project. A header in angle brackets or outside such a directory is ignored.
+
+`cimport` statements and `from cython.cimports.pkg.mod import name` in pure Python mode count as imports for the import rules. [`PMS002`](#pms002) checks a `cimport` against the C interface in the `.pxd` file for the target module, while `import` checks the Python `__all__`. The C interface contains the names that the `.pxd` file declares or cimports. When the `.pxd` file assigns `__all__`, `__all__` limits the C interface to the names in that list. A module without a `.pxd` file has an empty C interface.
 
 A `.pxd` or `.pyi` file that has no module file with the same name is a module of its own. The default `include` pattern for Python is `**/*.{py,pyx,pxd,pyi}`. Set `include = ["**/*.py"]` to read only the `.py` files.
 
@@ -998,6 +1003,31 @@ The Rust profile has these limits:
 - Module paths in posters and messages use `::` as separator. Module paths on the command line, links and file names such as `demo.tokens.md` use `.`.
 - [`PMC002`](#pmc002) reads a `cargo llvm-cov` report, which has no test contexts. See [Coverage reports](#coverage-reports).
 
+#### C/C++
+
+A C/C++ module is a header and the implementation files that have the same name in the same directory, such as `parser.h`, `parser.cc` and `parser.cpp`. The header is the primary file of the module. The implementation files are companions, and they have no test file of their own. A source file without a header is a module on its own. The module path follows from the file path, as in `src/parser/lexer.h` for the module `demo::parser::lexer` in the project `demo`. A leading `include/` or `src/` directory is not part of the path.
+
+A directory that contains modules is a package, and the header `parser.h` next to the directory `parser/` is the package module of `parser/`. A package without a package module gets a virtual module, so that each module has a parent. A virtual module has no source file and no test file.
+
+A project is a C/C++ project when no other language is selected and the project root contains one of these build files: `CMakeLists.txt`, `meson.build`, `compile_commands.json`, `Makefile` or `configure.ac`. The project name is the first argument of `project(` in `CMakeLists.txt` or `meson.build`, or else the name of the project root directory. The default `include` pattern is `**/*.{h,hh,hpp,hxx,c,cc,cpp,cxx}`. The default `exclude` patterns are `build*/**`, `cmake-build-*/**`, `third_party/**`, `vendor/**`, `external/**`, `extern/**`, `subprojects/**` and `**/_deps/**`. These directories are in the layout of the project, so a project with vendored sources has modules for them.
+
+The test root is the `test-root` setting, or else the first of the directories `tests`, `test` and `unittests`. The test layout is mirrored, as for Python. A test file is a file below the test root. Its name is `test_<name>`, `<name>_test`, `<name>_tests` or `<name>.test` with an extension, or the name of a module. A test file next to its source file, such as `src/parser_test.cc`, is not a test file for `presmod`.
+
+The module docs are the first comment block of the header, before its first declaration. A license header does not count. The item docs are the comment block above a declaration. A comment block can use `//`, `///` or `/* */` comments. The public interface contains the declarations at namespace level, also in `extern "C"` blocks. A declaration with internal linkage is private. This means a `static` declaration, or a declaration in an anonymous namespace or in a namespace named `detail` or `internal`. A class is one entry, and its members are not entries. A name with several declarations, such as the overloads of a function, is one entry.
+
+A test case is a demonstration. `presmod` reads the test macros of Catch2, doctest, GoogleTest and Boost.Test. A `TEST_CASE` or `SCENARIO` with `SECTION`, `SUBCASE`, `GIVEN`, `WHEN` or `THEN` blocks at its top level is a chapter, and each block is a demonstration. The tests of one GoogleTest suite are one chapter, and a Boost.Test suite is a chapter. The docs of a demonstration are the comment above its macro.
+
+A project import is an `#include` directive that names a header of the project. A quoted name without `/` is relative to the directory of the file that contains the directive. Any other name is relative to the project root, with a leading `include/` or `src/` directory removed. A header of the standard library or of another project is not an import. For the storyline, the declaration of a function is its signature. The declaration of another item is the text up to its first `;` or `{`.
+
+1. Each test file is the test file of a source module. [`PMT003`](#pmt003)
+2. A test file has no `using namespace` directive. A `using` declaration of one name is allowed. [`PMT007`](#pmt007)
+
+The C/C++ profile has these limits:
+
+- `presmod` does not preprocess. A declaration that a macro defines is not in the public interface, and a macro that opens a scope can cause a misread.
+- `presmod` does not read the include paths of the build system. A quoted name without `/`, such as `"parser.h"`, is always relative to the directory of the file that contains it.
+- `PMI003`, `PMC002` and `PMS002` have no C/C++ profile. A coverage report for C/C++ is not supported.
+
 ### Rule index
 
 A rule code has the prefix `PM`, a letter for the section and a number. The sections are `D` for docs, `I` for interfaces, `T` for tests, `C` for coverage and `S` for structure.
@@ -1006,30 +1036,30 @@ A rule code has the prefix `PM`, a letter for the section and a number. The sect
 
 | Code | Name | Rule violation | Languages | Default level |
 | --- | --- | --- | --- | --- |
-| <a id="pmd001"></a>`PMD001` | `missing-module-docs` | A source module has no module docs. | Python, Rust | error |
-| <a id="pmd002"></a>`PMD002` | `missing-item-docs` | A defined item in the public interface has no item docs. | Python, Rust | warning |
-| <a id="pmd003"></a>`PMD003` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust | warning |
-| <a id="pmd004"></a>`PMD004` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust | warning |
-| <a id="pmd005"></a>`PMD005` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust | warning |
-| <a id="pmd006"></a>`PMD006` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust | warning |
-| <a id="pmd007"></a>`PMD007` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust | warning |
+| <a id="pmd001"></a>`PMD001` | `missing-module-docs` | A source module has no module docs. | Python, Rust, C/C++ | error |
+| <a id="pmd002"></a>`PMD002` | `missing-item-docs` | A defined item in the public interface has no item docs. | Python, Rust, C/C++ | warning |
+| <a id="pmd003"></a>`PMD003` | `missing-test-module-docs` | A test module has no module docs. | Python, Rust, C/C++ | warning |
+| <a id="pmd004"></a>`PMD004` | `missing-test-docs` | A test or a chapter has no docs. | Python, Rust, C/C++ | warning |
+| <a id="pmd005"></a>`PMD005` | `multi-sentence-summary` | The first paragraph of the module docs of a source module is not one sentence. | Python, Rust, C/C++ | warning |
+| <a id="pmd006"></a>`PMD006` | `generated-title` | The first paragraph of the docs for a test or a chapter is not one sentence. | Python, Rust, C/C++ | warning |
+| <a id="pmd007"></a>`PMD007` | `unresolved-reference` | A reference link label or code span does not resolve. | Python, Rust, C/C++ | warning |
 | <a id="pmd008"></a>`PMD008` | `escaped-math` | A docstring that is not a raw string contains math with a control character from an escape sequence, such as `\f` in `\frac`. | Python | error |
 | <a id="pmi001"></a>`PMI001` | `missing-all` | A source module has no `__all__`. | Python | error |
 | <a id="pmi002"></a>`PMI002` | `non-literal-all` | A source module assigns a value to `__all__` that is not a list or tuple with only string literals. | Python | error |
 | <a id="pmi003"></a>`PMI003` | `unresolved-interface-item` | The public interface contains an item that the module does not define or import. | Python, Rust | error |
 | <a id="pmi004"></a>`PMI004` | `glob-reexport` | A Rust file re-exports the items of a module with a glob, as in `pub use path::*`. | Rust | error |
-| <a id="pmt001"></a>`PMT001` | `missing-test-module` | A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. | Python, Rust | error |
+| <a id="pmt001"></a>`PMT001` | `missing-test-module` | A source module has a defined item in its public interface and no test module. An item that the module only re-exports does not count. | Python, Rust, C/C++ | error |
 | <a id="pmt002"></a>`PMT002` | `misplaced-test-module` | A Rust file has a `tests` module that is not an inline `#[cfg(test)] mod tests` at the end of the file. | Rust | error |
-| <a id="pmt003"></a>`PMT003` | `orphan-test-file` | A test file has no source module. | Python | error |
+| <a id="pmt003"></a>`PMT003` | `orphan-test-file` | A test file has no source module. | Python, C/C++ | error |
 | <a id="pmt004"></a>`PMT004` | `shared-test-file` | Two source modules map to the same test file name. | Python | error |
 | <a id="pmt005"></a>`PMT005` | `nested-chapter` | A chapter contains another chapter. | Python, Rust | error |
 | <a id="pmt006"></a>`PMT006` | `late-test-definition` | A test, fixture or helper in a test file uses a module-level name that the file defines further down. | Python | warning |
-| <a id="pmt007"></a>`PMT007` | `glob-test-import` | The `tests` module of a Rust file, or a module in it, imports items with a glob, as in `use super::*`. | Rust | warning |
-| <a id="pmc001"></a>`PMC001` | `undemonstrated-item` | A defined item in the public interface has no demonstration that refers to it. | Python, Rust | warning |
+| <a id="pmt007"></a>`PMT007` | `glob-test-import` | A test module imports items with a glob, as in `use super::*` in Rust, or a C/C++ test file has a `using namespace` directive. | Rust, C/C++ | warning |
+| <a id="pmc001"></a>`PMC001` | `undemonstrated-item` | A defined item in the public interface has no demonstration that refers to it. | Python, Rust, C/C++ | warning |
 | <a id="pmc002"></a>`PMC002` | `uncovered-item` | No test in the module's own test module executes a defined item in the public interface. This check needs a coverage report. | Python, Rust | warning |
-| <a id="pms001"></a>`PMS001` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust | error |
+| <a id="pms001"></a>`PMS001` | `downward-import` | A module imports a module that does not belong to the package of the importing module or to an ancestor of that package. | Python, Rust, C/C++ | error |
 | <a id="pms002"></a>`PMS002` | `hidden-item-import` | A project import takes an item that is not part of the public interface of the module that it imports from. | Python, Rust | error |
-| <a id="pms003"></a>`PMS003` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust | error |
+| <a id="pms003"></a>`PMS003` | `import-cycle` | Modules in one package form an import cycle that the removal steps do not remove. | Python, Rust, C/C++ | error |
 | <a id="pms004"></a>`PMS004` | `inline-module` | A Rust file declares a module with an inline body or a `#[path]` attribute, and the module is not the `tests` module. | Rust | error |
 | <a id="pms005"></a>`PMS005` | `displaced-inherent-impl` | An inherent `impl` block is in another module than the type that it extends. | Rust | error |
 | <a id="pms006"></a>`PMS006` | `displaced-trait-impl` | A trait `impl` block is not directly in the package of its trait or of its type. | Rust | error |

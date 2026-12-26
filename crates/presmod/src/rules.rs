@@ -197,6 +197,13 @@ define_rules! {
                       the module contains, such as ``//! Contains `tokenize`, which splits text into \
                       tokens.``.",
             },
+            Cpp: {
+                details: "The module docs are the first comment block of the header, before its \
+                          first declaration. A license header does not count.",
+                fix: "Add a comment block at the top of the header. Start with one sentence that \
+                      says what the module contains, such as ``/// Contains `tokenize`, which splits \
+                      text into tokens.``.",
+            },
         },
     },
     MissingItemDocs {
@@ -216,6 +223,13 @@ define_rules! {
                 details: "The item docs are the `///` comments above the item.",
                 fix: "Add `///` comments that say what the item is and what its purpose is.",
             },
+            Cpp: {
+                details: "The item docs are the comment above the declaration. A name that has \
+                          several declarations, such as the overloads of a function, counts as \
+                          documented when one of them has docs.",
+                fix: "Add a comment above the declaration that says what the item is and what its \
+                      purpose is.",
+            },
         },
     },
     MissingTestModuleDocs {
@@ -232,6 +246,10 @@ define_rules! {
             Rust: {
                 fix: "Add `//!` comments at the top of the `tests` module that say what the \
                       demonstrations show, such as ``//! Demonstrations for `tokenize`.``.",
+            },
+            Cpp: {
+                fix: "Add a comment block at the top of the test file that says what the \
+                      demonstrations show, such as ``/// Demonstrations for `tokenize`.``.",
             },
         },
     },
@@ -257,6 +275,14 @@ define_rules! {
                 fix: "Add `///` comments that start with one sentence that says what the test shows, \
                       such as `/// Empty input returns no tokens.`.",
             },
+            Cpp: {
+                details: "A test macro is a demonstration. In Catch2 and doctest, a test case with \
+                          `SECTION` blocks at its top level is a chapter. In GoogleTest, the tests \
+                          of one suite are a chapter. In Boost.Test, a test suite is a chapter. The \
+                          docs of a test are the comment above it.",
+                fix: "Add a comment above the test that starts with one sentence that says what the \
+                      test shows, such as ``/// Empty input returns no tokens.``.",
+            },
         },
     },
     MultiSentenceSummary {
@@ -276,6 +302,10 @@ define_rules! {
                 fix: "Start the `//!` comments with one sentence that says what the module contains, \
                       and put the details in the next paragraphs.",
             },
+            Cpp: {
+                fix: "Start the comment block at the top of the header with one sentence that says \
+                      what the module contains, and put the details in the next paragraphs.",
+            },
         },
     },
     GeneratedTitle {
@@ -291,6 +321,10 @@ define_rules! {
             },
             Rust: {
                 fix: "Start the `///` comments with one sentence, and put the details in the next \
+                      paragraphs.",
+            },
+            Cpp: {
+                fix: "Start the comment with one sentence, and put the details in the next \
                       paragraphs.",
             },
         },
@@ -313,6 +347,11 @@ define_rules! {
                 details: "A module path has `::` as the separator and starts with `crate`, `self`, \
                           `super` or the crate name, such as `` `crate::parse` ``.",
                 fix: "Correct the name, or write the path from `crate`.",
+            },
+            Cpp: {
+                details: "A module path has `::` as the separator and starts with the name of the \
+                          project, such as `` `demo::tokens` ``.",
+                fix: "Correct the name, or write the path from the name of the project.",
             },
         },
     },
@@ -408,6 +447,13 @@ define_rules! {
                 fix: "Add `#[cfg(test)] mod tests { ... }` at the end of the file. Add `//!` comments \
                       and one `#[test]` function for each behavior that a reader must know.",
             },
+            Cpp: {
+                details: "The test module is a test file in the test root. The name of the file is \
+                          `test_` and the stem of the header, or the stem with the suffix `_test` or \
+                          `_tests`. The message gives the expected path.",
+                fix: "Create the test file at the expected path. Add a comment block at the top and \
+                      one test for each behavior that a reader must know.",
+            },
         },
     },
     MisplacedTestModule {
@@ -443,6 +489,11 @@ define_rules! {
                       `src/demo/tokens.py` and `tests/demo/test_tokens.py`. Exclude the file in \
                       `[tool.presmod.lint]` if it is not a test file for one module, such as an \
                       integration test.",
+            },
+            Cpp: {
+                fix: "Rename or move the test file so that it matches its source module, as in \
+                      `src/tokens.h` and `tests/test_tokens.cc`. Exclude the file in `[cpp.lint]` if \
+                      it is not a test file for one module, such as an integration test.",
             },
         },
     },
@@ -495,15 +546,20 @@ define_rules! {
     GlobTestImport {
         code: "PMT007",
         name: "glob-test-import",
-        summary: "The `tests` module of a Rust file, or a module in it, imports items with a glob, as in \
-                  `use super::*`.",
+        summary: "A test module imports items with a glob, as in `use super::*` in Rust, or a C/C++ test \
+                  file has a `using namespace` directive.",
         explanation: "A glob import does not show which items of the module under test the \
-                      demonstrations use, and each chapter repeats it. A `use` item that names the \
-                      module, as in `use crate::tokens;`, shows what the chapter demonstrates. Glob \
-                      imports in other modules do not violate the rule.",
+                      demonstrations use, and each chapter repeats it. Glob imports in other modules \
+                      do not violate the rule.",
         profiles: {
             Rust: {
+                details: "The rule checks the `tests` module of a file and each module in it.",
                 fix: "Import the module under test, as in `use crate::tokens;`, and write the path of each item, as in `tokens::tokenize`. You can also import each item that the tests use.",
+            },
+            Cpp: {
+                details: "A `using` declaration of one name does not violate the rule.",
+                fix: "Write the namespace in front of each name, as in `tokens::tokenize`, or add a \
+                      `using` declaration for each name that the tests use.",
             },
         },
     },    UndemonstratedItem {
@@ -529,6 +585,12 @@ define_rules! {
                           local variable with the same name also counts, but a `use` item alone does not.",
                 fix: "Add a `#[test]` function that uses the item, or use the item in an existing test \
                       or in a helper in the `tests` module.",
+            },
+            Cpp: {
+                details: "A demonstration refers to an item when its body contains the name of the item as an \
+                          identifier. Code between the tests, such as a helper, also counts.",
+                fix: "Add a test that uses the item, or use the item in an existing test or in a \
+                      helper in the test file.",
             },
         },
     },
@@ -566,7 +628,9 @@ define_rules! {
             Python: {
                 details: "The package module is `__init__.py`. Imports in `if TYPE_CHECKING:` blocks and \
                           inside functions also count. A test file is checked as if it were its source \
-                          module.",
+                          module. A quoted header in a `cdef extern from` statement counts when its path \
+                          is in the directory of a package of the project. The check does not read the \
+                          header.",
                 fix: "Import the item from the package that contains the module, and re-export the item \
                       in the `__init__.py` file of that package.",
             },
@@ -575,6 +639,13 @@ define_rules! {
                           directory `x/`. Only the `use` items at the top level of the file count.",
                 fix: "Import the item from the package that contains the module, and re-export the item \
                       with `pub use` in the package module.",
+            },
+            Cpp: {
+                details: "The package module is the header with the name of a directory, next to the \
+                          directory, as in `parser.h` next to `parser/`. Only the `#include` \
+                          directives that name a project header count.",
+                fix: "Include the package module of the package that contains the module, and declare \
+                      the name in the package module.",
             },
         },
     },
@@ -629,6 +700,13 @@ define_rules! {
                 details: "Only the `use` items at the top level of the file count.",
                 fix: "Move the shared code into a new module that both modules import, or move one \
                       `use` item into the function that uses it.",
+            },
+            Cpp: {
+                details: "Only the `#include` directives that name a project header count. A \
+                          directive that names a header of the standard library or of another \
+                          project does not count.",
+                fix: "Move the shared code into a new header that both modules include, or remove an \
+                      `#include` directive that the header does not need.",
             },
         },
     },
@@ -881,6 +959,19 @@ trait `impl`, in the package of the trait or of the type.
 `Cargo.toml`.
 "
         }
+        Language::Cpp => {
+            "\
+- The module docs are the first comment block in the header, and the item docs are the \
+comment blocks above a declaration.
+- The public interface contains the declarations at namespace level that are not `static`, \
+not in an anonymous namespace and not in a `detail` or `internal` namespace, in the order \
+of their declarations.
+- The test module is a test file in the mirrored location under the test root. A test \
+case is a demonstration, and a suite is a chapter.
+- A header and the implementation files with the same name are one module.
+- The settings are in `[cpp]` in `presmod.toml`.
+"
+        }
     }
 }
 
@@ -1064,10 +1155,12 @@ mod tests {
     fn a_rule_applies_to_its_languages() {
         assert_eq!(
             Rule::MissingModuleDocs.languages(),
-            [Language::Python, Language::Rust]
+            [Language::Python, Language::Rust, Language::Cpp]
         );
         assert!(Rule::MissingAll.applies_to(Language::Python));
         assert!(!Rule::MissingAll.applies_to(Language::Rust));
+        assert!(Rule::GlobTestImport.applies_to(Language::Cpp));
+        assert!(!Rule::HiddenItemImport.applies_to(Language::Cpp));
         assert_eq!(Rule::GlobReexport.languages(), [Language::Rust]);
         for rule in Rule::ALL {
             let profiles = describe_rule(rule).profiles.iter();

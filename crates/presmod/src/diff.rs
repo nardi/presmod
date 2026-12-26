@@ -22,7 +22,7 @@ use crate::diff_model::{
 use crate::docstrings::{Docstring, write_cleaned_docstring};
 use crate::git::{CommitReader, GitRepository, Revision, RevisionRange, select_source_files};
 use crate::index::{ModuleId, ProjectIndex, to_module_id};
-use crate::language::Language;
+use crate::language::{Language, SETTINGS_FILE_NAME};
 use crate::layout::walk_project_files;
 use crate::markdown::{DemonstrationNumber, write_declaration, write_dedented_code};
 use crate::poster_model::{
@@ -35,8 +35,8 @@ use crate::project_loading::resolve_override_file;
 use crate::rules::Rule;
 use crate::rules::Severity;
 use crate::settings::{
-    RuleLevels, SettingsError, find_project, parse_language_settings, read_lint_table,
-    read_project_file,
+    RuleLevels, SettingsError, find_project, merge_settings_file, parse_language_settings,
+    read_lint_table, read_project_file,
 };
 use crate::titles::{TitleSource, write_title};
 use crate::violations::{RuleViolation, ViolationFile, ViolationSink};
@@ -142,9 +142,21 @@ fn load_commit(
     let project_root = &repository.directory;
     let files = repository.list_files(commit).map_err(CommandError::Git)?;
     let mut reader = CommitReader::new(&files, repository.open_blob_reader());
-    let text = reader
-        .read_file(language.project_file_name())
-        .map_err(|error| create_settings_error(project_root, language, &error))?;
+    let settings_text = reader.read_file(SETTINGS_FILE_NAME).ok();
+    // A language without a project file reads its settings from the settings file.
+    let project_text = if language.has_project_file() {
+        reader
+            .read_file(language.project_file_name())
+            .map_err(|error| create_settings_error(project_root, language, &error))?
+    } else {
+        settings_text.clone().unwrap_or_default()
+    };
+    let text = merge_settings_file(
+        language,
+        project_root,
+        &project_text,
+        settings_text.as_deref(),
+    )?;
     let mut settings = parse_language_settings(language, project_root.clone(), &text)?;
     if let Some(lint_text) = lint_text {
         settings.lint = parse_language_settings(language, project_root.clone(), lint_text)?.lint;
@@ -1176,6 +1188,7 @@ mod tests {
     use crate::diff_model::PosterContent;
     use crate::git::RevisionRange;
     use crate::git_testing::{commit_all, create_repository, run_git, write_files};
+    use crate::language::Language;
     use crate::project_testing::{DEMO_FILES, load_memory_project};
     use crate::rules::Rule;
     use crate::rules::Severity;
@@ -1224,6 +1237,36 @@ mod tests {
         let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
         let message = load_error(directory.path(), &range, None);
         assert!(message.ends_with("in the commit"), "{message}");
+    }
+
+    /// A commit with the settings in `presmod.toml` loads, and a commit with the settings in both
+    /// the project file and `presmod.toml` is an error that names both files.
+    #[test]
+    fn a_commit_reads_the_settings_from_presmod_toml() {
+        let directory = create_repository(DEMO_FILES);
+        write_files(directory.path(), &[("presmod.toml", "[python]\n")]);
+        commit_all(directory.path(), "Add the settings file");
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let options = RevisionOptions {
+            current_directory: directory.path(),
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        };
+        assert!(load_revisions(options).is_ok());
+        write_files(
+            directory.path(),
+            &[(
+                "pyproject.toml",
+                "[tool.presmod]\n[project]\nname = \"demo\"\n",
+            )],
+        );
+        commit_all(directory.path(), "Repeat the settings");
+        // The working tree has the settings in one place only, so the error comes from the commit.
+        write_files(directory.path(), &[("pyproject.toml", DEMO_FILES[0].1)]);
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let message = load_error(directory.path(), &range, None);
+        assert!(message.contains("`presmod.toml`"), "{message}");
     }
 
     /// Standard input with a path outside the project is rejected as not in the project.
@@ -1402,6 +1445,34 @@ mod tests {
         assert_eq!(diff.modules[2], removed);
         assert!(diff.has_poster_change(old_index, new_index));
         assert!(!diff.lint_changed);
+    }
+
+    /// A C/C++ project reads its settings from `presmod.toml` in each revision.
+    #[test]
+    fn a_cpp_project_diff_reads_the_settings_file() {
+        let directory = create_repository(&[
+            ("presmod.toml", "[cpp]\npackage = \"demo\"\n"),
+            ("src/a.h", "/// Declares a.\n\n/// Returns one.\nint a();\n"),
+        ]);
+        write_files(
+            directory.path(),
+            &[(
+                "src/a.h",
+                "/// Declares a number.\n\n/// Returns one.\nint a();\n",
+            )],
+        );
+        commit_all(directory.path(), "Change the docs");
+        let range = RevisionRange::parse(Some("HEAD~1..HEAD"));
+        let mut loaded = load_revisions(RevisionOptions {
+            current_directory: directory.path(),
+            uses_cache: false,
+            range: &range,
+            override_file: None,
+        })
+        .unwrap();
+        let diff = create_project_diff(&mut loaded, &CheckSelection::All, None).unwrap();
+        assert_eq!(loaded.new.project.settings.language, Language::Cpp);
+        assert!(diff.has_poster_change(&loaded.old.project.index, &loaded.new.project.index));
     }
 
     /// The storyline of a package lists the added module, the moved module and the removed module.

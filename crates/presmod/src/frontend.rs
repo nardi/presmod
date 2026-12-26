@@ -1,5 +1,4 @@
-//! Contains the functions that select the Python frontend or the Rust frontend for a
-//! file, such as `summarize_file`, `create_interface_section` and `discover_layout`.
+//! Contains the functions that select the Python, Rust or C/C++ frontend for a file, such as `summarize_file`, `create_interface_section` and `discover_layout`.
 //!
 //! The base modules, such as the index and the poster model, do not depend on a language.
 //! The `python` and `rust` packages depend on the base modules. This module is above both
@@ -7,6 +6,10 @@
 
 use std::collections::HashMap;
 
+use crate::cpp::{
+    create_cpp_demonstrations_section, create_cpp_interface_section, discover_cpp_layout,
+    read_cpp_module_docstring, summarize_cpp_file,
+};
 use crate::docstrings::{Docstring, read_body_docstring};
 use crate::index::{ModuleId, ProjectIndex};
 use crate::language::Language;
@@ -34,17 +37,18 @@ pub fn discover_layout(
     match settings.language {
         Language::Python => discover_python_layout(settings, files),
         Language::Rust => discover_rust_layout(settings, files),
+        Language::Cpp => discover_cpp_layout(settings, files),
     }
 }
 
 /// Returns the files that the summaries of the source modules declare as an external
-/// `tests` module. A Python project has no such files.
+/// `tests` module. Only a Rust project has such files.
 pub fn find_test_module_files(
     layout: &ProjectLayout,
     summaries: &[FileSummary],
 ) -> Vec<ExternalTestFile> {
     match layout.language {
-        Language::Python => Vec::new(),
+        Language::Python | Language::Cpp => Vec::new(),
         Language::Rust => find_external_test_files(layout, summaries),
     }
 }
@@ -54,15 +58,18 @@ pub fn summarize_file(source: &SourceFile, role: FileRole<'_>) -> FileSummary {
     match source.language() {
         Language::Python => summarize_python_file(source, role),
         Language::Rust => summarize_rust_file(source, role),
+        Language::Cpp => summarize_cpp_file(source, role),
     }
 }
 
-/// Returns the documentation of a source module: the docstring of a Python module, or the
-/// inner documentation comments of a Rust module.
+/// Returns the documentation of a source module: the docstring of a Python module, the
+/// inner documentation comments of a Rust module, or the comment at the start of a
+/// C/C++ file.
 pub fn read_module_docstring(source: &SourceFile) -> Option<Docstring<'_>> {
     match source.language() {
         Language::Python => read_body_docstring(source, source.statements()),
         Language::Rust => read_rust_module_docstring(source),
+        Language::Cpp => read_cpp_module_docstring(source),
     }
 }
 
@@ -84,6 +91,7 @@ pub fn create_interface_section<'a>(
     match source.language() {
         Language::Python => create_python_interface_section(index, module, source, sink),
         Language::Rust => create_rust_interface_section(index, module, source, sink),
+        Language::Cpp => create_cpp_interface_section(index, module, source, sink),
     }
 }
 
@@ -96,6 +104,7 @@ pub fn create_demonstrations_section<'a>(
     match test_file.source.language() {
         Language::Python => create_python_demonstrations_section(test_file, sink),
         Language::Rust => create_rust_demonstrations_section(test_file, sink),
+        Language::Cpp => create_cpp_demonstrations_section(test_file, sink),
     }
 }
 
@@ -108,7 +117,8 @@ pub fn find_demonstrated_items<'i>(
 ) -> HashMap<&'i str, ItemUse> {
     match index.layout.language {
         Language::Python => find_python_demonstrated_items(index, module, test_file, section),
-        Language::Rust => find_rust_demonstrated_items(index, module, section),
+        // The C/C++ frontend compares identifiers in the same way as the Rust frontend.
+        Language::Rust | Language::Cpp => find_rust_demonstrated_items(index, module, section),
     }
 }
 

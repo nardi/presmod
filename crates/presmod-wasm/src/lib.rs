@@ -7,6 +7,7 @@
 use presmod::cache::RenderedKind;
 use presmod::html::PageTheme;
 use presmod::index::to_module_id;
+use presmod::language::{CPP_BUILD_FILES, SETTINGS_FILE_NAME};
 use presmod::memory::{detect_memory_language, load_memory_project};
 use presmod::poster_output::write_poster_output;
 use presmod::project::Project;
@@ -27,28 +28,50 @@ fn load_project(files_json: &str) -> Result<Project, String> {
     load_memory_project(&files).map_err(|error| format!("Cannot load the project: {error}."))
 }
 
-/// Returns the name of the language, `python` or `rust`, of a project that has the given
-/// project files. The rule is the one of the command line, so that the viewer and the
-/// command line load the same language.
-fn language_name(pyproject: Option<String>, cargo: Option<String>) -> Result<&'static str, String> {
-    let files: Vec<(String, String)> = [("pyproject.toml", pyproject), ("Cargo.toml", cargo)]
-        .into_iter()
-        .filter_map(|(path, text)| text.map(|text| (path.to_owned(), text)))
-        .collect();
+/// Returns the name of the language, `python`, `rust` or `cpp`, of a project that has the
+/// given project files and the given file names in its root. The rule is the one of the
+/// command line, so that the viewer and the command line load the same language.
+fn language_name(
+    pyproject: Option<String>,
+    cargo: Option<String>,
+    settings_file: Option<String>,
+    root_files: &[String],
+) -> Result<&'static str, String> {
+    let mut files: Vec<(String, String)> = [
+        ("pyproject.toml", pyproject),
+        ("Cargo.toml", cargo),
+        (SETTINGS_FILE_NAME, settings_file),
+    ]
+    .into_iter()
+    .filter_map(|(path, text)| text.map(|text| (path.to_owned(), text)))
+    .collect();
+    // A build file selects C/C++ by its name alone, so its text is not needed.
+    files.extend(
+        root_files
+            .iter()
+            .filter(|name| CPP_BUILD_FILES.contains(&name.as_str()))
+            .map(|name| (name.clone(), String::new())),
+    );
     if files.is_empty() {
-        return Err("The repository has no pyproject.toml or Cargo.toml in its root.".to_owned());
+        return Err(
+            "The repository has no pyproject.toml, Cargo.toml, presmod.toml or C/C++ build file in its root."
+                .to_owned(),
+        );
     }
     Ok(detect_memory_language(&files).identifier())
 }
 
-/// Returns the name of the language, `python` or `rust`, of a project that has the given
-/// project files, which are `undefined` or `null` when the repository does not have them.
+/// Returns the name of the language, `python`, `rust` or `cpp`, of a project that has the
+/// given project files, which are `undefined` or `null` when the repository does not have
+/// them, and the names of the files in the root of the repository.
 #[wasm_bindgen]
 pub fn detect_language(
     pyproject: Option<String>,
     cargo: Option<String>,
+    settings_file: Option<String>,
+    root_files: Vec<String>,
 ) -> Result<String, JsValue> {
-    language_name(pyproject, cargo)
+    language_name(pyproject, cargo, settings_file, &root_files)
         .map(str::to_owned)
         .map_err(JsValue::from)
 }
@@ -147,10 +170,37 @@ mod tests {
     fn the_language_follows_the_settings_table() {
         let rust = "[workspace.metadata.presmod]\n".to_owned();
         let python = "[build-system]\nrequires = []\n".to_owned();
-        assert_eq!(language_name(Some(python.clone()), Some(rust)), Ok("rust"));
-        assert_eq!(language_name(Some(python), None), Ok("python"));
-        assert!(language_name(None, None).is_err());
-        assert_eq!(detect_language(None, Some(String::new())).unwrap(), "rust");
+        let none: [String; 0] = [];
+        assert_eq!(
+            language_name(Some(python.clone()), Some(rust.clone()), None, &none),
+            Ok("rust")
+        );
+        assert_eq!(language_name(Some(python), None, None, &none), Ok("python"));
+        assert!(language_name(None, None, None, &none).is_err());
+        assert_eq!(
+            detect_language(None, Some(String::new()), None, Vec::new()).unwrap(),
+            "rust"
+        );
+        let build_file = ["CMakeLists.txt".to_owned(), "README.md".to_owned()];
+        assert_eq!(language_name(None, None, None, &build_file), Ok("cpp"));
+        let table = Some("[cpp]\n".to_owned());
+        assert_eq!(language_name(None, None, table, &none), Ok("cpp"));
+    }
+
+    #[test]
+    fn a_cpp_project_loads_and_renders_a_poster_page() {
+        let files = serde_json::to_string(&vec![
+            ("CMakeLists.txt", "project(demo)\n"),
+            ("src/tokens.h", "/// Contains `tokenize`.\n\n/// Splits text.\nint tokenize(int text);\n"),
+            (
+                "tests/test_tokens.cc",
+                "/// Demonstrations for `tokenize`.\n\n/// Words become tokens.\nTEST_CASE(\"words\") { tokenize(1); }\n",
+            ),
+        ])
+        .unwrap();
+        let project = load_project(&files).unwrap();
+        let page = render_page(&project, "demo::tokens", "auto").unwrap();
+        assert!(page.contains("Splits text."));
     }
 
     #[test]
