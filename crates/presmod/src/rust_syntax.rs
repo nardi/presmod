@@ -16,6 +16,8 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Attribute, Expr, ExprLit, Fields, Item, Lit, Meta, Safety, Signature, Visibility};
 
+use crate::proptest_blocks::read_proptest_block;
+
 /// The documentation that starts at one line, without comment markers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustDocument {
@@ -199,15 +201,17 @@ struct DocumentationLine {
     text: String,
 }
 
-/// Collects the documentation attributes of all nodes in a file.
+/// Collects the documentation attributes of all nodes in a file, including the functions
+/// in `proptest!` calls.
 #[derive(Default)]
 struct DocumentationCollector {
     /// The documentation lines in source order.
     lines: Vec<DocumentationLine>,
 }
 
-impl<'ast> Visit<'ast> for DocumentationCollector {
-    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+impl DocumentationCollector {
+    /// Adds the line of an attribute if it is a documentation attribute.
+    fn collect_line(&mut self, attribute: &Attribute) {
         if let Some(text) = read_documentation_line(attribute) {
             self.lines.push(DocumentationLine {
                 line: find_start_line(attribute.span()),
@@ -215,7 +219,21 @@ impl<'ast> Visit<'ast> for DocumentationCollector {
                 text,
             });
         }
+    }
+}
+
+impl<'ast> Visit<'ast> for DocumentationCollector {
+    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+        self.collect_line(attribute);
         syn::visit::visit_attribute(self, attribute);
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        syn::visit::visit_item_macro(self, item);
+        let functions = read_proptest_block(&item.mac).map_or(Vec::new(), |block| block.functions);
+        for attribute in functions.iter().flat_map(|function| &function.attributes) {
+            self.collect_line(attribute);
+        }
     }
 }
 
@@ -621,6 +639,17 @@ fn second<F>(function: F) -> u8\nwhere\n    F: Fn() -> u8,\n    T: Wrapper<{ 1 +
         ));
         let syntax = parse("\u{feff}/// Docs.\nfn f() {}\n");
         assert_eq!(syntax.find_document(1).unwrap().text, "Docs.");
+    }
+
+    /// The documentation of a function in a `proptest!` call is found at its line.
+    #[test]
+    fn functions_in_proptest_calls_have_documentation() {
+        let syntax = parse(
+            "/// Outer.\nproptest! {\n    /// First.\n    /// Second.\n    #[test]\n    fn f(x in 0..5) {}\n}\n\n/// Last.\nfn g() {}\n",
+        );
+        assert_eq!(syntax.find_document(1).unwrap().text, "Outer.");
+        assert_eq!(syntax.find_document(3).unwrap().text, "First.\nSecond.");
+        assert_eq!(syntax.find_document(9).unwrap().text, "Last.");
     }
 
     /// An inner attribute starts with `#!`, and a span starts at the line of its first token.

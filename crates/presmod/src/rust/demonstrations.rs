@@ -2,17 +2,18 @@
 //! Rust file into code blocks, chapters and demonstrations, and
 //! `find_rust_demonstrated_items`, which finds the items that each demonstration uses.
 //!
-//! A test function with the attribute `#[test]` is a demonstration. A module in the
-//! `tests` module is a chapter. The section shows the whole module in source order, and
-//! a test function owns the comment lines directly above it.
+//! A test function with the attribute `#[test]` is a demonstration, and so is such a
+//! function in a `proptest!` call. A module in the `tests` module is a chapter. The
+//! section shows the module in source order, without the name and the delimiters of a
+//! `proptest!` call. A test function owns the comment lines directly above it.
 
 use std::collections::HashMap;
 
-use proc_macro2::TokenTree;
+use proc_macro2::{Ident, LineColumn, TokenTree};
 use ruff_text_size::{TextRange, TextSize};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Item, ItemFn, ItemMod};
+use syn::{Attribute, Item, ItemFn, ItemMacro, ItemMod};
 
 use crate::code_blocks::{find_comment_start, read_code_block};
 use crate::docstrings::Docstring;
@@ -21,9 +22,11 @@ use crate::poster_model::{
     Chapter, ChapterHeading, ChapterItem, Demonstration, DemonstrationAnchor,
     DemonstrationsSection, IndentedCode, ItemUse, Numbering, PosterTestFile, TestFileItem,
 };
+use crate::proptest_blocks::{ProptestFunction, read_proptest_block};
 use crate::rules::Rule;
 use crate::rust::interface::{
-    find_rust_document, find_test_module, is_test_function, read_attribute_docstring,
+    find_rust_document, find_test_module, is_test_attribute, is_test_function,
+    read_attribute_docstring,
 };
 use crate::rust_syntax::{find_item_bounds, find_start_line, is_inner_attribute};
 use crate::sources::SourceFile;
@@ -54,6 +57,13 @@ struct IdentifierCollector {
 }
 
 impl IdentifierCollector {
+    /// Adds the identifiers in the arguments and in the body of a function in a
+    /// `proptest!` call.
+    fn collect_function(&mut self, function: &ProptestFunction) {
+        self.collect_tokens(function.arguments.clone());
+        self.collect_tokens(function.body.clone());
+    }
+
     /// Adds the identifiers in a token stream and in the groups in it.
     fn collect_tokens(&mut self, tokens: proc_macro2::TokenStream) {
         for token in tokens {
@@ -76,6 +86,50 @@ impl<'ast> Visit<'ast> for IdentifierCollector {
             self.identifiers.push(segment.ident.to_string());
         }
         self.collect_tokens(call.tokens.clone());
+    }
+}
+
+/// A test function, which is an item or a function in a `proptest!` call.
+struct TestFunction<'f> {
+    /// The attributes, which include the documentation comments.
+    attributes: &'f [Attribute],
+    /// The function name.
+    name: &'f Ident,
+    /// The start and the end of the function, with its attributes.
+    bounds: (LineColumn, LineColumn),
+    /// The start and the end of the code that the poster shows.
+    code_bounds: (LineColumn, LineColumn),
+    /// The identifiers that count as uses.
+    identifiers: Vec<String>,
+}
+
+impl<'f> TestFunction<'f> {
+    /// Creates the test function for an item. The poster shows its body without the braces.
+    fn from_item(function: &'f ItemFn, bounds: (LineColumn, LineColumn)) -> Self {
+        let brace = function.block.brace_token.span;
+        let mut collector = IdentifierCollector::default();
+        collector.visit_block(&function.block);
+        TestFunction {
+            attributes: &function.attrs,
+            name: &function.sig.ident,
+            bounds,
+            code_bounds: (brace.open().end(), brace.close().start()),
+            identifiers: collector.identifiers,
+        }
+    }
+
+    /// Creates the test function for a function in a `proptest!` call. The poster shows
+    /// the whole function, because the strategies in its header define the names in the body.
+    fn from_proptest(function: &'f ProptestFunction) -> Self {
+        let mut collector = IdentifierCollector::default();
+        collector.collect_function(function);
+        TestFunction {
+            attributes: &function.attributes,
+            name: &function.name,
+            bounds: (function.start, function.end),
+            code_bounds: (function.header_start, function.end),
+            identifiers: collector.identifiers,
+        }
     }
 }
 
@@ -106,8 +160,13 @@ impl<'a> RustTestReader<'a, '_> {
 
     /// Returns the start of the lines that belong to an item.
     fn find_item_start(&self, item: &Item, limit: TextSize) -> TextSize {
-        let start = self.find_offset(find_item_bounds(item).0);
-        find_comment_start(self.source, start, limit, '/')
+        self.find_comment_start(find_item_bounds(item).0, limit)
+    }
+
+    /// Returns the start of the comment lines directly above a position, or the start of
+    /// its line if no comment is above it.
+    fn find_comment_start(&self, position: LineColumn, limit: TextSize) -> TextSize {
+        find_comment_start(self.source, self.find_offset(position), limit, '/')
     }
 
     /// Returns the offset after the line on which an item ends.
@@ -139,37 +198,119 @@ impl<'a> RustTestReader<'a, '_> {
         (title, description)
     }
 
-    /// Returns the body of a function as code, without the braces.
-    fn read_body(&self, function: &ItemFn) -> Option<IndentedCode<'a>> {
-        let span = function.block.brace_token.span;
-        let start = self.find_offset(span.open().end());
-        let end = self.find_offset(span.close().start());
-        read_code_block(self.source, start, end)
+    /// Returns the code of a test function that the poster shows.
+    fn read_test_code(&self, function: &TestFunction<'_>) -> Option<IndentedCode<'a>> {
+        let (start, end) = function.code_bounds;
+        let start = self.find_offset(start);
+        let line_start = self.source.line_start(start);
+        let is_first_in_line = self
+            .source
+            .slice(TextRange::new(line_start, start))
+            .trim()
+            .is_empty();
+        // The indentation of the first line is part of the code, so that all lines have the
+        // same base indentation.
+        let start = if is_first_in_line { line_start } else { start };
+        self.read_code(start, self.find_offset(end))
     }
 
     /// Creates the demonstration for a test function.
     fn create_demonstration(
         &mut self,
-        function: &'a ItemFn,
+        function: TestFunction<'_>,
         class_name: Option<&'a str>,
     ) -> Demonstration<'a> {
-        let name = function.sig.ident.to_string();
-        let line = find_start_line(function.sig.ident.span());
-        let docstring = read_attribute_docstring(self.source, &function.attrs);
-        let (title, description) = self.select_reported_title(docstring, line, &name);
-        let mut collector = IdentifierCollector::default();
-        collector.visit_block(&function.block);
+        let line = find_start_line(function.name.span());
+        let docstring = read_attribute_docstring(self.source, function.attributes);
+        let (title, description) =
+            self.select_reported_title(docstring, line, &function.name.to_string());
         Demonstration {
             anchor: DemonstrationAnchor {
                 class_name,
-                function_name: self.find_text(function.sig.ident.span()),
+                function_name: self.find_text(function.name.span()),
             },
             line,
             title,
             description,
-            body: self.read_body(function),
+            body: self.read_test_code(&function),
             statements: &[],
-            identifiers: collector.identifiers,
+            identifiers: function.identifiers,
+        }
+    }
+
+    /// Returns the code between `position` and a test function, followed by its
+    /// demonstration, and moves `position` to the end of the function.
+    fn read_test_function(
+        &mut self,
+        function: TestFunction<'_>,
+        class_name: Option<&'a str>,
+        position: &mut TextSize,
+    ) -> impl Iterator<Item = ChapterItem<'a>> + use<'a> {
+        let (start, end) = function.bounds;
+        let code = self.read_code(*position, self.find_comment_start(start, *position));
+        *position = self.source.line_end(self.find_offset(end));
+        let demonstration = self.create_demonstration(function, class_name);
+        code.map(ChapterItem::Code)
+            .into_iter()
+            .chain([ChapterItem::Demonstration(demonstration)])
+    }
+
+    /// Returns the code and the demonstrations in a `proptest!` call, or `None` if the call
+    /// contains no test function.
+    ///
+    /// The result does not contain the macro name and the delimiters, which are not
+    /// complete code without the functions. The configuration attribute is a code block.
+    fn read_proptest_call(
+        &mut self,
+        item: &Item,
+        call: &ItemMacro,
+        class_name: Option<&'a str>,
+        position: &mut TextSize,
+    ) -> Option<Vec<ChapterItem<'a>>> {
+        let block = read_proptest_block(&call.mac)?;
+        let is_test =
+            |function: &ProptestFunction| function.attributes.iter().any(is_test_attribute);
+        if !block.functions.iter().any(is_test) {
+            return None;
+        }
+        let code = self.read_code(*position, self.find_item_start(item, *position));
+        let mut items: Vec<ChapterItem<'a>> = code.map(ChapterItem::Code).into_iter().collect();
+        *position = self.find_offset(block.delimiters.open().end());
+        for attribute in &block.configuration {
+            let arguments = attribute.parse_args().unwrap_or_default();
+            self.setup_identifiers.collect_tokens(arguments);
+        }
+        for function in &block.functions {
+            if is_test(function) {
+                let function = TestFunction::from_proptest(function);
+                items.extend(self.read_test_function(function, class_name, position));
+            } else {
+                self.setup_identifiers.collect_function(function);
+            }
+        }
+        let end = self.find_offset(block.delimiters.close().start());
+        items.extend(self.read_code(*position, end).map(ChapterItem::Code));
+        *position = self.find_item_end(item);
+        Some(items)
+    }
+
+    /// Returns the code between `position` and a test item, followed by the content of the
+    /// item, and moves `position` to the end of the item. Returns `None` for an item that
+    /// is not a test function and not a `proptest!` call with a test function.
+    fn read_test_item(
+        &mut self,
+        item: &Item,
+        class_name: Option<&'a str>,
+        position: &mut TextSize,
+    ) -> Option<Vec<ChapterItem<'a>>> {
+        match item {
+            Item::Fn(function) if is_test_function(item) => {
+                let function = TestFunction::from_item(function, find_item_bounds(item));
+                let items = self.read_test_function(function, class_name, position);
+                Some(items.collect())
+            }
+            Item::Macro(call) => self.read_proptest_call(item, call, class_name, position),
+            _ => None,
         }
     }
 
@@ -197,16 +338,11 @@ impl<'a> RustTestReader<'a, '_> {
             position = position.max(self.source.line_end(self.find_offset(last.span().end())));
         }
         for item in body {
+            if let Some(test_items) = self.read_test_item(item, Some(name), &mut position) {
+                items.extend(test_items);
+                continue;
+            }
             match item {
-                _ if is_test_function(item) => {
-                    let Item::Fn(function) = item else { continue };
-                    let start = self.find_item_start(item, position);
-                    items.extend(self.read_code(position, start).map(ChapterItem::Code));
-                    items.push(ChapterItem::Demonstration(
-                        self.create_demonstration(function, Some(name)),
-                    ));
-                    position = self.find_item_end(item);
-                }
                 Item::Mod(nested) if nested.content.is_some() => {
                     let start = self.find_item_start(item, position);
                     items.extend(self.read_code(position, start).map(ChapterItem::Code));
@@ -302,29 +438,26 @@ pub fn create_rust_demonstrations_section<'a>(
     // The chapter for the test functions since the last chapter or code block.
     let mut open_chapter: Option<Chapter<'a>> = None;
     for item in body {
-        match item {
-            _ if is_test_function(item) => {
-                let Item::Fn(function) = item else { continue };
-                let start = reader.find_item_start(item, position);
-                let code = reader.read_code(position, start);
-                let chapter = match &mut open_chapter {
-                    Some(chapter) => {
-                        chapter.items.extend(code.map(ChapterItem::Code));
-                        chapter
-                    }
-                    None => {
-                        items.extend(code.map(TestFileItem::Code));
-                        open_chapter.insert(Chapter {
-                            heading: ChapterHeading::Untitled,
-                            items: Vec::new(),
-                        })
-                    }
-                };
-                chapter.items.push(ChapterItem::Demonstration(
-                    reader.create_demonstration(function, None),
-                ));
-                position = reader.find_item_end(item);
+        if let Some(test_items) = reader.read_test_item(item, None, &mut position) {
+            let mut test_items = test_items.into_iter().peekable();
+            // The code before the first test function of a chapter is above the chapter.
+            if open_chapter.is_none() {
+                while let Some(ChapterItem::Code(code)) =
+                    test_items.next_if(|item| matches!(item, ChapterItem::Code(_)))
+                {
+                    items.push(TestFileItem::Code(code));
+                }
             }
+            open_chapter
+                .get_or_insert_with(|| Chapter {
+                    heading: ChapterHeading::Untitled,
+                    items: Vec::new(),
+                })
+                .items
+                .extend(test_items);
+            continue;
+        }
+        match item {
             Item::Mod(
                 chapter_module @ ItemMod {
                     content: Some(content),
@@ -349,9 +482,14 @@ pub fn create_rust_demonstrations_section<'a>(
         .iter()
         .filter(|item| matches!(item, TestFileItem::Chapter(_)))
         .count();
+    let setup_identifiers = reader.setup_identifiers.identifiers;
+    // A `tests` module without a test function still has content that the poster shows,
+    // and its helpers and macro calls can use the items of the module.
+    if introduction.is_none() && items.is_empty() && setup_identifiers.is_empty() {
+        return DemonstrationsSection::NoTests;
+    }
     let numbering = match chapter_count {
-        0 => return DemonstrationsSection::NoTests,
-        1 => Numbering::SingleChapter,
+        0 | 1 => Numbering::SingleChapter,
         _ => Numbering::MultipleChapters,
     };
     DemonstrationsSection::TestFile {
@@ -359,7 +497,7 @@ pub fn create_rust_demonstrations_section<'a>(
         numbering,
         items,
         setup_statements: Vec::new(),
-        setup_identifiers: reader.setup_identifiers.identifiers,
+        setup_identifiers,
     }
 }
 
@@ -644,6 +782,232 @@ mod tests {
             }
         );
         assert!(!demonstrated.contains_key("sides"));
+    }
+
+    /// A `tests` module without an ordinary test function keeps its introduction and its code.
+    #[test]
+    fn a_tests_module_with_only_macro_tests_keeps_its_content() {
+        let (markdown, violations) = render(
+            "#[cfg(test)]\nmod tests {\n    //! Shows squares.\n\n    use crate::shapes::square;\n\n    property_tests! {\n        fn is_product(side in 0..9) {\n            assert_eq!(square(side), side * side);\n        }\n    }\n}\n",
+        );
+        assert!(
+            markdown.contains(
+                "## Demonstrations {#demonstrations}\n\nShows squares.\n\n```rust\nuse crate::shapes::square;\n\nproperty_tests! {\n"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("Demonstrated in"), "{markdown}");
+        assert_eq!(
+            violations,
+            [(Rule::UndemonstratedItem, Some("sides".to_owned()))]
+        );
+    }
+
+    /// A `tests` module without content has no demonstrations section on the poster.
+    #[test]
+    fn an_empty_tests_module_has_no_section() {
+        let (markdown, violations) = render("#[cfg(test)]\nmod tests {}\n");
+        assert!(!markdown.contains("## Demonstrations"), "{markdown}");
+        assert_eq!(violations.len(), 3, "{violations:?}");
+    }
+
+    /// A test function in a `proptest!` call is a demonstration with its title, and the
+    /// poster shows its strategies.
+    #[test]
+    fn a_property_test_is_a_demonstration() {
+        let files = [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            (
+                "src/lib.rs",
+                "//! Contains `double`, which doubles a number.
+
+/// Returns the number times two.
+pub fn double(number: u32) -> u32 {
+    number * 2
+}
+
+#[cfg(test)]
+mod tests {
+    //! Demonstrations for `double`.
+
+    use crate::double;
+
+    proptest::proptest! {
+        #[test]
+        fn is_even(number in 0u32..1000) {
+            proptest::prop_assert_eq!(double(number) % 2, 0);
+        }
+    }
+}
+",
+            ),
+        ];
+        let (markdown, violations) = render_markdown_poster(&files, "demo");
+        assert_eq!(
+            violations,
+            [(Rule::MissingTestDocs, Some("is_even".to_owned()))]
+        );
+        assert!(markdown.contains("Demonstrated in: [all](#demonstrations)"));
+        assert!(
+            markdown.ends_with(
+                "Demonstrations for [`double`](#double).
+
+```rust
+use crate::double;
+```
+
+### 1. Is even {#is_even}
+
+```rust
+fn is_even(number in 0u32..1000) {
+    proptest::prop_assert_eq!(double(number) % 2, 0);
+}
+```
+"
+            ),
+            "{markdown}"
+        );
+    }
+
+    /// The configuration, the helpers and the comments in a `proptest!` call are code blocks,
+    /// and the wrapper lines are not shown.
+    #[test]
+    fn a_proptest_call_is_divided_into_code_and_demonstrations() {
+        let (markdown, violations) = render(
+            "#[cfg(test)]
+mod tests {
+    //! Shows squares.
+
+    use crate::shapes::{sides, square};
+
+    /// There are four sides.
+    #[test]
+    fn there_are_four() {
+        assert!(true);
+    }
+
+    // Properties.
+    #[cfg(feature = \"slow\")]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(sides()))]
+
+        /// A square is a product. It has no other factor.
+        #[test]
+        pub fn is_product(mut side in 0..9,) {
+            assert_eq!(square(side), side * side);
+        }
+
+        // Not a test.
+        fn helper(side in 0..9) {}
+
+        /// A strategy uses the function.
+        ///
+        /// The body does not.
+        #[test]
+        fn is_small(area in square(2)..square(3)) -> Result<(), TestCaseError> {
+            Ok(())
+        }
+
+        // The end.
+    }
+
+    const LAST: u32 = 1;
+}
+",
+        );
+        assert_eq!(
+            violations,
+            [(Rule::GeneratedTitle, Some("is_product".to_owned()))]
+        );
+        assert!(
+            markdown.ends_with(
+                "### 1. There are four sides {#there_are_four}
+
+```rust
+assert!(true);
+```
+
+```rust
+#![proptest_config(ProptestConfig::with_cases(sides()))]
+```
+
+### 2. Is product {#is_product}
+
+A square is a product. It has no other factor.
+
+```rust
+pub fn is_product(mut side in 0..9,) {
+    assert_eq!(square(side), side * side);
+}
+```
+
+```rust
+// Not a test.
+fn helper(side in 0..9) {}
+```
+
+### 3. A strategy uses the function {#is_small}
+
+The body does not.
+
+```rust
+fn is_small(area in square(2)..square(3)) -> Result<(), TestCaseError> {
+    Ok(())
+}
+```
+
+```rust
+// The end.
+```
+
+```rust
+const LAST: u32 = 1;
+```
+"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("Demonstrated in: [2](#is_product), [3](#is_small)"),
+            "{markdown}"
+        );
+    }
+
+    /// A `proptest!` call in a chapter adds its demonstrations to the chapter.
+    #[test]
+    fn a_property_test_in_a_chapter_has_the_chapter_in_its_anchor() {
+        let (markdown, violations) = render(
+            "#[cfg(test)]\nmod tests {\n    //! Shows squares.\n\n    /// Squares.\n    mod squares {\n        use crate::shapes::{sides, square};\n\n        proptest! { #[test] fn is_product(side in 0..sides()) { square(side); } }\n    }\n}\n",
+        );
+        assert!(
+            markdown.ends_with(
+                "### Squares {#squares}\n\n```rust\nuse crate::shapes::{sides, square};\n```\n\n#### 1. Is product {#squares.is_product}\n\n```rust\nfn is_product(side in 0..sides()) { square(side); }\n```\n"
+            ),
+            "{markdown}"
+        );
+        assert_eq!(
+            violations,
+            [(Rule::MissingTestDocs, Some("is_product".to_owned()))]
+        );
+    }
+
+    /// A `proptest!` call without a readable test function stays one code block, and its
+    /// identifiers count as uses.
+    #[test]
+    fn a_proptest_call_without_test_functions_is_a_code_block() {
+        for call in [
+            "proptest!(|(side in 0..sides())| { square(side); });",
+            "proptest! {\n    fn helper(side in 0..sides()) { square(side); }\n}",
+        ] {
+            let (markdown, violations) = render(&format!(
+                "#[cfg(test)]\nmod tests {{\n//! Shows squares.\n\n{call}\n}}\n"
+            ));
+            assert!(
+                markdown.ends_with(&format!("Shows squares.\n\n```rust\n{call}\n```\n")),
+                "{markdown}"
+            );
+            assert_eq!(violations, []);
+        }
     }
 
     /// An item that a helper in the `tests` module calls is used in the setup code and in no demonstration.
