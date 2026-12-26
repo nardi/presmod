@@ -63,6 +63,9 @@ pub struct DefinitionSummary {
     /// The line of the definition, counted from 1.
     #[serde(default)]
     pub line: u32,
+    /// The names of the methods of a Rust trait. It is empty for other definitions.
+    #[serde(default)]
+    pub method_names: Vec<String>,
 }
 
 /// An item that a `cdef extern` statement declares in a Cython file.
@@ -218,6 +221,7 @@ mod tests {
                 kind: DefinitionKindName::Function,
                 summary: Some("Runs.".to_owned()),
                 line: 4,
+                method_names: Vec::new(),
             }],
             imports: Vec::new(),
             extern_items: Vec::new(),
@@ -235,12 +239,14 @@ mod tests {
                     kind: DefinitionKindName::Function,
                     summary: None,
                     line: 1,
+                    method_names: Vec::new(),
                 },
                 DefinitionSummary {
                     name: "Native".to_owned(),
                     kind: DefinitionKindName::Class,
                     summary: Some("A type.".to_owned()),
                     line: 2,
+                    method_names: Vec::new(),
                 },
             ],
             imports: vec![ImportSummary {
@@ -373,18 +379,21 @@ mod tests {
                     kind: DefinitionKindName::Attribute,
                     summary: None,
                     line: 3,
+                    method_names: Vec::new(),
                 },
                 DefinitionSummary {
                     name: "Runner".to_owned(),
                     kind: DefinitionKindName::Class,
                     summary: Some("Runs.".to_owned()),
                     line: 6,
+                    method_names: Vec::new(),
                 },
                 DefinitionSummary {
                     name: "run".to_owned(),
                     kind: DefinitionKindName::Function,
                     summary: Some("Starts.".to_owned()),
                     line: 10,
+                    method_names: Vec::new(),
                 },
             ]
         );

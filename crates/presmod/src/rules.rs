@@ -523,8 +523,10 @@ define_rules! {
             },
             Rust: {
                 details: "A demonstration refers to an item when its body contains the name of the item as an \
-                          identifier, also in the arguments of a macro. A local variable with the same \
-                          name also counts, but a `use` item does not.",
+                          identifier, also in the arguments of a macro. A format capture such as `{name}` \
+                          in a string in those arguments also counts. A call of a method counts for a \
+                          trait with that method, if a `use` item imports the trait or has a glob. A \
+                          local variable with the same name also counts, but a `use` item alone does not.",
                 fix: "Add a `#[test]` function that uses the item, or use the item in an existing test \
                       or in a helper in the `tests` module.",
             },
